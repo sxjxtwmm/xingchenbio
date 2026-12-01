@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 from flask import Flask
 
 from app.api import register_blueprints
-from app.config import CONFIG_MAP, DevelopmentConfig
 from app.core.exceptions import register_error_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import register_middlewares
@@ -22,6 +22,8 @@ def create_app(
     config_overrides: dict[str, Any] | None = None,
 ) -> Flask:
     """Create and configure the Flask application instance."""
+    from app.config import CONFIG_MAP, DevelopmentConfig
+
     app = Flask(__name__)
 
     env_name = (config_name or os.getenv("FLASK_ENV", "development")).lower()
@@ -42,7 +44,7 @@ def create_app(
 
     # 3. Register ORM models so Alembic detects all tables
     with app.app_context():
-        import app.models  # noqa: F401
+        from app import models  # noqa: F401
 
     # 4. Middlewares & Error handlers
     register_middlewares(app)
@@ -56,6 +58,38 @@ def create_app(
     _register_cli(app)
 
     return app
+
+
+def create_local_app() -> Flask:
+    """Initialize the persistent SQLite database for the local Flask server."""
+    from scripts.init_dicts import seed_global_dicts
+
+    app = create_app(
+        "development",
+        config_overrides={
+            "SQLALCHEMY_DATABASE_URI": "sqlite:///xingchen_bio_dev.db",
+            "REDIS_URL": "",
+        },
+    )
+    with app.app_context():
+        db.create_all()
+        seed_global_dicts()
+    return app
+
+
+def run_local() -> None:
+    """Run the local backend through Flask's development CLI."""
+    from flask.cli import ScriptInfo, load_dotenv, run_command
+    from flask.helpers import get_load_dotenv
+
+    os.chdir(Path(__file__).resolve().parents[1])
+    if get_load_dotenv():
+        load_dotenv()
+    run_command.main(
+        obj=ScriptInfo(create_app=create_local_app),
+        prog_name="uv run dev",
+        auto_envvar_prefix="FLASK_RUN",
+    )
 
 
 def _register_cli(app: Flask) -> None:

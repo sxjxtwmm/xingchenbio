@@ -1,26 +1,27 @@
 <template>
-  <div class="login-page">
-    <div class="login-card">
-      <div class="login-banner">
-        <div class="badge">STARDUST BIOLOGY</div>
-        <h1>星辰生物 B2B ERP</h1>
-        <p>面向生物化妆品原料贸易的全链路多租户业务中台：支持多店铺抓单、FEFO 批次效期管控、跨店客户归并、自仓/代发双履约及净业绩核算。</p>
-      </div>
-
+  <main class="login-page">
+    <div class="login-content">
       <div class="login-panel">
-        <el-tabs v-model="activeTab" stretch>
+        <div class="login-brand">
+          <span class="brand-mark" aria-hidden="true">✦</span>
+          <h1>星辰生物 ERP</h1>
+        </div>
+
+        <el-tabs v-model="activeTab" class="login-tabs" stretch>
           <el-tab-pane label="账号登录" name="login">
-            <el-form :model="loginForm" label-position="top" @submit.prevent="handleLogin">
+            <el-form :model="loginForm" label-position="top" size="large" @submit.prevent="handleLogin">
               <el-form-item label="公司编码" required>
-                <el-input v-model="loginForm.company_code" placeholder="如 XC001" />
+                <el-input v-model="loginForm.company_code" prefix-icon="OfficeBuilding" placeholder="如 XC001" />
               </el-form-item>
               <el-form-item label="用户名" required>
-                <el-input v-model="loginForm.username" placeholder="请输入用户名" />
+                <el-input v-model="loginForm.username" prefix-icon="User" autocomplete="username" placeholder="请输入用户名" />
               </el-form-item>
               <el-form-item label="密码" required>
                 <el-input
                   v-model="loginForm.password"
+                  prefix-icon="Lock"
                   type="password"
+                  autocomplete="current-password"
                   show-password
                   placeholder="请输入密码"
                 />
@@ -29,7 +30,7 @@
                 type="primary"
                 native-type="submit"
                 :loading="loading"
-                style="width: 100%; margin-top: 8px"
+                class="login-submit"
               >
                 登录系统
               </el-button>
@@ -37,7 +38,7 @@
           </el-tab-pane>
 
           <el-tab-pane label="初始化新租户" name="bootstrap">
-            <el-form :model="bootForm" label-position="top" @submit.prevent="handleBootstrap">
+            <el-form :model="bootForm" label-position="top" size="large" @submit.prevent="handleBootstrap">
               <el-form-item label="公司编码" required>
                 <el-input v-model="bootForm.company_code" placeholder="如 XC001" />
               </el-form-item>
@@ -45,10 +46,10 @@
                 <el-input v-model="bootForm.company_name" placeholder="星辰生物科技有限公司" />
               </el-form-item>
               <el-form-item label="管理员账号" required>
-                <el-input v-model="bootForm.username" placeholder="admin" />
+                <el-input v-model="bootForm.username" autocomplete="username" placeholder="admin" />
               </el-form-item>
               <el-form-item label="管理员密码（至少6位）" required>
-                <el-input v-model="bootForm.password" type="password" show-password />
+                <el-input v-model="bootForm.password" type="password" autocomplete="new-password" show-password />
               </el-form-item>
               <el-form-item label="管理员姓名">
                 <el-input v-model="bootForm.employee_name" placeholder="系统管理员" />
@@ -57,7 +58,7 @@
                 type="primary"
                 native-type="submit"
                 :loading="loading"
-                style="width: 100%; margin-top: 4px"
+                class="login-submit"
               >
                 初始化租户并自动登录
               </el-button>
@@ -66,7 +67,15 @@
         </el-tabs>
       </div>
     </div>
-  </div>
+
+    <div class="login-hero" aria-hidden="true">
+      <img class="hero-image" :src="laboratoryImage" alt="" fetchpriority="high" />
+      <div class="hero-copy">
+        <p class="hero-title">原料贸易工作台</p>
+        <p class="hero-description">在一个工作台管理销售、采购、批次库存与履约。</p>
+      </div>
+    </div>
+  </main>
 </template>
 
 <script setup lang="ts">
@@ -75,6 +84,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { authApi } from "@/api/auth";
 import { useAuthStore } from "@/stores/auth";
+import laboratoryImage from "@/assets/login-laboratory.jpg";
 
 const route = useRoute();
 const router = useRouter();
@@ -132,60 +142,166 @@ async function handleBootstrap() {
 
 <style scoped>
 .login-page {
-  min-height: 100vh;
+  min-height: 100svh;
+  display: grid;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  align-items: center;
+  padding: 32px max(28px, calc((100vw - 1350px) / 2));
+  background:
+    radial-gradient(ellipse at 20% 25%, #fff 8%, transparent 65%),
+    var(--xc-page-bg);
+}
+
+.login-hero {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: flex-end;
+  min-height: clamp(540px, 82svh, 750px);
+  overflow: hidden;
+  border-radius: 30px;
+  background: #182e3d;
+  box-shadow: 0 20px 60px rgb(34 48 68 / 17%);
+  color: #f8fbff;
+}
+
+.hero-image,
+.login-hero::after {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+}
+
+.hero-image {
+  object-fit: cover;
+  object-position: center 46%;
+  filter: saturate(0.78);
+}
+
+.login-hero::after {
+  content: "";
+  background: linear-gradient(0deg, rgb(6 18 31 / 88%), rgb(6 18 31 / 14%) 45%, transparent 72%);
+}
+
+.hero-copy {
+  padding: clamp(30px, 4.5vw, 68px);
+}
+
+.hero-title {
+  margin: 0 0 12px;
+  font-size: clamp(28px, 3.3vw, 52px);
+  line-height: 1.15;
+  font-weight: 700;
+  letter-spacing: -0.045em;
+}
+
+.hero-description {
+  margin: 0;
+  color: #e0e7f2;
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+.login-content {
   display: grid;
   place-items: center;
-  background: radial-gradient(circle at top left, #134e4a, #0f172a 60%);
-  padding: 20px;
+  padding: 28px clamp(28px, 4.2vw, 74px) 28px clamp(20px, 2.6vw, 44px);
 }
-.login-card {
-  width: 820px;
-  max-width: 100%;
-  background: #ffffff;
-  border-radius: 14px;
-  overflow: hidden;
-  display: grid;
-  grid-template-columns: 1fr 1.05fr;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
-}
-.login-banner {
-  background: linear-gradient(160deg, #0f766e 0%, #0f172a 100%);
-  color: #f8fafc;
-  padding: 40px 32px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 14px;
-}
-.badge {
-  display: inline-block;
-  width: fit-content;
-  font-size: 11px;
-  letter-spacing: 0.14em;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(94, 234, 212, 0.18);
-  color: #5eead4;
-}
-.login-banner h1 {
-  margin: 0;
-  font-size: 26px;
-}
-.login-banner p {
-  margin: 0;
-  line-height: 1.7;
-  font-size: 13px;
-  color: #cbd5e1;
-}
+
 .login-panel {
-  padding: 32px 34px;
+  width: 100%;
+  max-width: 430px;
 }
+
+.login-brand {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 16px;
+  margin-bottom: 28px;
+}
+
+.login-brand .brand-mark {
+  width: 52px;
+  height: 52px;
+  border-radius: 15px;
+  font-size: 34px;
+}
+
+.login-brand h1 {
+  margin: 0;
+  font-size: clamp(30px, 3.2vw, 45px);
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+
+.login-tabs :deep(.el-tabs__header) {
+  margin-bottom: 26px;
+}
+
+.login-tabs :deep(.el-tabs__nav-wrap) {
+  padding: 4px;
+  border: 1px solid var(--xc-border);
+  border-radius: 12px;
+  background: var(--xc-surface-muted);
+}
+
+.login-tabs :deep(.el-tabs__nav-wrap::after),
+.login-tabs :deep(.el-tabs__active-bar) {
+  display: none;
+}
+
+.login-tabs :deep(.el-tabs__nav) {
+  gap: 4px;
+}
+
+.login-tabs :deep(.el-tabs__item) {
+  height: 36px;
+  padding: 0 6px;
+  border-radius: 8px;
+  color: var(--xc-text-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.login-tabs :deep(.el-tabs__item.is-active) {
+  background: var(--xc-card-bg);
+  box-shadow: 0 1px 3px rgb(32 42 67 / 13%);
+  color: var(--xc-text);
+}
+
+.login-tabs :deep(.el-form-item__label) {
+  color: var(--xc-text);
+  font-weight: 600;
+}
+
+.login-tabs :deep(.el-input__wrapper) {
+  min-height: 43px;
+  padding-inline: 13px;
+}
+
+.login-submit {
+  width: 100%;
+  min-height: 45px;
+  margin-top: 4px;
+  font-weight: 650;
+  box-shadow: 0 4px 10px rgb(20 100 216 / 20%);
+}
+
 @media (max-width: 720px) {
-  .login-card {
-    grid-template-columns: 1fr;
+  .login-page {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 24px;
   }
-  .login-banner {
+
+  .login-hero {
     display: none;
+  }
+
+  .login-content {
+    padding: 20px 0;
   }
 }
 </style>

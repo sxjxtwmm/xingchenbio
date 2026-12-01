@@ -1,52 +1,88 @@
 <template>
-  <el-container class="admin-shell">
-    <el-aside :width="appStore.sidebarCollapsed ? '64px' : '228px'" class="admin-aside">
-      <div class="brand">
-        <div class="brand-dot">星</div>
-        <span v-if="!appStore.sidebarCollapsed" class="brand-name">星辰生物 ERP</span>
-      </div>
+  <div
+    class="admin-shell"
+    :class="{ 'is-collapsed': appStore.sidebarCollapsed, 'is-menu-open': mobileNavOpen }"
+    @keydown.esc="closeMobileNav"
+  >
+    <div v-if="mobileNavOpen" class="mobile-backdrop" aria-hidden="true" @click="closeMobileNav" />
 
-      <el-menu
-        :default-active="route.path"
-        :collapse="appStore.sidebarCollapsed"
-        router
-        background-color="#0f172a"
-        text-color="#cbd5e1"
-        active-text-color="#5eead4"
-        class="admin-menu"
-      >
-        <el-menu-item v-for="item in menuItems" :key="item.path" :index="item.path">
-          <el-icon><component :is="item.icon" /></el-icon>
-          <template #title>{{ item.title }}</template>
-        </el-menu-item>
-      </el-menu>
-    </el-aside>
+    <aside id="main-navigation" class="admin-aside" ref="sidebar">
+      <RouterLink class="brand" to="/dashboard" aria-label="星辰生物 ERP 首页" @click="closeMobileNav">
+        <span class="brand-mark" aria-hidden="true">✦</span>
+        <span class="brand-copy">
+          <span class="brand-name">星辰生物</span>
+          <span class="brand-caption">原料贸易 ERP</span>
+        </span>
+      </RouterLink>
+      <button class="nav-toggle mobile-close" type="button" aria-label="关闭导航" @click="closeMobileNav">
+        <el-icon :size="17" aria-hidden="true"><Close /></el-icon>
+      </button>
 
-    <el-container class="admin-main-wrap">
-      <el-header class="admin-header">
-        <div class="header-left">
-          <el-button text @click="appStore.toggleSidebar">
-            <el-icon :size="18">
+      <nav class="admin-menu" aria-label="工作台导航">
+        <div v-for="group in menuGroups" :key="group.title" class="nav-group">
+          <p class="nav-group-label">{{ group.title }}</p>
+          <RouterLink
+            v-for="item in group.items"
+            :key="item.path"
+            :to="item.path"
+            :title="item.title"
+            :aria-label="item.title"
+            class="nav-link"
+            @click="closeMobileNav"
+          >
+            <el-icon :size="17" aria-hidden="true"><component :is="item.icon" /></el-icon>
+            <span class="nav-link-label">{{ item.title }}</span>
+          </RouterLink>
+        </div>
+      </nav>
+    </aside>
+
+    <div class="admin-main" :inert="mobileNavOpen">
+      <header class="admin-header">
+        <div class="header-location">
+          <button
+            class="nav-toggle desktop-toggle"
+            type="button"
+            :aria-label="appStore.sidebarCollapsed ? '展开导航' : '收起导航'"
+            :aria-expanded="!appStore.sidebarCollapsed"
+            aria-controls="main-navigation"
+            @click="appStore.toggleSidebar"
+          >
+            <el-icon :size="18" aria-hidden="true">
               <Expand v-if="appStore.sidebarCollapsed" />
               <Fold v-else />
             </el-icon>
-          </el-button>
-          <span class="page-title">{{ route.meta.title || "控制台" }}</span>
+          </button>
+          <button
+            ref="mobileToggle"
+            class="nav-toggle mobile-toggle"
+            type="button"
+            :aria-label="mobileNavOpen ? '关闭导航' : '打开导航'"
+            :aria-expanded="mobileNavOpen"
+            aria-controls="main-navigation"
+            @click="toggleMobileNav"
+          >
+            <el-icon :size="19" aria-hidden="true"><Menu /></el-icon>
+          </button>
+          <span class="breadcrumb-root">{{ currentGroup || "工作台" }}</span>
+          <el-icon class="breadcrumb-divider" aria-hidden="true"><ArrowRight /></el-icon>
+          <span class="breadcrumb-page">{{ pageTitle }}</span>
         </div>
 
-        <div class="header-right">
-          <el-tag type="info" effect="plain" size="small">
-            {{ authStore.user?.company_name || `租户 #${authStore.user?.company_id}` }}
-          </el-tag>
-          <el-tag type="success" effect="light" size="small">
-            权限: {{ scopeLabel(authStore.user?.data_scope) }}
-          </el-tag>
-          <el-dropdown @command="onUserCommand">
-            <span class="user-trigger">
-              <el-icon><User /></el-icon>
-              <span>{{ authStore.user?.username || "用户" }}</span>
-              <el-icon><ArrowDown /></el-icon>
-            </span>
+        <div class="header-account">
+          <div v-if="authStore.user" class="tenant" :title="tenantName">
+            <el-icon :size="16" aria-hidden="true"><OfficeBuilding /></el-icon>
+            <span>{{ tenantName }}</span>
+          </div>
+          <el-dropdown trigger="click" @command="onUserCommand">
+            <button class="user-trigger" type="button" :aria-label="`${username}，账户菜单`">
+              <span class="user-avatar" aria-hidden="true">{{ username.slice(0, 1).toUpperCase() }}</span>
+              <span class="user-copy">
+                <span class="user-name">{{ username }}</span>
+                <span class="user-scope">{{ scopeLabel(authStore.user?.data_scope) }}</span>
+              </span>
+              <el-icon aria-hidden="true"><ArrowDown /></el-icon>
+            </button>
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="refresh">刷新基础数据</el-dropdown-item>
@@ -55,17 +91,20 @@
             </template>
           </el-dropdown>
         </div>
-      </el-header>
+      </header>
 
-      <el-main class="admin-content">
-        <router-view />
-      </el-main>
-    </el-container>
-  </el-container>
+      <main ref="content" class="admin-content" tabindex="0">
+        <div class="content-frame">
+          <h1 v-if="route.name !== 'Dashboard'" class="page-heading">{{ pageTitle }}</h1>
+          <RouterView />
+        </div>
+      </main>
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { useAuthStore } from "@/stores/auth";
@@ -75,20 +114,79 @@ const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 const appStore = useAppStore();
+const mobileNavOpen = ref(false);
+const sidebar = ref<HTMLElement>();
+const mobileToggle = ref<HTMLButtonElement>();
+const content = ref<HTMLElement>();
+const mobileViewport = window.matchMedia("(max-width: 760px)");
 
-const menuItems = [
-  { path: "/dashboard", title: "经营看板", icon: "DataAnalysis" },
-  { path: "/orders", title: "销售订单", icon: "Tickets" },
-  { path: "/fulfillment", title: "发退货与打样", icon: "Van" },
-  { path: "/inventory", title: "批次库存与效期", icon: "Box" },
-  { path: "/purchases", title: "采购管理", icon: "ShoppingCart" },
-  { path: "/customers", title: "客户管理", icon: "UserFilled" },
-  { path: "/suppliers", title: "供应商与报价", icon: "OfficeBuilding" },
-  { path: "/products", title: "原料商品库", icon: "Goods" },
-  { path: "/finance", title: "财务收退与刷单", icon: "Wallet" },
-  { path: "/org", title: "组织店铺与字典", icon: "Setting" },
-  { path: "/system/rbac", title: "账号权限与审计", icon: "Lock" },
+const menuGroups = [
+  {
+    title: "工作台",
+    items: [{ path: "/dashboard", title: "经营看板", icon: "DataAnalysis" }],
+  },
+  {
+    title: "交易与履约",
+    items: [
+      { path: "/orders", title: "销售订单", icon: "Tickets" },
+      { path: "/fulfillment", title: "发退货与打样", icon: "Van" },
+      { path: "/inventory", title: "批次库存与效期", icon: "Box" },
+      { path: "/purchases", title: "采购管理", icon: "ShoppingCart" },
+    ],
+  },
+  {
+    title: "基础资料",
+    items: [
+      { path: "/customers", title: "客户管理", icon: "UserFilled" },
+      { path: "/suppliers", title: "供应商与报价", icon: "OfficeBuilding" },
+      { path: "/products", title: "原料商品库", icon: "Goods" },
+    ],
+  },
+  {
+    title: "财务与系统",
+    items: [
+      { path: "/finance", title: "财务收退与刷单", icon: "Wallet" },
+      { path: "/org", title: "组织店铺与字典", icon: "Setting" },
+      { path: "/system/rbac", title: "账号权限与审计", icon: "Lock" },
+    ],
+  },
 ];
+
+const currentGroup = computed(
+  () => menuGroups.find((group) => group.items.some((item) => item.path === route.path))?.title,
+);
+const pageTitle = computed(() => route.meta.title || "控制台");
+const username = computed(() => authStore.user?.username || "用户");
+const tenantName = computed(() => {
+  const user = authStore.user;
+  return user?.company_name || (user ? `租户 #${user.company_id}` : "");
+});
+
+watch(
+  () => route.path,
+  () => content.value?.scrollTo(0, 0),
+  { flush: "post" },
+);
+
+async function toggleMobileNav() {
+  if (mobileNavOpen.value) {
+    closeMobileNav();
+    return;
+  }
+
+  mobileNavOpen.value = true;
+  await nextTick();
+  (sidebar.value?.querySelector<HTMLElement>('[aria-current="page"]')
+    || sidebar.value?.querySelector<HTMLElement>("a"))?.focus();
+}
+
+function closeMobileNav() {
+  if (!mobileNavOpen.value) return;
+  mobileNavOpen.value = false;
+  if (mobileViewport.matches) {
+    nextTick(() => mobileToggle.value?.focus());
+  }
+}
 
 function scopeLabel(scope?: string): string {
   if (scope === "COMPANY") return "全公司";
@@ -107,85 +205,392 @@ async function onUserCommand(cmd: string) {
 }
 
 onMounted(() => {
+  mobileViewport.addEventListener("change", closeMobileNav);
   appStore.loadBaseOptions().catch(() => {});
+});
+
+onUnmounted(() => {
+  mobileViewport.removeEventListener("change", closeMobileNav);
 });
 </script>
 
 <style scoped>
 .admin-shell {
+  --sidebar-width: 232px;
+  --header-height: 65px;
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   height: 100vh;
+  height: 100dvh;
 }
+
 .admin-aside {
-  background: var(--xc-sidebar-bg);
-  transition: width 0.2s ease;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-}
-.brand {
-  height: 56px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 16px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-}
-.brand-dot {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #14b8a6, #0f766e);
-  color: #fff;
-  font-weight: 700;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-}
-.brand-name {
-  color: #f8fafc;
-  font-size: 15px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.admin-menu {
-  border-right: none;
-  flex: 1;
-  overflow-y: auto;
-}
-.admin-header {
-  height: 56px;
-  background: #ffffff;
-  border-bottom: 1px solid var(--xc-border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 20px;
-}
-.header-left,
-.header-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.page-title {
-  font-size: 16px;
-  font-weight: 600;
-}
-.user-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  font-size: 14px;
+  min-height: 0;
+  border-right: 1px solid var(--xc-border);
+  background: linear-gradient(155deg, #f8faff 0%, #edf0f6 78%);
   color: var(--xc-text);
 }
-.admin-main-wrap {
-  min-width: 0;
+
+.brand {
   display: flex;
-  flex-direction: column;
+  flex: none;
+  align-items: center;
+  gap: 11px;
+  min-height: 82px;
+  margin: 0 16px;
+  padding-inline: 7px;
+  border-bottom: 1px solid var(--xc-border);
+  color: var(--xc-text);
+  text-decoration: none;
 }
-.admin-content {
-  padding: 18px 20px;
+
+.brand-copy,
+.user-copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.brand-name {
+  font-size: 16px;
+  font-weight: 750;
+  line-height: 1.25;
+}
+
+.brand-caption {
+  color: var(--xc-text-muted);
+  font-size: 11px;
+  letter-spacing: 0.07em;
+}
+
+.admin-menu {
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--xc-scrollbar) transparent;
+  padding: 18px 13px 24px;
+}
+
+.nav-group + .nav-group {
+  margin-top: 18px;
+}
+
+.nav-group-label {
+  margin: 0 0 7px;
+  padding-inline: 11px;
+  color: var(--xc-text-muted);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+}
+
+.nav-link {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 40px;
+  margin-bottom: 3px;
+  padding: 7px 11px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: #3d4555;
+  font-size: 13px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.nav-link .el-icon {
+  flex: none;
+  color: #69758a;
+}
+
+.nav-link:hover {
+  background: #e5eaf3;
+  color: var(--xc-text);
+}
+
+.nav-link.router-link-exact-active {
+  border-color: #ccdefa;
+  background: #e2edff;
+  color: #144b9a;
+  font-weight: 700;
+}
+
+.nav-link.router-link-exact-active .el-icon {
+  color: var(--xc-primary);
+}
+
+.nav-link:focus-visible,
+.brand:focus-visible {
+  outline: 2px solid var(--xc-primary);
+  outline-offset: -2px;
+}
+
+.admin-main {
+  display: grid;
+  grid-template-rows: var(--header-height) minmax(0, 1fr);
+  min-width: 0;
+  background:
+    radial-gradient(ellipse at 48% 0%, #fbfcff, transparent 60%),
+    var(--xc-page-bg);
+}
+
+.admin-header,
+.header-location,
+.header-account {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.admin-header {
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 clamp(16px, 2.45vw, 36px);
+  border-bottom: 1px solid var(--xc-border);
+  background: rgb(255 255 255 / 78%);
+  backdrop-filter: blur(18px) saturate(1.35);
+}
+
+.header-location {
+  gap: 11px;
+  font-size: 13px;
+}
+
+.header-account {
+  flex: 0 1 auto;
+  gap: 15px;
+}
+
+.nav-toggle,
+.user-trigger {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: none;
+  color: var(--xc-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.nav-toggle {
+  width: 36px;
+  height: 36px;
+  border-color: var(--xc-border);
+  background: rgb(255 255 255 / 74%);
+}
+
+.nav-toggle:hover,
+.user-trigger:hover {
+  background: var(--xc-surface-muted);
+}
+
+.nav-toggle:focus-visible,
+.user-trigger:focus-visible {
+  outline: 2px solid var(--xc-primary);
+  outline-offset: 2px;
+}
+
+.breadcrumb-root,
+.breadcrumb-divider {
+  flex: none;
+  color: var(--xc-text-muted);
+}
+
+.breadcrumb-page,
+.tenant span,
+.user-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.breadcrumb-page,
+.user-name {
+  font-weight: 650;
+}
+
+.tenant {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+  max-width: 220px;
+  padding: 6px 9px;
+  border: 1px solid var(--xc-border);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 68%);
+  color: var(--xc-text-muted);
+  font-size: 12px;
+}
+
+.tenant .el-icon {
+  flex: none;
+}
+
+.user-trigger {
+  gap: 9px;
+  padding: 4px 6px 4px 4px;
+  text-align: left;
+}
+
+.user-avatar {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--xc-primary-soft);
+  color: var(--xc-primary);
+  font-size: 15px;
+  font-weight: 750;
+}
+
+.user-copy {
+  max-width: 110px;
+}
+
+.user-name {
+  font-size: 13px;
+}
+
+.user-scope {
+  color: var(--xc-text-muted);
+  font-size: 11px;
+}
+
+.admin-content {
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--xc-scrollbar) transparent;
+  scrollbar-gutter: stable;
+  padding: clamp(19px, 2.5vw, 38px) clamp(14px, 2.45vw, 36px) 38px;
+}
+
+.admin-content:focus-visible {
+  outline: 2px solid var(--xc-primary);
+  outline-offset: -2px;
+}
+
+.content-frame {
+  width: 100%;
+  max-width: 1620px;
+  margin-inline: auto;
+}
+
+.mobile-toggle,
+.mobile-close,
+.mobile-backdrop {
+  display: none;
+}
+
+@media (min-width: 761px) {
+  .is-collapsed {
+    --sidebar-width: 70px;
+  }
+
+  .is-collapsed :is(.brand-copy, .nav-link-label, .nav-group-label) {
+    display: none;
+  }
+
+  .is-collapsed .brand,
+  .is-collapsed .nav-link {
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  .is-collapsed .brand {
+    margin-inline: 9px;
+  }
+
+  .is-collapsed .admin-menu {
+    padding-inline: 10px;
+  }
+
+  .is-collapsed .nav-group + .nav-group {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--xc-border);
+  }
+}
+
+@media (max-width: 760px) {
+  .admin-shell {
+    --header-height: 57px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-aside {
+    position: fixed;
+    z-index: 1001;
+    inset: 0 auto 0 0;
+    width: min(var(--sidebar-width), 85vw);
+    visibility: hidden;
+    box-shadow: 12px 0 36px rgb(33 44 68 / 15%);
+  }
+
+  .is-menu-open .admin-aside {
+    visibility: visible;
+  }
+
+  .mobile-backdrop {
+    position: fixed;
+    z-index: 1000;
+    inset: 0;
+    display: block;
+    background: rgb(35 43 64 / 32%);
+  }
+
+  .mobile-toggle {
+    display: inline-flex;
+  }
+
+  .mobile-close {
+    position: absolute;
+    top: 24px;
+    right: 16px;
+    display: inline-flex;
+  }
+
+  .brand {
+    margin-right: 60px;
+  }
+
+  .desktop-toggle,
+  .breadcrumb-root,
+  .breadcrumb-divider {
+    display: none;
+  }
+
+  .header-account {
+    gap: 6px;
+  }
+
+  .tenant {
+    max-width: min(28vw, 160px);
+  }
+}
+
+@media (max-width: 480px) {
+  .admin-header {
+    gap: 8px;
+  }
+
+  .header-location {
+    gap: 8px;
+  }
+
+  .tenant .el-icon,
+  .user-copy {
+    display: none;
+  }
 }
 </style>

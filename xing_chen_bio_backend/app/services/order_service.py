@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.core.constants import (
     DELETED_AT_ZERO,
@@ -32,6 +34,7 @@ from app.models.fulfillment import (
     SampleItem,
     SampleOrder,
 )
+from app.models.inventory import InventoryBatch
 from app.models.order import BrushOrderCost, OrderInfo, OrderItem, OrderItemBatch
 from app.models.org import EmployeeShopCharge
 from app.models.partner import Customer, CustomerShopRel
@@ -54,6 +57,17 @@ from app.services.cost_service import resolve_sku_current_cost
 from app.services.inventory_service import InventoryService
 from app.utils.codegen import generate_doc_no
 from app.utils.date_util import today_utc
+
+
+@dataclass
+class ReturnBatchBalance:
+    warehouse_id: int
+    remaining_qty: Decimal = Decimal("0")
+
+    def take(self, quantity: Decimal) -> Decimal:
+        taken = min(self.remaining_qty, quantity)
+        self.remaining_qty -= taken
+        return taken
 
 
 def resolve_sales_attribution(
@@ -271,13 +285,23 @@ class OrderService:
         ctx: RequestContext | None = None,
         for_update: bool = False,
     ) -> OrderInfo:
-        stmt = select(OrderInfo).where(
+        conditions = (
             OrderInfo.id == order_id,
             OrderInfo.company_id == company_id,
             OrderInfo.deleted_at == DELETED_AT_ZERO,
         )
+        stmt = select(OrderInfo).where(*conditions)
         if for_update:
-            stmt = stmt.with_for_update()
+            if db.engine.dialect.name == "sqlite":
+                # SQLite ignores FOR UPDATE. Take the writer lock before reading totals.
+                db.session.execute(
+                    update(OrderInfo)
+                    .where(*conditions)
+                    .values(updated_at=OrderInfo.updated_at)
+                    .execution_options(synchronize_session=False)
+                )
+            else:
+                stmt = stmt.with_for_update()
         order = db.session.scalars(stmt).first()
         if order is None:
             raise NotFoundError("销售订单不存在")
@@ -529,9 +553,11 @@ class OrderService:
                 o_item = item_map.get(req_it.order_item_id)
                 if o_item is None:
                     raise NotFoundError(f"订单明细 {req_it.order_item_id} 不存在")
-                remaining = Decimal(o_item.quantity) - shipped_map.get(o_item.id, Decimal("0"))
+                shipped_qty = shipped_map.get(o_item.id, Decimal("0"))
+                remaining = Decimal(o_item.quantity) - shipped_qty
                 if req_it.quantity > remaining:
                     raise BusinessError(f"订单明细 {o_item.id} 发货数量超过未发数量({remaining})")
+                shipped_map[o_item.id] = shipped_qty + req_it.quantity
                 ship_plan.append((o_item, req_it.quantity, req_it.drop_ship_cost_price))
         else:
             for o_item in order_items:
@@ -733,6 +759,91 @@ class OrderService:
 
     # --- Sales Returns (`sales_return_note`, `sales_return_item`) ---
 
+    def _load_return_balances(
+        self, *, company_id: int, order_id: int, order_items: dict[int, OrderItem]
+    ) -> tuple[dict[int, Decimal], dict[int, dict[int | None, ReturnBatchBalance]]]:
+        """Subtract recorded returns from the original shipment quantities."""
+        balances: dict[int, dict[int | None, ReturnBatchBalance]] = defaultdict(dict)
+        allocation_rows = db.session.execute(
+            select(
+                OrderItemBatch.order_item_id,
+                OrderItemBatch.batch_id,
+                OrderItemBatch.quantity,
+                OrderItemBatch.warehouse_id.label("shipped_warehouse_id"),
+                InventoryBatch.warehouse_id,
+                InventoryBatch.sku_id,
+            )
+            .outerjoin(
+                InventoryBatch,
+                (InventoryBatch.id == OrderItemBatch.batch_id)
+                & (InventoryBatch.company_id == company_id)
+                & (InventoryBatch.deleted_at == DELETED_AT_ZERO),
+            )
+            .where(
+                OrderItemBatch.company_id == company_id,
+                OrderItemBatch.order_item_id.in_(order_items),
+            )
+            .order_by(OrderItemBatch.id)
+        )
+        for row in allocation_rows:
+            item_id, batch_id, quantity, shipped_warehouse_id, warehouse_id, sku_id = row
+            if batch_id is None and shipped_warehouse_id == 0:
+                warehouse_id = 0  # Supplier-fulfilled units have no local stock to restore.
+            elif (
+                warehouse_id is None
+                or sku_id != order_items[item_id].sku_id
+                or shipped_warehouse_id not in (0, warehouse_id)
+            ):
+                continue
+            balance = balances[item_id].setdefault(batch_id, ReturnBatchBalance(warehouse_id))
+            balance.remaining_qty += quantity
+
+        physical = (SalesReturnItem.return_type == ReturnType.RETURN_AND_REFUND.value) | (
+            SalesReturnItem.return_type.is_(None)
+        )
+        active = (SalesReturnNote.deleted_at == DELETED_AT_ZERO) & (
+            (SalesReturnNote.status != ReturnStatus.REJECTED.value)
+            | SalesReturnNote.status.is_(None)
+        )
+        history = db.session.execute(
+            select(
+                SalesReturnItem.order_item_id,
+                SalesReturnItem.batch_id,
+                SalesReturnItem.return_type,
+                func.sum(SalesReturnItem.return_qty),
+            )
+            .join(SalesReturnNote, SalesReturnNote.id == SalesReturnItem.return_id)
+            .where(
+                SalesReturnItem.company_id == company_id,
+                SalesReturnItem.order_item_id.in_(order_items),
+                SalesReturnNote.company_id == company_id,
+                SalesReturnNote.order_id == order_id,
+                active | (physical & (SalesReturnItem.actual_qty > 0)),
+            )
+            .group_by(
+                SalesReturnItem.order_item_id,
+                SalesReturnItem.batch_id,
+                SalesReturnItem.return_type,
+            )
+        )
+        returned: dict[int, Decimal] = defaultdict(Decimal)
+        unassigned: dict[int, Decimal] = defaultdict(Decimal)
+        for item_id, batch_id, return_type, quantity in history:
+            returned[item_id] += quantity
+            if return_type in (None, ReturnType.RETURN_AND_REFUND):
+                balance = balances[item_id].get(batch_id)
+                matched = balance.take(quantity) if balance else Decimal("0")
+                unassigned[item_id] += quantity - matched
+
+        # Older returns could all be posted against the first batch. Reserve their
+        # overflow against the remaining allocations without rewriting stock history.
+        for item_id, remaining in unassigned.items():
+            for balance in balances[item_id].values():
+                if not remaining:
+                    break
+                remaining -= balance.take(remaining)
+        return returned, balances
+
     def create_sales_return(
         self,
         *,
@@ -757,48 +868,58 @@ class OrderService:
                 )
             ).all()
         }
-        item_ids = list(order_items.keys())
+        returned_map, balances = self._load_return_balances(
+            company_id=company_id, order_id=order.id, order_items=order_items
+        )
 
-        # Cumulative historical returned quantities (excluding REJECTED return notes)
-        returned_map = (
-            {
-                row[0]: Decimal(row[1] or Decimal("0"))
-                for row in db.session.execute(
-                    select(SalesReturnItem.order_item_id, func.sum(SalesReturnItem.return_qty))
-                    .join(SalesReturnNote, SalesReturnNote.id == SalesReturnItem.return_id)
-                    .where(
-                        SalesReturnItem.company_id == company_id,
-                        SalesReturnItem.order_item_id.in_(item_ids),
-                        SalesReturnNote.company_id == company_id,
-                        SalesReturnNote.deleted_at == DELETED_AT_ZERO,
-                        SalesReturnNote.status != ReturnStatus.REJECTED.value,
-                    )
-                    .group_by(SalesReturnItem.order_item_id)
-                ).all()
-            }
-            if item_ids
-            else {}
-        )
-        shipped_map = (
-            {
-                row[0]: Decimal(row[1] or Decimal("0"))
-                for row in db.session.execute(
-                    select(DeliveryItem.order_item_id, func.sum(DeliveryItem.quantity))
-                    .where(
-                        DeliveryItem.company_id == company_id,
-                        DeliveryItem.order_item_id.in_(item_ids),
-                    )
-                    .group_by(DeliveryItem.order_item_id)
-                ).all()
-            }
-            if item_ids
-            else {}
-        )
+        return_plan: dict[int, list[tuple[int | None, int, Decimal]]] = {}
+        warehouses: set[int] = set()
+        # Reserve explicitly identified batches before allocating unspecified quantities.
+        for index, request in sorted(
+            enumerate(payload.items), key=lambda entry: entry[1].batch_id is None
+        ):
+            item = order_items.get(request.order_item_id)
+            if item is None:
+                raise NotFoundError(f"原订单明细 {request.order_item_id} 不存在")
+            already_returned = returned_map.get(item.id, Decimal("0"))
+            if already_returned + request.return_qty > item.quantity:
+                raise BusinessError(
+                    f"累计退货数量超出原订单数量（已退 {already_returned}，上限 {item.quantity}）"
+                )
+            returned_map[item.id] = already_returned + request.return_qty
+
+            if request.return_type == ReturnType.REFUND_ONLY:
+                return_plan[index] = [(request.batch_id, payload.warehouse_id, request.return_qty)]
+                continue
+
+            slices: list[tuple[int | None, int, Decimal]] = []
+            remaining = request.return_qty
+            for batch_id, balance in balances.get(item.id, {}).items():
+                if request.batch_id is not None and batch_id != request.batch_id:
+                    continue
+                if payload.warehouse_id and balance.warehouse_id != payload.warehouse_id:
+                    continue
+                taken = balance.take(remaining)
+                if taken:
+                    slices.append((batch_id, balance.warehouse_id, taken))
+                    warehouses.add(balance.warehouse_id)
+                    remaining -= taken
+                if not remaining:
+                    break
+            if remaining:
+                raise BusinessError(
+                    f"订单明细 {item.id} 的原发货批次可退数量不足（尚缺 {remaining}），请核对仓库和批次"
+                )
+            return_plan[index] = slices
+
+        note_warehouse_id = payload.warehouse_id
+        if not note_warehouse_id and len(warehouses) == 1:
+            note_warehouse_id = next(iter(warehouses))
 
         try:
             sr_note = SalesReturnNote(
                 company_id=company_id,
-                warehouse_id=payload.warehouse_id,
+                warehouse_id=note_warehouse_id,
                 shop_id=order.shop_id,
                 return_no=generate_doc_no(DocPrefix.RETURN.value),
                 order_id=order.id,
@@ -813,60 +934,33 @@ class OrderService:
             db.session.flush()
 
             sr_items: list[SalesReturnItem] = []
-            for r_in in payload.items:
-                o_item = order_items.get(r_in.order_item_id)
-                if o_item is None:
-                    raise NotFoundError(f"原订单明细 {r_in.order_item_id} 不存在")
-                already_returned = returned_map.get(o_item.id, Decimal("0"))
-                if already_returned + r_in.return_qty > Decimal(o_item.quantity):
-                    raise BusinessError(
-                        f"累计退货数量超出原订单数量（已退 {already_returned}，上限 {o_item.quantity}）"
-                    )
-                if r_in.return_type == ReturnType.RETURN_AND_REFUND:
-                    shipped_qty = shipped_map.get(o_item.id, Decimal("0"))
-                    if already_returned + r_in.return_qty > shipped_qty:
-                        raise BusinessError(
-                            f"退货回库数量超出已发货数量（已发 {shipped_qty}，已退 {already_returned}）"
+            for index, request in enumerate(payload.items):
+                for batch_id, warehouse_id, quantity in return_plan[index]:
+                    actual_qty = Decimal("0.0000")
+                    if request.return_type == ReturnType.RETURN_AND_REFUND and batch_id is not None:
+                        self.inventory_service.restock_from_return(
+                            company_id=company_id,
+                            batch_id=batch_id,
+                            qty=quantity,
+                            quality_status=request.quality_status,
+                            return_id=sr_note.id,
+                            operator_id=operator_id,
+                            commit=False,
                         )
-                returned_map[o_item.id] = already_returned + r_in.return_qty
-
-                batch_id = r_in.batch_id
-                if r_in.return_type == ReturnType.RETURN_AND_REFUND and batch_id is None:
-                    alloc = db.session.scalars(
-                        select(OrderItemBatch).where(
-                            OrderItemBatch.company_id == company_id,
-                            OrderItemBatch.order_item_id == o_item.id,
-                            OrderItemBatch.batch_id.is_not(None),
-                        )
-                    ).first()
-                    batch_id = alloc.batch_id if alloc else None
-
-                actual_qty = Decimal("0.0000")
-                if r_in.return_type == ReturnType.RETURN_AND_REFUND and batch_id is not None:
-                    self.inventory_service.restock_from_return(
+                        actual_qty = quantity
+                    item = SalesReturnItem(
                         company_id=company_id,
-                        batch_id=batch_id,
-                        qty=r_in.return_qty,
-                        quality_status=r_in.quality_status,
+                        warehouse_id=warehouse_id,
                         return_id=sr_note.id,
-                        operator_id=operator_id,
-                        commit=False,
+                        order_item_id=request.order_item_id,
+                        batch_id=batch_id,
+                        return_qty=quantity,
+                        actual_qty=actual_qty,
+                        return_type=int(request.return_type),
+                        quality_status=int(request.quality_status),
                     )
-                    actual_qty = r_in.return_qty
-
-                sri = SalesReturnItem(
-                    company_id=company_id,
-                    warehouse_id=payload.warehouse_id,
-                    return_id=sr_note.id,
-                    order_item_id=o_item.id,
-                    batch_id=batch_id,
-                    return_qty=r_in.return_qty,
-                    actual_qty=actual_qty,
-                    return_type=int(r_in.return_type),
-                    quality_status=int(r_in.quality_status),
-                )
-                db.session.add(sri)
-                sr_items.append(sri)
+                    db.session.add(item)
+                    sr_items.append(item)
 
             db.session.commit()
         except Exception:

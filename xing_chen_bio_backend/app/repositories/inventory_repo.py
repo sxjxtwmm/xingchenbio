@@ -27,12 +27,15 @@ class InventoryRepository(BaseRepository[InventoryBatch]):
         warehouse_id: int,
         sku_id: int,
         batch_no: str,
+        for_update: bool = False,
     ) -> InventoryBatch | None:
         stmt = self.base_query(company_id=company_id).where(
             InventoryBatch.warehouse_id == warehouse_id,
             InventoryBatch.sku_id == sku_id,
             InventoryBatch.batch_no == batch_no,
         )
+        if for_update:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return db.session.scalars(stmt).first()
 
     def list_fefo_candidates(

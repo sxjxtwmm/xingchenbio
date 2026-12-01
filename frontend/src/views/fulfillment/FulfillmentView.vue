@@ -94,7 +94,12 @@
         <el-form-item label="原订单ID" required><el-input-number v-model="returnForm.order_id" :min="1" style="width: 100%" /></el-form-item>
         <el-form-item label="原订单明细ID" required><el-input-number v-model="returnForm.order_item_id" :min="1" style="width: 100%" /></el-form-item>
         <el-form-item label="入库仓库">
-          <el-select v-model="returnForm.warehouse_id" style="width: 100%">
+          <el-select
+            v-model="returnForm.warehouse_id"
+            clearable
+            placeholder="留空按原发货批次"
+            style="width: 100%"
+          >
             <el-option v-for="w in appStore.warehouses" :key="w.id" :label="w.warehouse_name" :value="w.id" />
           </el-select>
         </el-form-item>
@@ -161,7 +166,7 @@ const returnDialog = ref(false);
 const returnForm = reactive({
   order_id: 1,
   order_item_id: 1,
-  warehouse_id: 0,
+  warehouse_id: undefined as number | undefined,
   return_qty: 1,
   quality_status: 1,
   return_reason: "",
@@ -197,7 +202,7 @@ async function signDelivery(id: number) {
 async function submitReturn() {
   await fulfillmentApi.createReturn({
     order_id: returnForm.order_id,
-    warehouse_id: returnForm.warehouse_id,
+    warehouse_id: returnForm.warehouse_id || 0,
     return_reason: returnForm.return_reason,
     items: [
       {

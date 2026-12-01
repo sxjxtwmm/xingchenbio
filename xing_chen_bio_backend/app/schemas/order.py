@@ -84,7 +84,7 @@ class OrderQuerySchema(PaginationQuery):
 
 class DeliveryItemInput(AppSchema):
     order_item_id: int
-    quantity: Decimal = Field(..., gt=0)
+    quantity: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
     drop_ship_cost_price: Decimal = Field(default=Decimal("0.0000"), ge=0)
 
 
@@ -120,7 +120,7 @@ class DeliveryQuerySchema(PaginationQuery):
 class SalesReturnItemInput(AppSchema):
     order_item_id: int
     batch_id: int | None = None
-    return_qty: Decimal = Field(..., gt=0)
+    return_qty: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
     return_type: ReturnType = ReturnType.RETURN_AND_REFUND
     quality_status: QualityStatus = QualityStatus.GOOD_RESTOCK
 

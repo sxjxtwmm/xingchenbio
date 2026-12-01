@@ -312,7 +312,12 @@ class InventoryService:
         commit: bool = False,
     ) -> InventoryBatch:
         """Restock returned goods per `sales_return_item.quality_status` (1/2/3)."""
-        batch = self.repo.get_by_id(batch_id, company_id=company_id)
+        batch = db.session.scalars(
+            self.repo.base_query(company_id=company_id)
+            .where(InventoryBatch.id == batch_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).first()
         if batch is None:
             raise NotFoundError("退货关联原批次不存在")
 
@@ -331,6 +336,7 @@ class InventoryService:
                 warehouse_id=batch.warehouse_id,
                 sku_id=batch.sku_id,
                 batch_no=q_batch_no,
+                for_update=True,
             )
             if target_batch is None:
                 before_qty = Decimal("0.0000")

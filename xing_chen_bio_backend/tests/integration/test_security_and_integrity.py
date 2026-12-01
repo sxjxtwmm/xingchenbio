@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+from decimal import Decimal
 
 
 def test_idor_and_global_catalog_write_protection(client, auth_headers):
@@ -124,7 +125,7 @@ def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, aut
         headers=auth_headers,
         json={"product_id": spu["id"], "package_size": "1kg", "sku_code": "INT-1KG"},
     ).get_json()["data"]
-    client.post(
+    inbound = client.post(
         "/api/v1/inventory/inbound",
         headers=auth_headers,
         json={
@@ -137,6 +138,8 @@ def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, aut
             "expire_date": future_expire,
         },
     )
+    assert inbound.status_code == 201
+    batch_url = f"/api/v1/inventory/batches/{inbound.get_json()['data']['id']}"
     customer = client.post(
         "/api/v1/partners/customers",
         headers=auth_headers,
@@ -171,7 +174,7 @@ def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, aut
     ).get_json()["data"]
     item_id = o2["items"][0]["id"]
 
-    client.post(
+    partial_shipment = client.post(
         "/api/v1/fulfillment/deliveries",
         headers=auth_headers,
         json={
@@ -180,8 +183,28 @@ def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, aut
             "items": [{"order_item_id": item_id, "quantity": "2"}],
         },
     )
-    o2_mid = client.get(f"/api/v1/orders/{o2['id']}", headers=auth_headers).get_json()["data"]
+    assert partial_shipment.status_code == 201
+    order_url = f"/api/v1/orders/{o2['id']}"
+    o2_mid = client.get(order_url, headers=auth_headers).get_json()["data"]
     assert o2_mid["order_status"] != "DELIVERED"
+
+    batch_before = client.get(batch_url, headers=auth_headers).get_json()["data"]
+    excess_shipment = client.post(
+        "/api/v1/fulfillment/deliveries",
+        headers=auth_headers,
+        json={
+            "order_id": o2["id"],
+            "warehouse_id": wh["id"],
+            "shipping_cost": "10.00",
+            "items": [
+                {"order_item_id": item_id, "quantity": "2"},
+                {"order_item_id": item_id, "quantity": "2"},
+            ],
+        },
+    )
+    assert excess_shipment.status_code == 400
+    assert client.get(order_url, headers=auth_headers).get_json()["data"] == o2_mid
+    assert client.get(batch_url, headers=auth_headers).get_json()["data"] == batch_before
 
     # Attempting to return 3 when only 2 were shipped must fail
     bad_ret = client.post(
@@ -217,3 +240,24 @@ def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, aut
         },
     )
     assert dup_ret.status_code == 400
+
+    split_shipment = client.post(
+        "/api/v1/fulfillment/deliveries",
+        headers=auth_headers,
+        json={
+            "order_id": o2["id"],
+            "warehouse_id": wh["id"],
+            "items": [
+                {"order_item_id": item_id, "quantity": "1"},
+                {"order_item_id": item_id, "quantity": "2"},
+            ],
+        },
+    )
+    assert split_shipment.status_code == 201
+    lines = split_shipment.get_json()["data"]["items"]
+    assert [(line["order_item_id"], Decimal(line["quantity"])) for line in lines] == [
+        (item_id, Decimal("1")),
+        (item_id, Decimal("2")),
+    ]
+    delivered_order = client.get(order_url, headers=auth_headers).get_json()["data"]
+    assert delivered_order["order_status"] == "DELIVERED"
