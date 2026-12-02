@@ -43,7 +43,12 @@ def batch_order(client, auth_headers):
         {"warehouse_code": "OTHER", "warehouse_name": "另一仓库"},
     )
     supplier = _create(client, auth_headers, "/partners/suppliers", {"supplier_name": "原料供应商"})
-    customer = _create(client, auth_headers, "/partners/customers", {"customer_name": "退货客户"})
+    customer = _create(
+        client,
+        auth_headers,
+        "/partners/customers",
+        {"customer_type": 2, "customer_name": "退货客户"},
+    )
     product = _create(client, auth_headers, "/products/spus", {"product_name": "批次测试原料"})
     sku = _create(
         client,
@@ -77,6 +82,7 @@ def batch_order(client, auth_headers):
         {
             "shop_id": shop["id"],
             "customer_id": customer["id"],
+            "platform_order_no": "1688-RET-0001",
             "items": [{"sku_id": sku["id"], "quantity": "5", "unit_price": "20.00"}],
         },
     )
@@ -96,7 +102,12 @@ def self_shipment(client, auth_headers, batch_order):
         client,
         auth_headers,
         "/fulfillment/deliveries",
-        {"order_id": batch_order["order_id"], "warehouse_id": batch_order["warehouse_id"]},
+        {
+            "order_id": batch_order["order_id"],
+            "warehouse_id": batch_order["warehouse_id"],
+            "logistics_company": "中通速运",
+            "shipping_cost": "15.00",
+        },
     )
     shipped_batches = [line["batch_id"] for line in shipment["batch_allocations"]]
     assert shipped_batches == batch_order["batch_ids"][:2]
@@ -255,6 +266,8 @@ def test_supplier_direct_return_keeps_batch_empty(client, auth_headers, batch_or
             "order_id": order["order_id"],
             "delivery_type": "DROP_SHIP",
             "supplier_id": order["supplier_id"],
+            "logistics_company": "中通快运",
+            "shipping_cost": "20.00",
         },
     )
     returned = _create(

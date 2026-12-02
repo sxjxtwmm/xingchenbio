@@ -34,6 +34,7 @@ class PurchaseOrder(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     supplier_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
     warehouse_id: Mapped[int] = mapped_column(UBigInt, nullable=False, default=0)
     employee_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    purchaser_name: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
     total_amount: Mapped[Decimal] = mapped_column(
         Numeric(14, 2), nullable=False, default=Decimal("0.00")
     )

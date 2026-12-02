@@ -28,7 +28,13 @@ def test_end_to_end_b2b_erp_flow(client, auth_headers):
     sales_emp = client.post(
         "/api/v1/org/employees",
         headers=auth_headers,
-        json={"name": "李销售", "phone": "13900139000"},
+        json={
+            "name": "李销售",
+            "gender": "男",
+            "id_card": "310101199102031234",
+            "phone": "13900139000",
+            "address": "上海市奉贤区",
+        },
     ).get_json()["data"]
 
     charge_resp = client.post(
@@ -107,20 +113,27 @@ def test_end_to_end_b2b_erp_flow(client, auth_headers):
         f"/api/v1/purchases/{po['id']}/receive",
         headers=auth_headers,
         json={
+            "tracking_no": "ZTO202612020001",
             "items": [
                 {
                     "purchase_item_id": po_item_id,
                     "inbound_qty": "5",
                     "batch_no": "LOT-EARLY",
+                    "goods_name": "透明质酸钠",
+                    "spec": "1kg/袋",
+                    "weight": "5.0000",
                     "expire_date": early_expire,
                 },
                 {
                     "purchase_item_id": po_item_id,
                     "inbound_qty": "15",
                     "batch_no": "LOT-LATE",
+                    "goods_name": "透明质酸钠",
+                    "spec": "1kg/袋",
+                    "weight": "15.0000",
                     "expire_date": late_expire,
                 },
-            ]
+            ],
         },
     )
     assert rec_resp.status_code == 200
@@ -151,7 +164,13 @@ def test_end_to_end_b2b_erp_flow(client, auth_headers):
     dup_resp = client.post(
         "/api/v1/partners/customers",
         headers=auth_headers,
-        json={"customer_name": "另一名称", "credit_code": "91440101MA59XXXXXX"},
+        json={
+            "customer_name": "另一名称",
+            "license_name": "另一名称有限公司",
+            "credit_code": "91440101MA59XXXXXX",
+            "contact_person": "张经理",
+            "phone": "13800138999",
+        },
     )
     assert dup_resp.status_code == 409
 
@@ -162,6 +181,7 @@ def test_end_to_end_b2b_erp_flow(client, auth_headers):
         json={
             "shop_id": shop_1688["id"],
             "customer_id": customer["id"],
+            "platform_order_no": "1688-2026-0001",
             "items": [{"sku_id": sku["id"], "quantity": "8", "unit_price": "650.00"}],
         },
     ).get_json()["data"]
@@ -175,6 +195,7 @@ def test_end_to_end_b2b_erp_flow(client, auth_headers):
         json={
             "shop_id": shop_tmall["id"],
             "customer_id": customer["id"],
+            "platform_order_no": "TMALL-2026-0002",
             "items": [{"sku_id": sku["id"], "quantity": "2", "unit_price": "680.00"}],
         },
     ).get_json()["data"]

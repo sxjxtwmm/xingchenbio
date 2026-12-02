@@ -91,8 +91,6 @@ class FinanceService:
         if Decimal(total_paid or Decimal("0.00")) >= Decimal(order.pay_amount):
             order.pay_status = OrderPayStatus.PAID.value
             order.pay_time = now
-            if order.order_status == OrderStatus.PENDING.value:
-                order.order_status = OrderStatus.PAID.value
 
         db.session.commit()
         return payment.to_dict()

@@ -18,8 +18,7 @@ MAX_PAGE_SIZE = 200
 
 
 class OrderStatus(StrEnum):
-    PENDING = "PENDING"  # 待付款
-    PAID = "PAID"  # 已付款
+    PAID = "PAID"  # 已付款（成交报单）
     DELIVERED = "DELIVERED"  # 已发货
     FINISHED = "FINISHED"  # 已完结
     CANCELLED = "CANCELLED"  # 已取消
@@ -39,6 +38,15 @@ class DeliveryStatus(StrEnum):
 class DeliveryType(StrEnum):
     SELF = "SELF"  # 自仓发货
     DROP_SHIP = "DROP_SHIP"  # 供应商代发
+
+
+class LogisticsCompany(StrEnum):
+    SF = "顺丰速运"
+    JD = "京东快递"
+    DEPPON = "德邦快递"
+    ANE = "安能物流"
+    ZTO_EXPRESS = "中通速运"
+    ZTO_FREIGHT = "中通快运"
 
 
 class InventoryLogType(StrEnum):
@@ -115,6 +123,16 @@ class CustomerLevel(StrEnum):
     NORMAL = "NORMAL"
     VIP = "VIP"
     SVIP = "SVIP"
+
+
+class TaxpayerType(StrEnum):
+    GENERAL = "GENERAL"  # 一般纳税人
+    SMALL_SCALE = "SMALL_SCALE"  # 小规模纳税人
+
+
+class EmployeeGender(StrEnum):
+    MALE = "男"
+    FEMALE = "女"
 
 
 class ContactRelType(StrEnum):

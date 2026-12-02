@@ -6,9 +6,9 @@ from flask import Blueprint, g, request
 from sqlalchemy import select
 
 from app.core.constants import DELETED_AT_ZERO, GLOBAL_DICT_COMPANY_ID
-from app.core.context import get_company_id
+from app.core.context import get_company_id, get_context
 from app.core.decorators import require_auth, require_perm, validate_body
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import BusinessError, ConflictError, NotFoundError, PermissionDeniedError
 from app.core.response import ok
 from app.extensions import db
 from app.models.org import Company, Employee, EmployeeShopCharge, Shop, SysDict, Warehouse
@@ -16,6 +16,7 @@ from app.schemas.org import (
     CompanyUpdateSchema,
     EmployeeCreateSchema,
     EmployeeShopChargeCreateSchema,
+    EmployeeStatusUpdateSchema,
     EmployeeUpdateSchema,
     ShopCreateSchema,
     ShopUpdateSchema,
@@ -241,7 +242,20 @@ def delete_warehouse(warehouse_id: int):
 @validate_body(EmployeeCreateSchema)
 def create_employee():
     body: EmployeeCreateSchema = g.body
-    emp = Employee(company_id=get_company_id(), **body.model_dump())
+    company_id = get_company_id()
+    if body.id_card:
+        dup = db.session.scalars(
+            select(Employee).where(
+                Employee.company_id == company_id,
+                Employee.id_card == body.id_card,
+                Employee.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if dup is not None:
+            raise ConflictError("该身份证号已存在员工档案")
+    data = body.model_dump()
+    data["gender"] = body.gender.value if hasattr(body.gender, "value") else body.gender
+    emp = Employee(company_id=company_id, **data)
     db.session.add(emp)
     db.session.commit()
     return ok(emp.to_dict(), status_code=201)
@@ -296,9 +310,13 @@ def update_employee(employee_id: int):
     return ok(emp.to_dict())
 
 
-@bp.delete("/employees/<int:employee_id>")
-@require_perm("org:write")
-def delete_employee(employee_id: int):
+@bp.patch("/employees/<int:employee_id>/status")
+@require_auth
+@validate_body(EmployeeStatusUpdateSchema)
+def update_employee_status(employee_id: int):
+    if not get_context().is_super_admin:
+        raise PermissionDeniedError("仅管理员可设置员工在职/离职状态")
+    body: EmployeeStatusUpdateSchema = g.body
     emp = db.session.scalars(
         select(Employee).where(
             Employee.id == employee_id,
@@ -308,10 +326,15 @@ def delete_employee(employee_id: int):
     ).first()
     if emp is None:
         raise NotFoundError("员工不存在")
-    emp.status = 0
-    emp.soft_delete()
+    emp.status = body.status
     db.session.commit()
-    return ok(message="员工已删除")
+    return ok(emp.to_dict(), message="已设为离职" if body.status == 0 else "已恢复在职")
+
+
+@bp.delete("/employees/<int:employee_id>")
+@require_perm("org:write")
+def delete_employee(employee_id: int):
+    raise BusinessError("员工档案不允许删除")
 
 
 # --- Employee Shop Charge ---
@@ -322,8 +345,30 @@ def delete_employee(employee_id: int):
 @validate_body(EmployeeShopChargeCreateSchema)
 def create_shop_charge():
     body: EmployeeShopChargeCreateSchema = g.body
+    company_id = get_company_id()
+    shop = db.session.scalars(
+        select(Shop).where(
+            Shop.id == body.shop_id,
+            Shop.company_id == company_id,
+            Shop.deleted_at == DELETED_AT_ZERO,
+        )
+    ).first()
+    if shop is None:
+        raise NotFoundError("店铺不存在")
+    emp = db.session.scalars(
+        select(Employee).where(
+            Employee.id == body.employee_id,
+            Employee.company_id == company_id,
+            Employee.deleted_at == DELETED_AT_ZERO,
+        )
+    ).first()
+    if emp is None:
+        raise NotFoundError("员工不存在")
+    if emp.status != 1:
+        raise BusinessError("离职员工不能设置为店铺负责人")
+
     rel = EmployeeShopCharge(
-        company_id=get_company_id(),
+        company_id=company_id,
         employee_id=body.employee_id,
         shop_id=body.shop_id,
         start_date=body.start_date or today_utc(),

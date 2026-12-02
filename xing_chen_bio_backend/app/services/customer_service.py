@@ -381,6 +381,7 @@ class CustomerService:
             raise PermissionDeniedError("仅管理员可创建全局共享供应商")
         target_company_id = GLOBAL_COMPANY_ID if payload.is_global else company_id
         data = payload.model_dump(exclude={"is_global"})
+        data["taxpayer_type"] = payload.taxpayer_type.value
         supplier = Supplier(company_id=target_company_id, status=1, **data)
         db.session.add(supplier)
         db.session.commit()
@@ -400,6 +401,8 @@ class CustomerService:
                 | Supplier.credit_code.ilike(like)
                 | Supplier.contact_phone.ilike(like)
             )
+        if query.taxpayer_type is not None:
+            stmt = stmt.where(Supplier.taxpayer_type == query.taxpayer_type.value)
         if query.status is not None:
             stmt = stmt.where(Supplier.status == query.status)
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
@@ -453,7 +456,10 @@ class CustomerService:
         if sup is None:
             raise NotFoundError("租户私有供应商不存在（全局共享供应商禁止跨租户修改）")
         for k, v in payload.model_dump(exclude_none=True).items():
-            setattr(sup, k, v)
+            if k == "taxpayer_type":
+                setattr(sup, k, v.value)
+            else:
+                setattr(sup, k, v)
         db.session.commit()
         return sup.to_dict()
 
@@ -517,10 +523,24 @@ class CustomerService:
             )
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
-        rows = db.session.scalars(
-            stmt.order_by(SupplierQuote.id.desc()).offset(offset).limit(query.page_size)
-        ).all()
-        return [r.to_dict() for r in rows], total
+        rows = list(
+            db.session.scalars(
+                stmt.order_by(SupplierQuote.id.desc()).offset(offset).limit(query.page_size)
+            ).all()
+        )
+        supplier_ids = {r.supplier_id for r in rows if r.supplier_id}
+        supplier_map: dict[int, str] = {}
+        if supplier_ids:
+            sup_rows = db.session.execute(
+                select(Supplier.id, Supplier.supplier_name).where(Supplier.id.in_(supplier_ids))
+            ).all()
+            supplier_map = {int(sid): str(name) for sid, name in sup_rows if name}
+        items = []
+        for r in rows:
+            d = r.to_dict()
+            d["supplier_name"] = supplier_map.get(r.supplier_id, "") if r.supplier_id else ""
+            items.append(d)
+        return items, total
 
     def update_supplier_quote(
         self,

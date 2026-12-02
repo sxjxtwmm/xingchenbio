@@ -9,6 +9,7 @@ import type {
 export const fulfillmentApi = {
   listDeliveries: (params?: Record<string, unknown>) =>
     http.get<PaginatedData<DeliveryNote>>("/fulfillment/deliveries", params),
+  getDelivery: (id: number) => http.get<DeliveryNote>(`/fulfillment/deliveries/${id}`),
   shipOrder: (data: Record<string, unknown>) =>
     http.post<DeliveryNote>("/fulfillment/deliveries", data),
   signDelivery: (id: number) =>
@@ -23,6 +24,7 @@ export const fulfillmentApi = {
 
   listSamples: (params?: Record<string, unknown>) =>
     http.get<PaginatedData<SampleOrder>>("/fulfillment/samples", params),
+  getSample: (id: number) => http.get<SampleOrder>(`/fulfillment/samples/${id}`),
   createSample: (data: Record<string, unknown>) =>
     http.post<SampleOrder>("/fulfillment/samples", data),
   updateSampleStatus: (id: number, data: Record<string, unknown>) =>

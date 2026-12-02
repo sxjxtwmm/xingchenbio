@@ -1,5 +1,8 @@
 <template>
   <main class="login-page">
+    <div class="login-theme-bar">
+      <ThemeToggle />
+    </div>
     <div class="login-content">
       <div class="login-panel">
         <div class="login-brand">
@@ -84,6 +87,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { authApi } from "@/api/auth";
 import { useAuthStore } from "@/stores/auth";
+import ThemeToggle from "@/components/ThemeToggle.vue";
 import laboratoryImage from "@/assets/login-laboratory.jpg";
 
 const route = useRoute();
@@ -142,14 +146,22 @@ async function handleBootstrap() {
 
 <style scoped>
 .login-page {
+  position: relative;
   min-height: 100svh;
   display: grid;
   grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
   align-items: center;
   padding: 32px max(28px, calc((100vw - 1350px) / 2));
   background:
-    radial-gradient(ellipse at 20% 25%, #fff 8%, transparent 65%),
+    radial-gradient(ellipse at 20% 25%, var(--xc-login-glow) 8%, transparent 65%),
     var(--xc-page-bg);
+}
+
+.login-theme-bar {
+  position: absolute;
+  top: 20px;
+  right: 24px;
+  z-index: 2;
 }
 
 .login-hero {

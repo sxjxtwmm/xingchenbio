@@ -26,7 +26,7 @@
           <el-table-column prop="available_qty" label="可售库存" width="95" align="right" />
           <el-table-column label="当前底价(成本)" width="130" align="right">
             <template #default="{ row }">
-              <strong style="color: #0f766e">{{ formatMoney(row.cost_price) }}</strong>/{{ row.base_unit }}
+              <strong style="color: var(--xc-positive)">{{ formatMoney(row.cost_price) }}</strong>/{{ row.base_unit }}
             </template>
           </el-table-column>
           <el-table-column label="底价来源" width="105">
@@ -51,7 +51,7 @@
           <el-table-column label="对外报价 / 毛利率" min-width="165" align="right">
             <template #default="{ row }">
               <span>{{ formatMoney(Number(row.cost_price) + Number(simMarkup[row.sku_id] || 0)) }}</span>
-              <span style="color: #64748b; margin-left: 6px; font-size: 12px">
+              <span style="color: var(--xc-text-muted); margin-left: 6px; font-size: 12px">
                 ({{ calcMargin(Number(row.cost_price), Number(simMarkup[row.sku_id] || 0)) }})
               </span>
             </template>

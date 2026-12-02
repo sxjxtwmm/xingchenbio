@@ -9,7 +9,9 @@
         <el-table :data="users" stripe size="small">
           <el-table-column prop="id" label="ID" width="70" />
           <el-table-column prop="username" label="用户名" width="140" />
-          <el-table-column prop="employee_id" label="绑定员工ID" width="105" />
+          <el-table-column label="绑定员工" width="120" show-overflow-tooltip>
+            <template #default="{ row }">{{ appStore.employeeName(row.employee_id, null, "-") }}</template>
+          </el-table-column>
           <el-table-column prop="data_scope" label="数据范围" width="110">
             <template #default="{ row }"><el-tag size="small">{{ row.data_scope }}</el-tag></template>
           </el-table-column>

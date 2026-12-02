@@ -5,10 +5,12 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.core.constants import (
     DeliveryType,
+    LogisticsCompany,
+    OrderStatus,
     OrderType,
     QualityStatus,
     ReturnStatus,
@@ -46,7 +48,7 @@ class OrderCreateSchema(AppSchema):
     shop_id: int
     platform_order_no: str = ""
     order_type: OrderType = OrderType.NORMAL
-    customer_id: int | None = None
+    customer_id: int = Field(..., ge=1, description="客户ID（必填）")
     employee_id: int | None = None
     consignee: str = ""
     consignee_phone: str = ""
@@ -69,14 +71,29 @@ class SalesAssignSchema(AppSchema):
     reason: str = ""
 
 
+ORDER_DEFAULT_PAGE_SIZE = 10
+ORDER_PAGE_SIZE_OPTIONS = (10, 20, 50, 100)
+
+
 class OrderQuerySchema(PaginationQuery):
+    page_size: int = Field(
+        default=ORDER_DEFAULT_PAGE_SIZE,
+        description="每页显示条数，默认 10，可选 10 / 20 / 50 / 100",
+    )
     shop_id: int | None = None
     customer_id: int | None = None
     employee_id: int | None = None
-    order_status: str | None = None
+    order_status: OrderStatus | None = None
     start_date: date | None = None
     end_date: date | None = None
     include_brush: bool = False
+
+    @field_validator("page_size")
+    @classmethod
+    def _validate_page_size(cls, value: int) -> int:
+        if value not in ORDER_PAGE_SIZE_OPTIONS:
+            raise ValueError("page_size 仅支持 10、20、50、100")
+        return value
 
 
 # --- Delivery ---
@@ -86,6 +103,7 @@ class DeliveryItemInput(AppSchema):
     order_item_id: int
     quantity: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
     drop_ship_cost_price: Decimal = Field(default=Decimal("0.0000"), ge=0)
+    remark: str = ""
 
 
 class DeliveryCreateSchema(AppSchema):
@@ -93,9 +111,9 @@ class DeliveryCreateSchema(AppSchema):
     warehouse_id: int = Field(default=0, ge=0)
     delivery_type: DeliveryType = DeliveryType.SELF
     supplier_id: int | None = None
-    logistics_company: str = ""
+    logistics_company: LogisticsCompany = Field(..., description="物流公司（必填）")
     tracking_no: str = ""
-    shipping_cost: Decimal = Field(default=Decimal("0.00"), ge=0)
+    shipping_cost: Decimal = Field(..., ge=0, description="物流成本（必填）")
     remark: str = ""
     items: list[DeliveryItemInput] = Field(default_factory=list)
 
@@ -103,6 +121,8 @@ class DeliveryCreateSchema(AppSchema):
     def _validate_drop_ship(self) -> DeliveryCreateSchema:
         if self.delivery_type == DeliveryType.DROP_SHIP and self.supplier_id is None:
             raise ValueError("供应商代发 (DROP_SHIP) 时必须填写 supplier_id")
+        if self.delivery_type == DeliveryType.SELF and self.warehouse_id <= 0:
+            raise ValueError("自仓发货 (SELF) 时必须选择出库仓库")
         return self
 
 

@@ -20,7 +20,6 @@ export function formatDateTime(val: string | null | undefined): string {
 }
 
 export const ORDER_STATUS_MAP: Record<string, { label: string; type: "info" | "warning" | "primary" | "success" | "danger" }> = {
-  PENDING: { label: "待付款", type: "warning" },
   PAID: { label: "已付款", type: "primary" },
   DELIVERED: { label: "已发货", type: "primary" },
   FINISHED: { label: "已完结", type: "success" },
@@ -33,6 +32,19 @@ export const PURCHASE_STATUS_MAP: Record<number, { label: string; type: "info" |
   3: { label: "全部入库", type: "success" },
   4: { label: "已取消", type: "info" },
 };
+
+export const LOGISTICS_COMPANY_OPTIONS = [
+  "顺丰速运",
+  "京东快递",
+  "德邦快递",
+  "安能物流",
+  "中通速运",
+  "中通快运",
+] as const;
+
+export type LogisticsCompany = (typeof LOGISTICS_COMPANY_OPTIONS)[number];
+
+export const DEFAULT_LOGISTICS_COMPANY: LogisticsCompany = "中通速运";
 
 export const DELIVERY_STATUS_MAP: Record<string, { label: string; type: "info" | "warning" | "primary" | "success" }> = {
   PENDING: { label: "待发货", type: "warning" },

@@ -16,14 +16,16 @@ from app.core.constants import (
     DeliveryType,
     DocPrefix,
     InventoryRefType,
+    OrderPayStatus,
     OrderStatus,
     OrderType,
+    PlatformType,
     ReturnStatus,
     ReturnType,
     SampleStatus,
 )
 from app.core.context import RequestContext
-from app.core.exceptions import BusinessError, NotFoundError
+from app.core.exceptions import BusinessError, NotFoundError, ValidationError
 from app.extensions import db
 from app.models.finance import OrderPayment, Refund
 from app.models.fulfillment import (
@@ -36,8 +38,9 @@ from app.models.fulfillment import (
 )
 from app.models.inventory import InventoryBatch
 from app.models.order import BrushOrderCost, OrderInfo, OrderItem, OrderItemBatch
-from app.models.org import EmployeeShopCharge
-from app.models.partner import Customer, CustomerShopRel
+from app.models.org import Employee, EmployeeShopCharge, Shop, Warehouse
+from app.models.partner import Customer, CustomerShopRel, Supplier
+from app.models.product import Product, ProductSku
 from app.repositories.order_repo import OrderRepository
 from app.schemas.order import (
     DeliveryCreateSchema,
@@ -122,6 +125,350 @@ class OrderService:
             operator_employee_id=operator_employee_id,
         )
 
+    def _enrich_entity_names(
+        self,
+        *,
+        company_id: int,
+        rows: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Batch-populate shop_name, customer_name, employee_name onto dict rows."""
+        if not rows:
+            return rows
+
+        shop_ids = {r["shop_id"] for r in rows if r.get("shop_id") is not None}
+        customer_ids = {r["customer_id"] for r in rows if r.get("customer_id") is not None}
+        employee_ids = {r["employee_id"] for r in rows if r.get("employee_id") is not None}
+
+        shop_map: dict[int, str] = {}
+        if shop_ids:
+            shop_map = {
+                int(sid): str(name)
+                for sid, name in db.session.execute(
+                    select(Shop.id, Shop.shop_name).where(
+                        Shop.company_id == company_id, Shop.id.in_(shop_ids)
+                    )
+                ).all()
+                if name
+            }
+
+        customer_map: dict[int, str] = {}
+        if customer_ids:
+            customer_map = {
+                int(cid): str(name)
+                for cid, name in db.session.execute(
+                    select(Customer.id, Customer.customer_name).where(
+                        Customer.company_id == company_id, Customer.id.in_(customer_ids)
+                    )
+                ).all()
+                if name
+            }
+
+        employee_map: dict[int, str] = {}
+        if employee_ids:
+            employee_map = {
+                int(eid): str(name)
+                for eid, name in db.session.execute(
+                    select(Employee.id, Employee.name).where(
+                        Employee.company_id == company_id, Employee.id.in_(employee_ids)
+                    )
+                ).all()
+                if name
+            }
+
+        for r in rows:
+            if "shop_id" in r:
+                r["shop_name"] = shop_map.get(r["shop_id"], "") if r.get("shop_id") is not None else ""
+            if "customer_id" in r:
+                r["customer_name"] = (
+                    customer_map.get(r["customer_id"], "") if r.get("customer_id") is not None else ""
+                )
+            if "employee_id" in r:
+                r["employee_name"] = (
+                    employee_map.get(r["employee_id"], "") if r.get("employee_id") is not None else ""
+                )
+        return rows
+
+    @staticmethod
+    def _fmt_qty(qty: Decimal | float | str) -> str:
+        val = Decimal(str(qty))
+        normalized = val.normalize()
+        text = format(normalized, "f")
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        return text or "0"
+
+    def _load_sku_meta(self, *, company_id: int, sku_ids: set[int]) -> dict[int, dict[str, Any]]:
+        if not sku_ids:
+            return {}
+        rows = db.session.execute(
+            select(
+                ProductSku.id,
+                ProductSku.sku_code,
+                ProductSku.package_size,
+                ProductSku.base_unit,
+                Product.product_name,
+            )
+            .outerjoin(Product, Product.id == ProductSku.product_id)
+            .where(
+                ProductSku.id.in_(sku_ids),
+                ProductSku.company_id.in_((company_id, 0)),
+            )
+        ).all()
+        return {
+            int(sid): {
+                "sku_code": str(sku_code or ""),
+                "package_size": str(package_size or ""),
+                "base_unit": str(base_unit or ""),
+                "product_name": str(product_name or ""),
+            }
+            for sid, sku_code, package_size, base_unit, product_name in rows
+        }
+
+    def _enrich_deliveries(
+        self,
+        *,
+        company_id: int,
+        deliveries: list[DeliveryNote],
+    ) -> list[dict[str, Any]]:
+        """Attach order/entity names and full per-item shipment details (SKU, qty, batches, remark)."""
+        if not deliveries:
+            return []
+
+        delivery_ids = [d.id for d in deliveries]
+        order_ids = {d.order_id for d in deliveries}
+        shop_ids = {d.shop_id for d in deliveries}
+        warehouse_ids = {d.warehouse_id for d in deliveries if d.warehouse_id and d.warehouse_id > 0}
+        supplier_ids = {d.supplier_id for d in deliveries if d.supplier_id is not None}
+
+        order_rows = db.session.execute(
+            select(OrderInfo.id, OrderInfo.order_no, OrderInfo.customer_id).where(
+                OrderInfo.company_id == company_id, OrderInfo.id.in_(order_ids)
+            )
+        ).all()
+        order_map: dict[int, tuple[str, int | None]] = {
+            int(oid): (str(ono or ""), int(cid) if cid is not None else None)
+            for oid, ono, cid in order_rows
+        }
+        customer_ids = {cid for _, cid in order_map.values() if cid is not None}
+
+        shop_map = {
+            int(sid): str(name)
+            for sid, name in db.session.execute(
+                select(Shop.id, Shop.shop_name).where(
+                    Shop.company_id == company_id, Shop.id.in_(shop_ids)
+                )
+            ).all()
+            if name
+        }
+        customer_map = (
+            {
+                int(cid): str(name)
+                for cid, name in db.session.execute(
+                    select(Customer.id, Customer.customer_name).where(
+                        Customer.company_id == company_id, Customer.id.in_(customer_ids)
+                    )
+                ).all()
+                if name
+            }
+            if customer_ids
+            else {}
+        )
+        warehouse_map = (
+            {
+                int(wid): str(name)
+                for wid, name in db.session.execute(
+                    select(Warehouse.id, Warehouse.warehouse_name).where(
+                        Warehouse.company_id == company_id, Warehouse.id.in_(warehouse_ids)
+                    )
+                ).all()
+                if name
+            }
+            if warehouse_ids
+            else {}
+        )
+        supplier_map = (
+            {
+                int(sid): str(name)
+                for sid, name in db.session.execute(
+                    select(Supplier.id, Supplier.supplier_name).where(
+                        Supplier.company_id == company_id, Supplier.id.in_(supplier_ids)
+                    )
+                ).all()
+                if name
+            }
+            if supplier_ids
+            else {}
+        )
+
+        dn_items = list(
+            db.session.scalars(
+                select(DeliveryItem)
+                .where(
+                    DeliveryItem.company_id == company_id,
+                    DeliveryItem.delivery_id.in_(delivery_ids),
+                )
+                .order_by(DeliveryItem.id.asc())
+            ).all()
+        )
+        order_item_ids = {it.order_item_id for it in dn_items}
+        order_item_sku_map = (
+            {
+                int(oi_id): int(sku_id)
+                for oi_id, sku_id in db.session.execute(
+                    select(OrderItem.id, OrderItem.sku_id).where(
+                        OrderItem.company_id == company_id,
+                        OrderItem.id.in_(order_item_ids),
+                    )
+                ).all()
+            }
+            if order_item_ids
+            else {}
+        )
+        sku_meta = self._load_sku_meta(
+            company_id=company_id, sku_ids=set(order_item_sku_map.values())
+        )
+
+        dn_item_ids = [it.id for it in dn_items]
+        alloc_by_di: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        if dn_item_ids:
+            alloc_rows = db.session.execute(
+                select(
+                    OrderItemBatch.delivery_item_id,
+                    OrderItemBatch.batch_id,
+                    OrderItemBatch.quantity,
+                    OrderItemBatch.cost_price,
+                    InventoryBatch.batch_no,
+                    InventoryBatch.expire_date,
+                )
+                .outerjoin(InventoryBatch, InventoryBatch.id == OrderItemBatch.batch_id)
+                .where(
+                    OrderItemBatch.company_id == company_id,
+                    OrderItemBatch.delivery_item_id.in_(dn_item_ids),
+                )
+                .order_by(OrderItemBatch.id.asc())
+            ).all()
+            for di_id, batch_id, qty, cost_price, batch_no, expire_date in alloc_rows:
+                if di_id is None:
+                    continue
+                alloc_by_di[int(di_id)].append(
+                    {
+                        "batch_id": int(batch_id) if batch_id is not None else None,
+                        "batch_no": str(batch_no or ""),
+                        "expire_date": expire_date.isoformat() if expire_date else None,
+                        "quantity": qty,
+                        "cost_price": cost_price,
+                    }
+                )
+
+        items_by_dn: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for it in dn_items:
+            sku_id = order_item_sku_map.get(it.order_item_id)
+            meta = sku_meta.get(sku_id or -1, {})
+            batches = alloc_by_di.get(it.id, [])
+            item_dict = it.to_dict()
+            item_dict["sku_id"] = sku_id
+            item_dict["sku_code"] = meta.get("sku_code", "")
+            item_dict["product_name"] = meta.get("product_name", "")
+            item_dict["package_size"] = meta.get("package_size", "")
+            item_dict["base_unit"] = meta.get("base_unit", "")
+            item_dict["batches"] = batches
+            item_dict["batch_nos"] = ", ".join(b["batch_no"] for b in batches if b["batch_no"])
+            item_dict["drop_ship_cost_price"] = (
+                batches[0]["cost_price"] if batches and batches[0]["batch_id"] is None else None
+            )
+            items_by_dn[it.delivery_id].append(item_dict)
+
+        result: list[dict[str, Any]] = []
+        for dn in deliveries:
+            d = dn.to_dict()
+            order_no, customer_id = order_map.get(dn.order_id, ("", None))
+            d["order_no"] = order_no
+            d["shop_name"] = shop_map.get(dn.shop_id, "")
+            d["customer_id"] = customer_id
+            d["customer_name"] = customer_map.get(customer_id, "") if customer_id is not None else ""
+            d["warehouse_name"] = (
+                warehouse_map.get(dn.warehouse_id, "") if dn.warehouse_id and dn.warehouse_id > 0 else ""
+            )
+            d["supplier_name"] = (
+                supplier_map.get(dn.supplier_id, "") if dn.supplier_id is not None else ""
+            )
+            enriched_items = items_by_dn.get(dn.id, [])
+            d["items"] = enriched_items
+            d["item_count"] = len(enriched_items)
+            summary_parts: list[str] = []
+            for item_d in enriched_items:
+                label = item_d["product_name"] or item_d["sku_code"] or f"SKU#{item_d['sku_id']}"
+                spec = f"({item_d['package_size']})" if item_d["package_size"] else ""
+                unit = item_d["base_unit"] or ""
+                summary_parts.append(f"{label}{spec} × {self._fmt_qty(item_d['quantity'])}{unit}")
+            d["items_summary"] = "、".join(summary_parts)
+            result.append(d)
+        return result
+
+    def _enrich_order_shipping_progress(
+        self,
+        *,
+        company_id: int,
+        rows: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        if not rows:
+            return rows
+        order_ids = [int(r["id"]) for r in rows]
+
+        ordered_by_order: dict[int, Decimal] = {
+            int(oid): Decimal(qty or Decimal("0"))
+            for oid, qty in db.session.execute(
+                select(OrderItem.order_id, func.sum(OrderItem.quantity))
+                .where(
+                    OrderItem.company_id == company_id,
+                    OrderItem.order_id.in_(order_ids),
+                    OrderItem.deleted_at == DELETED_AT_ZERO,
+                )
+                .group_by(OrderItem.order_id)
+            ).all()
+        }
+        shipped_by_order: dict[int, Decimal] = {
+            int(oid): Decimal(qty or Decimal("0"))
+            for oid, qty in db.session.execute(
+                select(DeliveryNote.order_id, func.sum(DeliveryItem.quantity))
+                .join(DeliveryItem, DeliveryItem.delivery_id == DeliveryNote.id)
+                .where(
+                    DeliveryNote.company_id == company_id,
+                    DeliveryNote.order_id.in_(order_ids),
+                    DeliveryNote.deleted_at == DELETED_AT_ZERO,
+                )
+                .group_by(DeliveryNote.order_id)
+            ).all()
+        }
+        count_by_order: dict[int, int] = {
+            int(oid): int(cnt or 0)
+            for oid, cnt in db.session.execute(
+                select(DeliveryNote.order_id, func.count(DeliveryNote.id))
+                .where(
+                    DeliveryNote.company_id == company_id,
+                    DeliveryNote.order_id.in_(order_ids),
+                    DeliveryNote.deleted_at == DELETED_AT_ZERO,
+                )
+                .group_by(DeliveryNote.order_id)
+            ).all()
+        }
+
+        for r in rows:
+            oid = int(r["id"])
+            delivery_count = count_by_order.get(oid, 0)
+            ordered_qty = ordered_by_order.get(oid, Decimal("0"))
+            shipped_qty = shipped_by_order.get(oid, Decimal("0"))
+            r["delivery_count"] = delivery_count
+            if r.get("order_status") in {OrderStatus.DELIVERED.value, OrderStatus.FINISHED.value} or (
+                ordered_qty > 0 and shipped_qty >= ordered_qty
+            ):
+                r["ship_progress"] = "FULL"
+            elif delivery_count > 0 or shipped_qty > 0:
+                r["ship_progress"] = "PARTIAL"
+            else:
+                r["ship_progress"] = "UNSHIPPED"
+        return rows
+
     # --- Sales Orders ---
 
     def create_order(
@@ -131,17 +478,29 @@ class OrderService:
         payload: OrderCreateSchema,
         operator_employee_id: int | None = None,
     ) -> dict[str, Any]:
-        customer: Customer | None = None
-        if payload.customer_id is not None:
-            customer = db.session.scalars(
-                select(Customer).where(
-                    Customer.id == payload.customer_id,
-                    Customer.company_id == company_id,
-                    Customer.deleted_at == DELETED_AT_ZERO,
-                )
-            ).first()
-            if customer is None:
-                raise NotFoundError("客户不存在")
+        shop = db.session.scalars(
+            select(Shop).where(
+                Shop.id == payload.shop_id,
+                Shop.company_id == company_id,
+                Shop.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if shop is None:
+            raise NotFoundError("来源店铺不存在")
+
+        platform_order_no = (payload.platform_order_no or "").strip()
+        if shop.platform != PlatformType.OFFLINE.value and not platform_order_no:
+            raise ValidationError("平台来源订单必须填写平台单号")
+
+        customer = db.session.scalars(
+            select(Customer).where(
+                Customer.id == payload.customer_id,
+                Customer.company_id == company_id,
+                Customer.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if customer is None:
+            raise NotFoundError("客户不存在")
 
         employee_id, attribution_source = self._infer_sales_employee(
             company_id=company_id,
@@ -151,19 +510,21 @@ class OrderService:
         )
 
         is_brush = payload.order_type == OrderType.BRUSH or payload.is_exclude_stat == 1
+        now = datetime.now().replace(microsecond=0)
         order = OrderInfo(
             company_id=company_id,
             shop_id=payload.shop_id,
-            platform_order_no=payload.platform_order_no,
+            platform_order_no=platform_order_no,
             order_no=generate_doc_no(DocPrefix.ORDER.value),
             order_type=OrderType.BRUSH.value if is_brush else payload.order_type.value,
-            customer_id=payload.customer_id,
+            customer_id=customer.id,
             employee_id=employee_id,
-            consignee=payload.consignee or (customer.contact_person if customer else ""),
-            consignee_phone=payload.consignee_phone or (customer.phone if customer else ""),
+            consignee=payload.consignee or customer.contact_person,
+            consignee_phone=payload.consignee_phone or customer.phone,
             consignee_address=payload.consignee_address,
-            order_status=OrderStatus.PENDING.value,
-            pay_status=0,
+            order_status=OrderStatus.PAID.value,
+            pay_status=OrderPayStatus.PAID.value,
+            pay_time=now,
             is_exclude_stat=1 if is_brush else 0,
             remark=payload.remark,
             shipping_cost=Decimal("0.00"),
@@ -233,7 +594,7 @@ class OrderService:
 
         db.session.commit()
 
-        data = order.to_dict()
+        data = self._enrich_entity_names(company_id=company_id, rows=[order.to_dict()])[0]
         data["attribution_source"] = attribution_source
         data["items"] = [i.to_dict() for i in items]
         return data
@@ -261,7 +622,7 @@ class OrderService:
         if query.employee_id is not None:
             stmt = stmt.where(OrderInfo.employee_id == query.employee_id)
         if query.order_status:
-            stmt = stmt.where(OrderInfo.order_status == query.order_status)
+            stmt = stmt.where(OrderInfo.order_status == query.order_status.value)
         if query.keyword:
             like = f"%{query.keyword}%"
             stmt = stmt.where(
@@ -275,7 +636,8 @@ class OrderService:
             stmt = stmt.where(OrderInfo.created_at <= datetime.combine(query.end_date, time.max))
         stmt = stmt.order_by(OrderInfo.id.desc())
         rows, total = self.order_repo.paginate(stmt, page=query.page, page_size=query.page_size)
-        return [r.to_dict() for r in rows], total
+        enriched = self._enrich_entity_names(company_id=company_id, rows=[r.to_dict() for r in rows])
+        return self._enrich_order_shipping_progress(company_id=company_id, rows=enriched), total
 
     def _get_order_checked(
         self,
@@ -339,13 +701,37 @@ class OrderService:
             if item_ids
             else []
         )
-        deliveries = db.session.scalars(
-            select(DeliveryNote).where(
-                DeliveryNote.company_id == company_id,
-                DeliveryNote.order_id == order.id,
-                DeliveryNote.deleted_at == DELETED_AT_ZERO,
-            )
-        ).all()
+        deliveries = list(
+            db.session.scalars(
+                select(DeliveryNote)
+                .where(
+                    DeliveryNote.company_id == company_id,
+                    DeliveryNote.order_id == order.id,
+                    DeliveryNote.deleted_at == DELETED_AT_ZERO,
+                )
+                .order_by(DeliveryNote.id.asc())
+            ).all()
+        )
+        shipped_by_item: dict[int, Decimal] = (
+            {
+                int(oi_id): Decimal(qty or Decimal("0"))
+                for oi_id, qty in db.session.execute(
+                    select(DeliveryItem.order_item_id, func.sum(DeliveryItem.quantity))
+                    .join(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
+                    .where(
+                        DeliveryItem.company_id == company_id,
+                        DeliveryItem.order_item_id.in_(item_ids),
+                        DeliveryNote.deleted_at == DELETED_AT_ZERO,
+                    )
+                    .group_by(DeliveryItem.order_item_id)
+                ).all()
+            }
+            if item_ids
+            else {}
+        )
+        sku_meta = self._load_sku_meta(
+            company_id=company_id, sku_ids={int(i.sku_id) for i in items}
+        )
         payments = db.session.scalars(
             select(OrderPayment).where(
                 OrderPayment.company_id == company_id,
@@ -365,11 +751,27 @@ class OrderService:
             )
         ).first()
 
-        data = order.to_dict()
+        data = self._enrich_entity_names(company_id=company_id, rows=[order.to_dict()])[0]
         enriched_items = []
         snapshot_cost_total = Decimal("0.00")
+        all_items_shipped = bool(items)
+        any_item_shipped = False
         for i in items:
             d = i.to_dict()
+            meta = sku_meta.get(int(i.sku_id), {})
+            d["sku_code"] = meta.get("sku_code", "")
+            d["product_name"] = meta.get("product_name", "")
+            d["package_size"] = meta.get("package_size", "")
+            d["base_unit"] = meta.get("base_unit", "")
+            shipped_qty = shipped_by_item.get(i.id, Decimal("0.0000"))
+            remaining_qty = max(Decimal(i.quantity) - shipped_qty, Decimal("0.0000"))
+            d["shipped_qty"] = shipped_qty
+            d["remaining_qty"] = remaining_qty
+            if shipped_qty > 0:
+                any_item_shipped = True
+            if remaining_qty > 0:
+                all_items_shipped = False
+
             unit_markup = (Decimal(i.unit_price) - Decimal(i.cost_price_snapshot)).quantize(
                 Decimal("0.0001")
             )
@@ -388,7 +790,17 @@ class OrderService:
             Decimal("0.01")
         )
         data["batch_allocations"] = [b.to_dict() for b in batches]
-        data["deliveries"] = [d.to_dict() for d in deliveries]
+        enriched_deliveries = self._enrich_deliveries(company_id=company_id, deliveries=deliveries)
+        for idx, dn_dict in enumerate(enriched_deliveries, start=1):
+            dn_dict["batch_seq"] = idx
+        data["deliveries"] = enriched_deliveries
+        data["delivery_count"] = len(enriched_deliveries)
+        if order.order_status in {OrderStatus.DELIVERED.value, OrderStatus.FINISHED.value} or all_items_shipped:
+            data["ship_progress"] = "FULL"
+        elif any_item_shipped or enriched_deliveries:
+            data["ship_progress"] = "PARTIAL"
+        else:
+            data["ship_progress"] = "UNSHIPPED"
         data["payments"] = [p.to_dict() for p in payments]
         data["refunds"] = [r.to_dict() for r in refunds]
         data["brush_cost"] = brush_cost.to_dict() if brush_cost else None
@@ -451,6 +863,15 @@ class OrderService:
             raise BusinessError("已发货或已完结的订单请走退货退款流程，不能直接取消")
         if order.order_status == OrderStatus.CANCELLED.value:
             return order.to_dict()
+        existing_delivery = db.session.scalar(
+            select(func.count(DeliveryNote.id)).where(
+                DeliveryNote.company_id == company_id,
+                DeliveryNote.order_id == order.id,
+                DeliveryNote.deleted_at == DELETED_AT_ZERO,
+            )
+        )
+        if existing_delivery:
+            raise BusinessError("该订单已有部分发货记录，请走退货退款流程，不能直接取消")
 
         order.order_status = OrderStatus.CANCELLED.value
         order.cancel_time = datetime.now().replace(microsecond=0)
@@ -477,8 +898,17 @@ class OrderService:
         order = self._get_order_checked(
             company_id=company_id, order_id=order_id, ctx=ctx, for_update=True
         )
-        if order.order_status not in {OrderStatus.PENDING.value, OrderStatus.CANCELLED.value}:
-            raise BusinessError("仅待付款或已取消订单支持软删除")
+        if order.order_status not in {OrderStatus.PAID.value, OrderStatus.CANCELLED.value}:
+            raise BusinessError("仅未发货或已取消订单支持软删除")
+        existing_delivery = db.session.scalar(
+            select(func.count(DeliveryNote.id)).where(
+                DeliveryNote.company_id == company_id,
+                DeliveryNote.order_id == order.id,
+                DeliveryNote.deleted_at == DELETED_AT_ZERO,
+            )
+        )
+        if existing_delivery:
+            raise BusinessError("该订单已有发货记录，不支持删除")
         if (
             order.order_status != OrderStatus.CANCELLED.value
             and order.customer_id is not None
@@ -539,15 +969,17 @@ class OrderService:
             row[0]: Decimal(row[1] or Decimal("0"))
             for row in db.session.execute(
                 select(DeliveryItem.order_item_id, func.sum(DeliveryItem.quantity))
+                .join(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
                 .where(
                     DeliveryItem.company_id == company_id,
                     DeliveryItem.order_item_id.in_(list(item_map.keys())),
+                    DeliveryNote.deleted_at == DELETED_AT_ZERO,
                 )
                 .group_by(DeliveryItem.order_item_id)
             ).all()
         }
 
-        ship_plan: list[tuple[OrderItem, Decimal, Decimal]] = []
+        ship_plan: list[tuple[OrderItem, Decimal, Decimal, str]] = []
         if payload.items:
             for req_it in payload.items:
                 o_item = item_map.get(req_it.order_item_id)
@@ -558,12 +990,14 @@ class OrderService:
                 if req_it.quantity > remaining:
                     raise BusinessError(f"订单明细 {o_item.id} 发货数量超过未发数量({remaining})")
                 shipped_map[o_item.id] = shipped_qty + req_it.quantity
-                ship_plan.append((o_item, req_it.quantity, req_it.drop_ship_cost_price))
+                ship_plan.append(
+                    (o_item, req_it.quantity, req_it.drop_ship_cost_price, (req_it.remark or "").strip())
+                )
         else:
             for o_item in order_items:
                 remaining = Decimal(o_item.quantity) - shipped_map.get(o_item.id, Decimal("0"))
                 if remaining > 0:
-                    ship_plan.append((o_item, remaining, Decimal("0.0000")))
+                    ship_plan.append((o_item, remaining, Decimal("0.0000"), ""))
 
         if not ship_plan:
             raise BusinessError("该订单已全部发货，无可发数量")
@@ -579,7 +1013,7 @@ class OrderService:
                 shop_id=order.shop_id,
                 delivery_no=generate_doc_no(DocPrefix.DELIVERY.value),
                 order_id=order.id,
-                logistics_company=payload.logistics_company,
+                logistics_company=payload.logistics_company.value,
                 tracking_no=payload.tracking_no,
                 shipping_cost=payload.shipping_cost,
                 status=DeliveryStatus.SHIPPED.value,
@@ -595,7 +1029,7 @@ class OrderService:
             batch_allocs: list[OrderItemBatch] = []
             total_cost = Decimal("0.00")
 
-            for o_item, ship_qty, drop_cost in ship_plan:
+            for o_item, ship_qty, drop_cost, item_remark in ship_plan:
                 dn_item = DeliveryItem(
                     company_id=company_id,
                     warehouse_id=effective_wh_id,
@@ -603,6 +1037,7 @@ class OrderService:
                     delivery_id=delivery.id,
                     order_item_id=o_item.id,
                     quantity=ship_qty,
+                    remark=item_remark,
                 )
                 db.session.add(dn_item)
                 db.session.flush()
@@ -657,9 +1092,11 @@ class OrderService:
                 row[0]: Decimal(row[1] or Decimal("0"))
                 for row in db.session.execute(
                     select(DeliveryItem.order_item_id, func.sum(DeliveryItem.quantity))
+                    .join(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
                     .where(
                         DeliveryItem.company_id == company_id,
                         DeliveryItem.order_item_id.in_(list(item_map.keys())),
+                        DeliveryNote.deleted_at == DELETED_AT_ZERO,
                     )
                     .group_by(DeliveryItem.order_item_id)
                 ).all()
@@ -675,10 +1112,12 @@ class OrderService:
             db.session.rollback()
             raise
 
-        data = delivery.to_dict()
-        data["items"] = [i.to_dict() for i in dn_items]
+        data = self._enrich_deliveries(company_id=company_id, deliveries=[delivery])[0]
         data["batch_allocations"] = [a.to_dict() for a in batch_allocs]
         data["shipment_cost_amount"] = total_cost
+        data["order_status"] = order.order_status
+        data["all_shipped"] = all_shipped
+        data["ship_progress"] = "FULL" if all_shipped else "PARTIAL"
         return data
 
     def list_deliveries(
@@ -705,10 +1144,12 @@ class OrderService:
             )
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
-        rows = db.session.scalars(
-            stmt.order_by(DeliveryNote.id.desc()).offset(offset).limit(query.page_size)
-        ).all()
-        return [r.to_dict() for r in rows], total
+        rows = list(
+            db.session.scalars(
+                stmt.order_by(DeliveryNote.id.desc()).offset(offset).limit(query.page_size)
+            ).all()
+        )
+        return self._enrich_deliveries(company_id=company_id, deliveries=rows), total
 
     def get_delivery_detail(self, *, company_id: int, delivery_id: int) -> dict[str, Any]:
         dn = db.session.scalars(
@@ -720,13 +1161,8 @@ class OrderService:
         ).first()
         if dn is None:
             raise NotFoundError("发货单不存在")
-        items = db.session.scalars(
-            select(DeliveryItem).where(
-                DeliveryItem.company_id == company_id,
-                DeliveryItem.delivery_id == dn.id,
-            )
-        ).all()
-        item_ids = [i.id for i in items]
+        data = self._enrich_deliveries(company_id=company_id, deliveries=[dn])[0]
+        item_ids = [it["id"] for it in data["items"]]
         allocs = (
             db.session.scalars(
                 select(OrderItemBatch).where(
@@ -737,8 +1173,6 @@ class OrderService:
             if item_ids
             else []
         )
-        data = dn.to_dict()
-        data["items"] = [i.to_dict() for i in items]
         data["batch_allocations"] = [a.to_dict() for a in allocs]
         return data
 
@@ -994,7 +1428,7 @@ class OrderService:
         rows = db.session.scalars(
             stmt.order_by(SalesReturnNote.id.desc()).offset(offset).limit(query.page_size)
         ).all()
-        return [r.to_dict() for r in rows], total
+        return self._enrich_entity_names(company_id=company_id, rows=[r.to_dict() for r in rows]), total
 
     def get_return_detail(self, *, company_id: int, return_id: int) -> dict[str, Any]:
         note = db.session.scalars(
@@ -1040,6 +1474,70 @@ class OrderService:
 
     # --- Sample Orders (`sample_order`, `sample_item`) ---
 
+    def _enrich_sample_orders(
+        self,
+        *,
+        company_id: int,
+        samples: list[SampleOrder],
+    ) -> list[dict[str, Any]]:
+        """Attach shop/customer/employee names and full SKU-enriched sample items."""
+        if not samples:
+            return []
+
+        rows = self._enrich_entity_names(
+            company_id=company_id,
+            rows=[s.to_dict() for s in samples],
+        )
+        sample_ids = [s.id for s in samples]
+        sample_items = list(
+            db.session.scalars(
+                select(SampleItem)
+                .where(
+                    SampleItem.company_id == company_id,
+                    SampleItem.sample_order_id.in_(sample_ids),
+                )
+                .order_by(SampleItem.id.asc())
+            ).all()
+        )
+
+        sku_ids = {it.sku_id for it in sample_items if it.sku_id}
+        sku_meta: dict[int, dict[str, Any]] = {}
+        if sku_ids:
+            sku_rows = db.session.execute(
+                select(
+                    ProductSku.id,
+                    ProductSku.sku_code,
+                    ProductSku.package_size,
+                    ProductSku.base_unit,
+                    Product.product_name,
+                )
+                .join(Product, Product.id == ProductSku.product_id)
+                .where(ProductSku.id.in_(sku_ids))
+            ).all()
+            for sku_id, sku_code, package_size, base_unit, product_name in sku_rows:
+                sku_meta[int(sku_id)] = {
+                    "sku_code": sku_code or "",
+                    "package_size": package_size or "",
+                    "base_unit": base_unit or "",
+                    "product_name": product_name or "",
+                }
+
+        items_by_order: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for it in sample_items:
+            item_dict = it.to_dict()
+            meta = sku_meta.get(it.sku_id, {})
+            item_dict["sku_code"] = meta.get("sku_code", "")
+            item_dict["product_name"] = meta.get("product_name", "")
+            item_dict["package_size"] = meta.get("package_size", "")
+            item_dict["base_unit"] = meta.get("base_unit", "")
+            items_by_order[it.sample_order_id].append(item_dict)
+
+        for row in rows:
+            order_items = items_by_order.get(row["id"], [])
+            row["items"] = order_items
+            row["item_count"] = len(order_items)
+        return rows
+
     def create_sample_order(
         self,
         *,
@@ -1067,7 +1565,6 @@ class OrderService:
         db.session.add(sample)
         db.session.flush()
 
-        items: list[SampleItem] = []
         for it in payload.items:
             s_item = SampleItem(
                 company_id=company_id,
@@ -1078,12 +1575,9 @@ class OrderService:
                 quantity=it.quantity,
             )
             db.session.add(s_item)
-            items.append(s_item)
 
         db.session.commit()
-        data = sample.to_dict()
-        data["items"] = [i.to_dict() for i in items]
-        return data
+        return self._enrich_sample_orders(company_id=company_id, samples=[sample])[0]
 
     def list_samples(
         self, *, company_id: int, query: SampleQuerySchema
@@ -1107,10 +1601,12 @@ class OrderService:
             )
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
-        rows = db.session.scalars(
-            stmt.order_by(SampleOrder.id.desc()).offset(offset).limit(query.page_size)
-        ).all()
-        return [r.to_dict() for r in rows], total
+        rows = list(
+            db.session.scalars(
+                stmt.order_by(SampleOrder.id.desc()).offset(offset).limit(query.page_size)
+            ).all()
+        )
+        return self._enrich_sample_orders(company_id=company_id, samples=rows), total
 
     def get_sample_detail(self, *, company_id: int, sample_id: int) -> dict[str, Any]:
         sample = db.session.scalars(
@@ -1122,15 +1618,7 @@ class OrderService:
         ).first()
         if sample is None:
             raise NotFoundError("打样单不存在")
-        items = db.session.scalars(
-            select(SampleItem).where(
-                SampleItem.company_id == company_id,
-                SampleItem.sample_order_id == sample.id,
-            )
-        ).all()
-        data = sample.to_dict()
-        data["items"] = [i.to_dict() for i in items]
-        return data
+        return self._enrich_sample_orders(company_id=company_id, samples=[sample])[0]
 
     def update_sample_status(
         self,

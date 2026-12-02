@@ -48,9 +48,9 @@ class OrderInfo(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
         Numeric(14, 2), nullable=False, default=Decimal("0.00")
     )
     order_status: Mapped[str | None] = mapped_column(
-        String(20), nullable=True, default=OrderStatus.PENDING.value
+        String(20), nullable=True, default=OrderStatus.PAID.value
     )
-    pay_status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=0)
+    pay_status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)
     is_exclude_stat: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=0)
     remark: Mapped[str | None] = mapped_column(String(500), nullable=True, default="")
     pay_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

@@ -93,4 +93,29 @@ ALTER TABLE `order_item`
 -- 丢弃发票表（开票流程交由外部财税系统管理）
 DROP TABLE IF EXISTS `invoice`;
 
+-- 供应商增加纳税人资质（一般纳税人 / 小规模纳税人）
+ALTER TABLE `supplier`
+  ADD COLUMN `taxpayer_type` varchar(20) DEFAULT 'GENERAL' COMMENT '纳税人资质：GENERAL一般纳税人 / SMALL_SCALE小规模纳税人' AFTER `credit_code`;
+
+-- 采购订单增加采购人姓名（自动取自当前登录用户）
+ALTER TABLE `purchase_order`
+  ADD COLUMN `purchaser_name` varchar(64) DEFAULT '' COMMENT '采购人姓名（当前登录用户）' AFTER `employee_id`;
+
+-- 员工档案增加性别、身份证号、住址
+ALTER TABLE `employee`
+  ADD COLUMN `gender` varchar(10) DEFAULT '' COMMENT '性别：男/女' AFTER `name`,
+  ADD COLUMN `id_card` varchar(32) DEFAULT '' COMMENT '身份证号' AFTER `gender`,
+  ADD COLUMN `address` varchar(255) DEFAULT '' COMMENT '住址' AFTER `phone`;
+
+-- 采购入库批次增加物流单号、货物名称、规格、重量
+ALTER TABLE `inventory_batch`
+  ADD COLUMN `tracking_no` varchar(64) DEFAULT '' COMMENT '入库物流单号' AFTER `purchase_item_id`,
+  ADD COLUMN `goods_name` varchar(255) DEFAULT '' COMMENT '入库货物名称' AFTER `tracking_no`,
+  ADD COLUMN `spec` varchar(100) DEFAULT '' COMMENT '入库货物规格' AFTER `goods_name`,
+  ADD COLUMN `weight` decimal(14,4) DEFAULT NULL COMMENT '入库货物重量' AFTER `spec`;
+
+-- 发货明细增加分批货物说明/备注
+ALTER TABLE `delivery_item`
+  ADD COLUMN `remark` varchar(255) DEFAULT '' COMMENT '本批明细货物说明/备注' AFTER `quantity`;
+
 

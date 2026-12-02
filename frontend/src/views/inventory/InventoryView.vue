@@ -18,7 +18,9 @@
         <el-table :data="batches" stripe size="small">
           <el-table-column prop="id" label="批次ID" width="75" />
           <el-table-column prop="batch_no" label="批次编号" min-width="140" class-name="mono" />
-          <el-table-column prop="warehouse_id" label="仓库ID" width="80" />
+          <el-table-column label="仓库" min-width="115" show-overflow-tooltip>
+            <template #default="{ row }">{{ appStore.warehouseName(row.warehouse_id, row.warehouse_name) }}</template>
+          </el-table-column>
           <el-table-column prop="sku_id" label="SKU ID" width="80" />
           <el-table-column prop="stock_qty" label="总库存" width="95" align="right" />
           <el-table-column prop="available_qty" label="可用库存" width="95" align="right" />
@@ -96,7 +98,11 @@
           </el-select>
         </el-form-item>
         <el-form-item label="SKU ID" required><el-input-number v-model="inboundForm.sku_id" :min="1" style="width: 100%" /></el-form-item>
-        <el-form-item label="供应商ID" required><el-input-number v-model="inboundForm.supplier_id" :min="1" style="width: 100%" /></el-form-item>
+        <el-form-item label="供应商" required>
+          <el-select v-model="inboundForm.supplier_id" placeholder="请选择供应商" filterable style="width: 100%">
+            <el-option v-for="s in appStore.suppliers" :key="s.id" :label="s.supplier_name" :value="s.id" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="批次号" required><el-input v-model="inboundForm.batch_no" placeholder="如 LOT-20261201" /></el-form-item>
         <el-form-item label="入库数量" required><el-input-number v-model="inboundForm.qty" :min="0.0001" style="width: 100%" /></el-form-item>
         <el-form-item label="入库单价"><el-input-number v-model="inboundForm.purchase_price" :min="0" :precision="4" style="width: 100%" /></el-form-item>
@@ -146,7 +152,7 @@ const inboundDialog = ref(false);
 const inboundForm = reactive({
   warehouse_id: undefined as number | undefined,
   sku_id: 1,
-  supplier_id: 1,
+  supplier_id: undefined as number | undefined,
   batch_no: "",
   qty: 10,
   purchase_price: 0,

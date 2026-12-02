@@ -26,9 +26,10 @@ export const orgApi = {
   listEmployees: (status?: number) =>
     http.get<Employee[]>("/org/employees", status !== undefined ? { status } : undefined),
   createEmployee: (data: Partial<Employee>) => http.post<Employee>("/org/employees", data),
-  updateEmployee: (id: number, data: Partial<Employee>) =>
+  updateEmployee: (id: number, data: Pick<Employee, "phone" | "address">) =>
     http.put<Employee>(`/org/employees/${id}`, data),
-  deleteEmployee: (id: number) => http.delete(`/org/employees/${id}`),
+  updateEmployeeStatus: (id: number, status: 0 | 1) =>
+    http.patch<Employee>(`/org/employees/${id}/status`, { status }),
 
   listShopCharges: (params?: Record<string, unknown>) =>
     http.get<EmployeeShopCharge[]>("/org/shop-charges", params),

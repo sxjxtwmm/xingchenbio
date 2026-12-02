@@ -11,6 +11,9 @@ from app.core.constants import DELETED_AT_ZERO, DocPrefix, InventoryRefType, Pur
 from app.core.exceptions import BusinessError, NotFoundError
 from app.extensions import db
 from app.models.inventory import InventoryBatch
+from app.models.org import Employee, Warehouse
+from app.models.partner import Supplier
+from app.models.product import Product, ProductSku
 from app.models.purchase import PurchaseOrder, PurchaseOrderItem
 from app.schemas.inventory import BatchInboundSchema
 from app.schemas.purchase import (
@@ -29,19 +32,97 @@ class PurchaseService:
     def __init__(self) -> None:
         self.inventory_service = InventoryService()
 
+    def _resolve_purchaser_name(
+        self,
+        *,
+        company_id: int,
+        employee_id: int | None,
+        username: str = "",
+    ) -> str:
+        """Resolve purchaser display name from current logged-in user (employee name -> username)."""
+        if employee_id is not None:
+            emp_name = db.session.scalar(
+                select(Employee.name).where(
+                    Employee.id == employee_id,
+                    Employee.company_id == company_id,
+                )
+            )
+            if emp_name:
+                return str(emp_name)
+        return (username or "").strip()
+
+    def _enrich_purchase_orders(
+        self, *, company_id: int, rows: list[PurchaseOrder]
+    ) -> list[dict[str, Any]]:
+        if not rows:
+            return []
+
+        missing_emp_ids = {
+            r.employee_id
+            for r in rows
+            if not (r.purchaser_name or "").strip() and r.employee_id is not None
+        }
+        emp_map: dict[int, str] = {}
+        if missing_emp_ids:
+            emp_rows = db.session.execute(
+                select(Employee.id, Employee.name).where(
+                    Employee.company_id == company_id,
+                    Employee.id.in_(missing_emp_ids),
+                )
+            ).all()
+            emp_map = {int(eid): str(name) for eid, name in emp_rows if name}
+
+        supplier_ids = {r.supplier_id for r in rows if r.supplier_id}
+        supplier_map: dict[int, str] = {}
+        if supplier_ids:
+            sup_rows = db.session.execute(
+                select(Supplier.id, Supplier.supplier_name).where(
+                    Supplier.id.in_(supplier_ids),
+                )
+            ).all()
+            supplier_map = {int(sid): str(name) for sid, name in sup_rows if name}
+
+        warehouse_ids = {r.warehouse_id for r in rows if r.warehouse_id}
+        warehouse_map: dict[int, str] = {}
+        if warehouse_ids:
+            wh_rows = db.session.execute(
+                select(Warehouse.id, Warehouse.warehouse_name).where(
+                    Warehouse.company_id == company_id,
+                    Warehouse.id.in_(warehouse_ids),
+                )
+            ).all()
+            warehouse_map = {int(wid): str(name) for wid, name in wh_rows if name}
+
+        result: list[dict[str, Any]] = []
+        for r in rows:
+            d = r.to_dict()
+            if not (d.get("purchaser_name") or "").strip() and r.employee_id in emp_map:
+                d["purchaser_name"] = emp_map[r.employee_id]
+            d["supplier_name"] = supplier_map.get(r.supplier_id, "") if r.supplier_id else ""
+            d["warehouse_name"] = warehouse_map.get(r.warehouse_id, "") if r.warehouse_id else ""
+            result.append(d)
+        return result
+
     def create_purchase_order(
         self,
         *,
         company_id: int,
         payload: PurchaseOrderCreateSchema,
         employee_id: int | None = None,
+        username: str = "",
     ) -> dict[str, Any]:
+        purchaser_name = self._resolve_purchaser_name(
+            company_id=company_id,
+            employee_id=employee_id,
+            username=username,
+        )
         po = PurchaseOrder(
             company_id=company_id,
             purchase_no=generate_doc_no(DocPrefix.PURCHASE.value),
             supplier_id=payload.supplier_id,
             warehouse_id=payload.warehouse_id,
             employee_id=employee_id,
+            purchaser_name=purchaser_name,
             shipping_fee=payload.shipping_fee,
             status=PurchaseStatus.PENDING_INBOUND.value,
             expect_arrive_date=payload.expect_arrive_date,
@@ -72,7 +153,7 @@ class PurchaseService:
         po.total_amount = total
         db.session.commit()
 
-        res = po.to_dict()
+        res = self._enrich_purchase_orders(company_id=company_id, rows=[po])[0]
         res["items"] = [i.to_dict() for i in items]
         return res
 
@@ -90,16 +171,24 @@ class PurchaseService:
             stmt = stmt.where(PurchaseOrder.supplier_id == query.supplier_id)
         if query.warehouse_id is not None:
             stmt = stmt.where(PurchaseOrder.warehouse_id == query.warehouse_id)
+        if query.employee_id is not None:
+            stmt = stmt.where(PurchaseOrder.employee_id == query.employee_id)
         if query.status is not None:
             stmt = stmt.where(PurchaseOrder.status == query.status)
         if query.keyword:
-            stmt = stmt.where(PurchaseOrder.purchase_no.ilike(f"%{query.keyword}%"))
+            like = f"%{query.keyword}%"
+            stmt = stmt.where(
+                PurchaseOrder.purchase_no.ilike(like)
+                | PurchaseOrder.purchaser_name.ilike(like)
+            )
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
-        rows = db.session.scalars(
-            stmt.order_by(PurchaseOrder.id.desc()).offset(offset).limit(query.page_size)
-        ).all()
-        return [r.to_dict() for r in rows], total
+        rows = list(
+            db.session.scalars(
+                stmt.order_by(PurchaseOrder.id.desc()).offset(offset).limit(query.page_size)
+            ).all()
+        )
+        return self._enrich_purchase_orders(company_id=company_id, rows=rows), total
 
     def get_purchase_detail(self, *, company_id: int, po_id: int) -> dict[str, Any]:
         po = db.session.scalars(
@@ -125,8 +214,38 @@ class PurchaseService:
                 InventoryBatch.deleted_at == DELETED_AT_ZERO,
             )
         ).all()
-        data = po.to_dict()
-        data["items"] = [i.to_dict() for i in items]
+        data = self._enrich_purchase_orders(company_id=company_id, rows=[po])[0]
+        sku_ids = {i.sku_id for i in items if i.sku_id}
+        sku_meta: dict[int, dict[str, str]] = {}
+        if sku_ids:
+            sku_rows = db.session.execute(
+                select(
+                    ProductSku.id,
+                    ProductSku.sku_code,
+                    ProductSku.package_size,
+                    ProductSku.base_unit,
+                    Product.product_name,
+                )
+                .join(Product, Product.id == ProductSku.product_id)
+                .where(ProductSku.id.in_(sku_ids))
+            ).all()
+            for sid, sku_code, package_size, base_unit, product_name in sku_rows:
+                sku_meta[int(sid)] = {
+                    "sku_code": sku_code or "",
+                    "package_size": package_size or "",
+                    "base_unit": base_unit or "",
+                    "product_name": product_name or "",
+                }
+        enriched_items = []
+        for i in items:
+            d = i.to_dict()
+            meta = sku_meta.get(i.sku_id, {})
+            d["sku_code"] = meta.get("sku_code", "")
+            d["product_name"] = meta.get("product_name", "")
+            d["package_size"] = meta.get("package_size", "")
+            d["base_unit"] = meta.get("base_unit", "")
+            enriched_items.append(d)
+        data["items"] = enriched_items
         data["batches"] = [b.to_dict() for b in batches]
         return data
 
@@ -248,6 +367,10 @@ class PurchaseService:
                         purchase_price=Decimal(po_item.unit_price),
                         purchase_order_id=po.id,
                         purchase_item_id=po_item.id,
+                        tracking_no=payload.tracking_no,
+                        goods_name=rec.goods_name,
+                        spec=rec.spec,
+                        weight=rec.weight,
                         production_date=rec.production_date,
                         expire_date=rec.expire_date,
                         ref_type=InventoryRefType.PURCHASE.value,

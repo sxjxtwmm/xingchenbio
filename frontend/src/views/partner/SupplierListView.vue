@@ -4,21 +4,57 @@
       <el-tab-pane label="供应商档案" name="suppliers">
         <div class="page-toolbar">
           <div class="page-toolbar-left">
-            <el-input v-model="keyword" placeholder="供应商名称 / 信用代码" clearable style="width: 240px" @keyup.enter="loadSuppliers" />
+            <el-input
+              v-model="keyword"
+              placeholder="供应商名称 / 信用代码"
+              clearable
+              style="width: 240px"
+              @keyup.enter="loadSuppliers"
+            />
+            <el-select
+              v-model="taxpayerFilter"
+              placeholder="纳税人资质"
+              clearable
+              style="width: 140px"
+              @change="loadSuppliers"
+            >
+              <el-option label="一般纳税人" value="GENERAL" />
+              <el-option label="小规模" value="SMALL_SCALE" />
+            </el-select>
             <el-button type="primary" @click="loadSuppliers">查询</el-button>
           </div>
-          <el-button type="primary" @click="supDialog = true">新增供应商</el-button>
+          <el-button type="primary" @click="openCreateSupplier">新增供应商</el-button>
         </div>
 
         <el-table :data="suppliers" stripe size="small">
           <el-table-column prop="id" label="ID" width="70" />
           <el-table-column prop="supplier_name" label="供应商全称" min-width="200" />
+          <el-table-column label="纳税人资质" width="120">
+            <template #default="{ row }">
+              <el-tag
+                v-if="row.taxpayer_type === 'GENERAL'"
+                type="primary"
+                size="small"
+              >
+                一般纳税人
+              </el-tag>
+              <el-tag
+                v-else-if="row.taxpayer_type === 'SMALL_SCALE'"
+                type="warning"
+                size="small"
+              >
+                小规模
+              </el-tag>
+              <span v-else>-</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="contact_person" label="联系人" width="100" />
           <el-table-column prop="contact_phone" label="联系电话" width="130" />
           <el-table-column prop="bank_name" label="开户行" width="150" show-overflow-tooltip />
           <el-table-column prop="credit_code" label="信用代码" width="160" class-name="mono" />
-          <el-table-column label="操作" width="90">
+          <el-table-column label="操作" width="120" fixed="right">
             <template #default="{ row }">
+              <el-button link type="primary" size="small" @click="openEditSupplier(row)">编辑</el-button>
               <el-button link type="danger" size="small" @click="removeSupplier(row.id)">删除</el-button>
             </template>
           </el-table-column>
@@ -35,7 +71,9 @@
 
         <el-table :data="quotes" stripe size="small">
           <el-table-column prop="quote_no" label="报价单号" width="155" class-name="mono" />
-          <el-table-column prop="supplier_id" label="供应商ID" width="90" />
+          <el-table-column label="供应商" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">{{ appStore.supplierName(row.supplier_id, row.supplier_name) }}</template>
+          </el-table-column>
           <el-table-column prop="sku_id" label="SKU ID" width="90" />
           <el-table-column label="报价单价" width="110" align="right">
             <template #default="{ row }">{{ formatMoney(row.quote_price) }}</template>
@@ -64,9 +102,15 @@
       </el-tab-pane>
     </el-tabs>
 
-    <el-dialog v-model="supDialog" title="新增供应商" width="520px">
+    <el-dialog v-model="supDialog" :title="editingSupplierId ? '编辑供应商' : '新增供应商'" width="520px">
       <el-form :model="supForm" label-width="110px">
         <el-form-item label="供应商全称" required><el-input v-model="supForm.supplier_name" /></el-form-item>
+        <el-form-item label="纳税人资质" required>
+          <el-radio-group v-model="supForm.taxpayer_type">
+            <el-radio value="GENERAL">一般纳税人</el-radio>
+            <el-radio value="SMALL_SCALE">小规模</el-radio>
+          </el-radio-group>
+        </el-form-item>
         <el-form-item label="联系人"><el-input v-model="supForm.contact_person" /></el-form-item>
         <el-form-item label="联系电话"><el-input v-model="supForm.contact_phone" /></el-form-item>
         <el-form-item label="开户银行"><el-input v-model="supForm.bank_name" /></el-form-item>
@@ -110,22 +154,27 @@
 import { onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { partnerApi } from "@/api/partner";
-import type { Supplier, SupplierQuote } from "@/types/api";
+import { useAppStore } from "@/stores/app";
+import type { Supplier, SupplierQuote, TaxpayerType } from "@/types/api";
 import { formatMoney } from "@/utils/format";
 import { confirmAction } from "@/utils/confirm";
 
+const appStore = useAppStore();
 const activeTab = ref("suppliers");
 const keyword = ref("");
+const taxpayerFilter = ref<TaxpayerType | "">("");
 const activeOnly = ref(false);
 
 const suppliers = ref<Supplier[]>([]);
 const quotes = ref<SupplierQuote[]>([]);
 
 const supDialog = ref(false);
+const editingSupplierId = ref<number | null>(null);
 const quoteDialog = ref(false);
 
 const supForm = reactive({
   supplier_name: "",
+  taxpayer_type: "GENERAL" as TaxpayerType,
   contact_person: "",
   contact_phone: "",
   bank_name: "",
@@ -143,7 +192,11 @@ const quoteForm = reactive({
 });
 
 async function loadSuppliers() {
-  const res = await partnerApi.listSuppliers({ page_size: 100, keyword: keyword.value || undefined });
+  const res = await partnerApi.listSuppliers({
+    page_size: 100,
+    keyword: keyword.value || undefined,
+    taxpayer_type: taxpayerFilter.value || undefined,
+  });
   suppliers.value = res.items;
 }
 
@@ -152,11 +205,51 @@ async function loadQuotes() {
   quotes.value = res.items;
 }
 
+function openCreateSupplier() {
+  editingSupplierId.value = null;
+  Object.assign(supForm, {
+    supplier_name: "",
+    taxpayer_type: "GENERAL" as TaxpayerType,
+    contact_person: "",
+    contact_phone: "",
+    bank_name: "",
+    bank_account: "",
+    bank_cnaps: "",
+    credit_code: "",
+  });
+  supDialog.value = true;
+}
+
+function openEditSupplier(row: Supplier) {
+  editingSupplierId.value = row.id;
+  Object.assign(supForm, {
+    supplier_name: row.supplier_name || "",
+    taxpayer_type: (row.taxpayer_type === "SMALL_SCALE" ? "SMALL_SCALE" : "GENERAL") as TaxpayerType,
+    contact_person: row.contact_person || "",
+    contact_phone: row.contact_phone || "",
+    bank_name: row.bank_name || "",
+    bank_account: row.bank_account || "",
+    bank_cnaps: row.bank_cnaps || "",
+    credit_code: row.credit_code || "",
+  });
+  supDialog.value = true;
+}
+
 async function submitSupplier() {
-  await partnerApi.createSupplier(supForm);
+  if (!supForm.supplier_name.trim()) {
+    ElMessage.warning("请填写供应商全称");
+    return;
+  }
+  if (editingSupplierId.value) {
+    await partnerApi.updateSupplier(editingSupplierId.value, supForm);
+    ElMessage.success("供应商已更新");
+  } else {
+    await partnerApi.createSupplier(supForm);
+    ElMessage.success("供应商已创建");
+  }
   supDialog.value = false;
-  ElMessage.success("供应商已创建");
   await loadSuppliers();
+  appStore.loadBaseOptions().catch(() => {});
 }
 
 async function removeSupplier(id: number) {
@@ -164,6 +257,7 @@ async function removeSupplier(id: number) {
   await partnerApi.deleteSupplier(id);
   ElMessage.success("已删除");
   await loadSuppliers();
+  appStore.loadBaseOptions().catch(() => {});
 }
 
 async function submitQuote() {

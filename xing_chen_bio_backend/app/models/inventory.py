@@ -52,6 +52,10 @@ class InventoryBatch(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     supplier_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
     purchase_order_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
     purchase_item_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    tracking_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
+    goods_name: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
+    spec: Mapped[str | None] = mapped_column(String(100), nullable=True, default="")
+    weight: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
     production_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     expire_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     purchase_price: Mapped[Decimal | None] = mapped_column(

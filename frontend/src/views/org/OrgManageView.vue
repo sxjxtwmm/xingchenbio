@@ -44,22 +44,51 @@
       <!-- Employees -->
       <el-tab-pane label="员工档案" name="employees">
         <div class="page-toolbar">
-          <el-button type="primary" @click="empDialog = true">新增员工</el-button>
+          <el-button type="primary" @click="openCreateEmp">新增员工</el-button>
         </div>
         <el-table :data="employees" stripe size="small">
           <el-table-column prop="id" label="ID" width="70" />
-          <el-table-column prop="name" label="姓名" min-width="140" />
-          <el-table-column prop="phone" label="手机号" width="150" />
-          <el-table-column label="状态" width="100">
+          <el-table-column prop="name" label="姓名" min-width="110" />
+          <el-table-column label="性别" width="75">
+            <template #default="{ row }">{{ row.gender || "-" }}</template>
+          </el-table-column>
+          <el-table-column prop="id_card" label="身份证号" min-width="175" class-name="mono">
+            <template #default="{ row }">{{ row.id_card || "-" }}</template>
+          </el-table-column>
+          <el-table-column prop="phone" label="手机号" width="135">
+            <template #default="{ row }">{{ row.phone || "-" }}</template>
+          </el-table-column>
+          <el-table-column prop="address" label="住址" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.address || "-" }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="90">
             <template #default="{ row }">
               <el-tag :type="row.status === 1 ? 'success' : 'info'" size="small">
                 {{ row.status === 1 ? "在职" : "离职" }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="90">
+          <el-table-column label="操作" width="150" fixed="right">
             <template #default="{ row }">
-              <el-button link type="danger" size="small" @click="removeEmp(row.id)">删除</el-button>
+              <el-button link type="primary" size="small" @click="openEditEmp(row)">编辑</el-button>
+              <el-button
+                v-if="authStore.user?.is_super_admin && row.status === 1"
+                link
+                type="warning"
+                size="small"
+                @click="setEmpStatus(row, 0)"
+              >
+                设为离职
+              </el-button>
+              <el-button
+                v-else-if="authStore.user?.is_super_admin && row.status === 0"
+                link
+                type="success"
+                size="small"
+                @click="setEmpStatus(row, 1)"
+              >
+                恢复在职
+              </el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -72,8 +101,12 @@
         </div>
         <el-table :data="charges" stripe size="small">
           <el-table-column prop="id" label="ID" width="70" />
-          <el-table-column prop="shop_id" label="店铺ID" width="100" />
-          <el-table-column prop="employee_id" label="负责员工ID" width="110" />
+          <el-table-column label="店铺名称" min-width="140" show-overflow-tooltip>
+            <template #default="{ row }">{{ appStore.shopName(row.shop_id) }}</template>
+          </el-table-column>
+          <el-table-column label="负责员工" width="120" show-overflow-tooltip>
+            <template #default="{ row }">{{ appStore.employeeName(row.employee_id) }}</template>
+          </el-table-column>
           <el-table-column prop="start_date" label="接管开始日" width="130" />
           <el-table-column prop="end_date" label="接管结束日" width="130" />
           <el-table-column label="状态" width="90">
@@ -178,14 +211,40 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="empDialog" title="新增员工" width="420px">
-      <el-form :model="empForm" label-width="80px">
-        <el-form-item label="姓名" required><el-input v-model="empForm.name" /></el-form-item>
-        <el-form-item label="手机号"><el-input v-model="empForm.phone" /></el-form-item>
+    <el-dialog
+      v-model="empDialog"
+      :title="editingEmpId ? '编辑员工（仅可修改手机号与住址）' : '新增员工'"
+      width="480px"
+      @closed="empFormRef?.clearValidate()"
+    >
+      <el-form ref="empFormRef" :model="empForm" :rules="empRules" label-width="85px">
+        <el-form-item label="姓名" prop="name">
+          <el-input v-model="empForm.name" :disabled="Boolean(editingEmpId)" placeholder="请输入姓名" />
+        </el-form-item>
+        <el-form-item label="性别" prop="gender">
+          <el-radio-group v-model="empForm.gender" :disabled="Boolean(editingEmpId)">
+            <el-radio value="男">男</el-radio>
+            <el-radio value="女">女</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="身份证号" prop="id_card">
+          <el-input
+            v-model="empForm.id_card"
+            :disabled="Boolean(editingEmpId)"
+            maxlength="18"
+            placeholder="请输入18位身份证号"
+          />
+        </el-form-item>
+        <el-form-item label="手机号" prop="phone">
+          <el-input v-model="empForm.phone" maxlength="11" placeholder="请输入11位手机号" />
+        </el-form-item>
+        <el-form-item label="住址" prop="address">
+          <el-input v-model="empForm.address" placeholder="请输入住址" />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="empDialog = false">取消</el-button>
-        <el-button type="primary" @click="submitEmp">确定</el-button>
+        <el-button type="primary" :loading="savingEmp" @click="submitEmp">确定</el-button>
       </template>
     </el-dialog>
 
@@ -197,8 +256,8 @@
           </el-select>
         </el-form-item>
         <el-form-item label="负责员工" required>
-          <el-select v-model="chargeForm.employee_id" style="width: 100%">
-            <el-option v-for="e in employees" :key="e.id" :label="e.name" :value="e.id" />
+          <el-select v-model="chargeForm.employee_id" placeholder="仅可选择在职员工" style="width: 100%">
+            <el-option v-for="e in activeEmployees" :key="e.id" :label="e.name" :value="e.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="生效开始日">
@@ -227,19 +286,22 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
-import { ElMessage } from "element-plus";
+import { computed, onMounted, reactive, ref } from "vue";
+import { ElMessage, type FormInstance, type FormRules } from "element-plus";
 import { orgApi } from "@/api/org";
 import { useAppStore } from "@/stores/app";
+import { useAuthStore } from "@/stores/auth";
 import type { Company, Employee, EmployeeShopCharge, Shop, SysDict, Warehouse } from "@/types/api";
 import { confirmAction } from "@/utils/confirm";
 
 const appStore = useAppStore();
+const authStore = useAuthStore();
 const activeTab = ref("shops");
 
 const shops = ref<Shop[]>([]);
 const warehouses = ref<Warehouse[]>([]);
 const employees = ref<Employee[]>([]);
+const activeEmployees = computed(() => employees.value.filter((e) => e.status === 1));
 const charges = ref<EmployeeShopCharge[]>([]);
 const dicts = ref<SysDict[]>([]);
 const companyForm = ref<Company | null>(null);
@@ -247,12 +309,42 @@ const companyForm = ref<Company | null>(null);
 const shopDialog = ref(false);
 const whDialog = ref(false);
 const empDialog = ref(false);
+const editingEmpId = ref<number | null>(null);
+const savingEmp = ref(false);
+const empFormRef = ref<FormInstance>();
+const empRules: FormRules = {
+  name: [{ required: true, whitespace: true, message: "请输入姓名", trigger: "blur" }],
+  gender: [{ required: true, message: "请选择性别", trigger: "change" }],
+  id_card: [
+    { required: true, whitespace: true, message: "请输入身份证号", trigger: "blur" },
+    {
+      pattern: /^\d{17}[\dXx]$/,
+      message: "身份证号必须为18位（前17位为数字，末位可为数字或X）",
+      trigger: "blur",
+    },
+  ],
+  phone: [
+    { required: true, whitespace: true, message: "请输入手机号", trigger: "blur" },
+    {
+      pattern: /^1[3-9]\d{9}$/,
+      message: "手机号必须为11位有效手机号码",
+      trigger: "blur",
+    },
+  ],
+  address: [{ required: true, whitespace: true, message: "请输入住址", trigger: "blur" }],
+};
 const chargeDialog = ref(false);
 const dictDialog = ref(false);
 
 const shopForm = reactive({ shop_name: "", platform: "1688" as Shop["platform"], shop_url: "" });
 const whForm = reactive({ warehouse_code: "", warehouse_name: "", contact: "", phone: "", address: "" });
-const empForm = reactive({ name: "", phone: "" });
+const empForm = reactive({
+  name: "",
+  gender: "男" as "男" | "女" | "",
+  id_card: "",
+  phone: "",
+  address: "",
+});
 const chargeForm = reactive<{ shop_id?: number; employee_id?: number; start_date?: string }>({});
 const dictForm = reactive({ dict_type: "", dict_code: "", dict_label: "", sort: 0 });
 
@@ -302,24 +394,83 @@ async function removeWh(id: number) {
   ElMessage.success("已删除");
   await loadAll();
 }
-async function submitEmp() {
-  await orgApi.createEmployee(empForm);
-  empDialog.value = false;
-  Object.assign(empForm, { name: "", phone: "" });
-  ElMessage.success("员工已创建");
-  await loadAll();
+function openCreateEmp() {
+  editingEmpId.value = null;
+  Object.assign(empForm, { name: "", gender: "男", id_card: "", phone: "", address: "" });
+  empDialog.value = true;
 }
-async function removeEmp(id: number) {
-  if (!(await confirmAction("确认删除该员工？", "删除员工"))) return;
-  await orgApi.deleteEmployee(id);
-  ElMessage.success("已删除");
-  await loadAll();
+
+function openEditEmp(row: Employee) {
+  editingEmpId.value = row.id;
+  Object.assign(empForm, {
+    name: row.name || "",
+    gender: row.gender || "",
+    id_card: row.id_card || "",
+    phone: row.phone || "",
+    address: row.address || "",
+  });
+  empDialog.value = true;
+}
+
+async function submitEmp() {
+  const valid = editingEmpId.value
+    ? await empFormRef.value
+        ?.validateField(["phone", "address"])
+        .then(() => true)
+        .catch(() => false)
+    : await empFormRef.value?.validate().catch(() => false);
+  if (!valid) return;
+  savingEmp.value = true;
+  try {
+    if (editingEmpId.value) {
+      await orgApi.updateEmployee(editingEmpId.value, {
+        phone: empForm.phone.trim(),
+        address: empForm.address.trim(),
+      });
+      ElMessage.success("员工联系方式与住址已更新");
+    } else {
+      await orgApi.createEmployee({
+        name: empForm.name.trim(),
+        gender: empForm.gender,
+        id_card: empForm.id_card.trim().toUpperCase(),
+        phone: empForm.phone.trim(),
+        address: empForm.address.trim(),
+      });
+      ElMessage.success("员工已创建");
+    }
+    empDialog.value = false;
+    await loadAll();
+  } catch {
+    // 统一错误提示已由 axios 响应拦截器弹出
+  } finally {
+    savingEmp.value = false;
+  }
+}
+
+async function setEmpStatus(row: Employee, status: 0 | 1) {
+  const actionLabel = status === 0 ? "设为离职" : "恢复在职";
+  if (!(await confirmAction(`确认将员工「${row.name}」${actionLabel}？`, actionLabel))) return;
+  try {
+    await orgApi.updateEmployeeStatus(row.id, status);
+    ElMessage.success(status === 0 ? "员工已设为离职" : "员工已恢复在职");
+    await loadAll();
+  } catch {
+    // 统一错误提示已由 axios 响应拦截器弹出
+  }
 }
 async function submitCharge() {
-  await orgApi.createShopCharge(chargeForm);
-  chargeDialog.value = false;
-  ElMessage.success("已指派店铺负责人");
-  await loadAll();
+  if (!chargeForm.shop_id || !chargeForm.employee_id) {
+    ElMessage.warning("请选择店铺和在职负责员工");
+    return;
+  }
+  try {
+    await orgApi.createShopCharge(chargeForm);
+    chargeDialog.value = false;
+    ElMessage.success("已指派店铺负责人");
+    await loadAll();
+  } catch {
+    // 统一错误提示已由 axios 响应拦截器弹出
+  }
 }
 async function deactivateCharge(id: number) {
   if (!(await confirmAction("确认停用该店铺负责接管记录？", "停用接管"))) return;

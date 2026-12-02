@@ -78,7 +78,10 @@ class Employee(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     )
 
     name: Mapped[str] = mapped_column(String(50), nullable=False)
+    gender: Mapped[str | None] = mapped_column(String(10), nullable=True, default="")
+    id_card: Mapped[str | None] = mapped_column(String(32), nullable=True, default="")
     phone: Mapped[str | None] = mapped_column(String(20), nullable=True, default="")
+    address: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
     status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)
 
 

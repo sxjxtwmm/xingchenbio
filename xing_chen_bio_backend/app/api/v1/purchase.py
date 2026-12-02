@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from flask import Blueprint, g
 
-from app.core.context import get_company_id, get_employee_id
+from app.core.context import get_company_id, get_context, get_employee_id
 from app.core.decorators import require_auth, require_perm, validate_body, validate_query
 from app.core.response import ok, paginate
 from app.schemas.purchase import (
@@ -23,10 +23,12 @@ _service = PurchaseService()
 @require_perm("purchase:write")
 @validate_body(PurchaseOrderCreateSchema)
 def create_po():
+    ctx = get_context()
     data = _service.create_purchase_order(
         company_id=get_company_id(),
         payload=g.body,
-        employee_id=get_employee_id(),
+        employee_id=ctx.employee_id,
+        username=ctx.username,
     )
     return ok(data, status_code=201)
 

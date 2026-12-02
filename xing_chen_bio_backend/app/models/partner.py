@@ -8,7 +8,7 @@ from decimal import Decimal
 from sqlalchemy import Date, Index, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.constants import CustomerLevel
+from app.core.constants import CustomerLevel, TaxpayerType
 from app.models.base import (
     BaseModel,
     CreatedOnlyMixin,
@@ -88,6 +88,9 @@ class Supplier(BaseModel, SharedTenantMixin, TimestampMixin, SoftDeleteMixin):
     bank_account: Mapped[str | None] = mapped_column(String(50), nullable=True, default="")
     bank_cnaps: Mapped[str | None] = mapped_column(String(20), nullable=True, default="")
     credit_code: Mapped[str | None] = mapped_column(String(50), nullable=True, default="")
+    taxpayer_type: Mapped[str | None] = mapped_column(
+        String(20), nullable=True, default=TaxpayerType.GENERAL.value
+    )
     registered_capital: Mapped[str | None] = mapped_column(String(100), nullable=True, default="")
     status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)
 

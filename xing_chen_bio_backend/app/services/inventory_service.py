@@ -106,6 +106,10 @@ class InventoryService:
                 supplier_id=payload.supplier_id,
                 purchase_order_id=payload.purchase_order_id,
                 purchase_item_id=payload.purchase_item_id,
+                tracking_no=payload.tracking_no,
+                goods_name=payload.goods_name,
+                spec=payload.spec,
+                weight=payload.weight,
                 production_date=payload.production_date,
                 expire_date=payload.expire_date,
                 purchase_price=payload.purchase_price,
@@ -124,6 +128,16 @@ class InventoryService:
                 batch.purchase_price = (total_val / new_stock).quantize(Decimal("0.0001"))
             batch.stock_qty = new_stock
             batch.available_qty = Decimal(batch.available_qty) + payload.qty
+            if payload.tracking_no:
+                batch.tracking_no = payload.tracking_no
+            if payload.goods_name:
+                batch.goods_name = payload.goods_name
+            if payload.spec:
+                batch.spec = payload.spec
+            if payload.weight is not None:
+                batch.weight = (Decimal(batch.weight or Decimal("0")) + payload.weight).quantize(
+                    Decimal("0.0001")
+                )
 
         log = InventoryLog(
             company_id=company_id,

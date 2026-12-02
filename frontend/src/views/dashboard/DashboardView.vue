@@ -86,7 +86,9 @@
       <el-table :data="alerts" size="small" stripe empty-text="暂无临期或过期批次">
         <el-table-column prop="batch_no" label="批次号" min-width="140" class-name="mono" />
         <el-table-column prop="sku_id" label="SKU ID" width="90" />
-        <el-table-column prop="warehouse_id" label="仓库ID" width="90" />
+        <el-table-column label="仓库" min-width="115" show-overflow-tooltip>
+          <template #default="{ row }">{{ appStore.warehouseName(row.warehouse_id, row.warehouse_name) }}</template>
+        </el-table-column>
         <el-table-column prop="available_qty" label="可用库存" width="110" align="right" />
         <el-table-column prop="expire_date" label="到期日" width="120" />
         <el-table-column label="剩余天数" width="120">
@@ -106,6 +108,7 @@ import { computed, onMounted, ref } from "vue";
 import { reportApi } from "@/api/report";
 import { orderApi } from "@/api/order";
 import { inventoryApi } from "@/api/inventory";
+import { useAppStore } from "@/stores/app";
 import type {
   DashboardSummary,
   InventoryBatch,
@@ -114,6 +117,7 @@ import type {
 } from "@/types/api";
 import { formatMoney, formatPercent } from "@/utils/format";
 
+const appStore = useAppStore();
 const loading = ref(false);
 const loadError = ref(false);
 const dateRange = ref<[string, string] | null>(null);
@@ -257,7 +261,7 @@ onMounted(loadAll);
 
 .kpi-heading h2 {
   margin: 0;
-  color: #474f60;
+  color: var(--xc-text-secondary);
   font-size: 14px;
   font-weight: 650;
 }
@@ -322,6 +326,38 @@ onMounted(loadAll);
   color: #9b4b19;
 }
 
+:global(html.dark) .kpi-primary {
+  --metric-icon-bg: rgb(76 142 247 / 22%);
+  --metric-icon-fg: #8cb8ff;
+  border-color: rgb(76 142 247 / 34%);
+  background:
+    radial-gradient(ellipse at 100% 0%, rgb(76 142 247 / 22%), transparent 72%),
+    linear-gradient(135deg, #162338, #141c2c);
+}
+
+:global(html.dark) .kpi-primary .kpi-value {
+  color: #9ec5ff;
+}
+
+:global(html.dark) .kpi-profit {
+  --metric-icon-bg: rgb(52 211 153 / 16%);
+  --metric-icon-fg: #6ee7b7;
+}
+
+:global(html.dark) .kpi-samples {
+  --metric-icon-bg: rgb(167 139 250 / 18%);
+  --metric-icon-fg: #c4b5fd;
+}
+
+:global(html.dark) .kpi-warning {
+  --metric-icon-bg: rgb(251 191 36 / 16%);
+  --metric-icon-fg: #fcd34d;
+}
+
+:global(html.dark) .kpi-warning .kpi-value {
+  color: #fcd34d;
+}
+
 .dashboard-tables {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
@@ -338,7 +374,7 @@ onMounted(loadAll);
 }
 
 .section-title .el-icon {
-  color: #546784;
+  color: var(--xc-text-muted);
 }
 
 .section-caption {

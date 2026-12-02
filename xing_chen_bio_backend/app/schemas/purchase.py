@@ -37,6 +37,7 @@ class PurchaseOrderUpdateSchema(AppSchema):
 class PurchaseOrderQuerySchema(PaginationQuery):
     supplier_id: int | None = None
     warehouse_id: int | None = None
+    employee_id: int | None = None
     status: int | None = None
 
 
@@ -44,10 +45,14 @@ class PurchaseReceiveItemInput(AppSchema):
     purchase_item_id: int
     inbound_qty: Decimal = Field(..., gt=0)
     batch_no: str = Field(..., min_length=1, max_length=64)
+    goods_name: str = Field(..., min_length=1, max_length=255, description="货物名称（必填）")
+    spec: str = Field(..., min_length=1, max_length=100, description="货物规格（必填）")
+    weight: Decimal = Field(..., gt=0, description="货物重量（必填）")
     production_date: date | None = None
     expire_date: date | None = None
 
 
 class PurchaseReceiveSchema(AppSchema):
+    tracking_no: str = Field(..., min_length=1, max_length=64, description="物流单号（必填）")
     items: list[PurchaseReceiveItemInput] = Field(..., min_length=1)
     remark: str = ""

@@ -74,6 +74,7 @@
             <el-icon :size="16" aria-hidden="true"><OfficeBuilding /></el-icon>
             <span>{{ tenantName }}</span>
           </div>
+          <ThemeToggle />
           <el-dropdown trigger="click" @command="onUserCommand">
             <button class="user-trigger" type="button" :aria-label="`${username}，账户菜单`">
               <span class="user-avatar" aria-hidden="true">{{ username.slice(0, 1).toUpperCase() }}</span>
@@ -109,6 +110,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { useAuthStore } from "@/stores/auth";
 import { useAppStore } from "@/stores/app";
+import ThemeToggle from "@/components/ThemeToggle.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -230,7 +232,7 @@ onUnmounted(() => {
   flex-direction: column;
   min-height: 0;
   border-right: 1px solid var(--xc-border);
-  background: linear-gradient(155deg, #f8faff 0%, #edf0f6 78%);
+  background: var(--xc-aside-bg);
   color: var(--xc-text);
 }
 
@@ -296,7 +298,7 @@ onUnmounted(() => {
   padding: 7px 11px;
   border: 1px solid transparent;
   border-radius: 10px;
-  color: #3d4555;
+  color: var(--xc-nav-text);
   font-size: 13px;
   text-decoration: none;
   white-space: nowrap;
@@ -304,18 +306,18 @@ onUnmounted(() => {
 
 .nav-link .el-icon {
   flex: none;
-  color: #69758a;
+  color: var(--xc-nav-icon);
 }
 
 .nav-link:hover {
-  background: #e5eaf3;
+  background: var(--xc-nav-hover-bg);
   color: var(--xc-text);
 }
 
 .nav-link.router-link-exact-active {
-  border-color: #ccdefa;
-  background: #e2edff;
-  color: #144b9a;
+  border-color: var(--xc-nav-active-border);
+  background: var(--xc-nav-active-bg);
+  color: var(--xc-nav-active-text);
   font-weight: 700;
 }
 
@@ -333,9 +335,7 @@ onUnmounted(() => {
   display: grid;
   grid-template-rows: var(--header-height) minmax(0, 1fr);
   min-width: 0;
-  background:
-    radial-gradient(ellipse at 48% 0%, #fbfcff, transparent 60%),
-    var(--xc-page-bg);
+  background: var(--xc-main-bg);
 }
 
 .admin-header,
@@ -351,7 +351,7 @@ onUnmounted(() => {
   gap: 16px;
   padding: 0 clamp(16px, 2.45vw, 36px);
   border-bottom: 1px solid var(--xc-border);
-  background: rgb(255 255 255 / 78%);
+  background: var(--xc-header-bg);
   backdrop-filter: blur(18px) saturate(1.35);
 }
 
@@ -383,7 +383,7 @@ onUnmounted(() => {
   width: 36px;
   height: 36px;
   border-color: var(--xc-border);
-  background: rgb(255 255 255 / 74%);
+  background: var(--xc-control-bg);
 }
 
 .nav-toggle:hover,
@@ -425,7 +425,7 @@ onUnmounted(() => {
   padding: 6px 9px;
   border: 1px solid var(--xc-border);
   border-radius: 999px;
-  background: rgb(255 255 255 / 68%);
+  background: var(--xc-pill-bg);
   color: var(--xc-text-muted);
   font-size: 12px;
 }
@@ -546,7 +546,7 @@ onUnmounted(() => {
     z-index: 1000;
     inset: 0;
     display: block;
-    background: rgb(35 43 64 / 32%);
+    background: var(--xc-backdrop);
   }
 
   .mobile-toggle {

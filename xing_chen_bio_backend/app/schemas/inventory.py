@@ -20,6 +20,10 @@ class BatchInboundSchema(AppSchema):
     purchase_price: Decimal = Field(default=Decimal("0.0000"), ge=0)
     purchase_order_id: int | None = None
     purchase_item_id: int | None = None
+    tracking_no: str = Field(default="", max_length=64)
+    goods_name: str = Field(default="", max_length=255)
+    spec: str = Field(default="", max_length=100)
+    weight: Decimal | None = Field(default=None, gt=0)
     production_date: date | None = None
     expire_date: date | None = None
     ref_type: str = InventoryRefType.PURCHASE.value

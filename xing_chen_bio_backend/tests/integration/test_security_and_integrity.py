@@ -34,10 +34,26 @@ def test_idor_and_global_catalog_write_protection(client, auth_headers):
 
     # Create two employees + SELF-scoped sales user for emp2
     emp1 = client.post(
-        "/api/v1/org/employees", headers=auth_headers, json={"name": "销售甲"}
+        "/api/v1/org/employees",
+        headers=auth_headers,
+        json={
+            "name": "销售甲",
+            "gender": "男",
+            "id_card": "110101199001011111",
+            "phone": "13800138001",
+            "address": "北京市朝阳区",
+        },
     ).get_json()["data"]
     emp2 = client.post(
-        "/api/v1/org/employees", headers=auth_headers, json={"name": "销售乙"}
+        "/api/v1/org/employees",
+        headers=auth_headers,
+        json={
+            "name": "销售乙",
+            "gender": "女",
+            "id_card": "110101199202022222",
+            "phone": "13800138002",
+            "address": "北京市海淀区",
+        },
     ).get_json()["data"]
     shop = client.post(
         "/api/v1/org/shops",
@@ -50,11 +66,18 @@ def test_idor_and_global_catalog_write_protection(client, auth_headers):
         json={"product_id": global_spu["id"], "package_size": "1kg", "sku_code": "IDOR-SKU"},
     ).get_json()["data"]
 
+    customer = client.post(
+        "/api/v1/partners/customers",
+        headers=auth_headers,
+        json={"customer_type": 2, "customer_name": "权限测试客户"},
+    ).get_json()["data"]
+
     order_emp1 = client.post(
         "/api/v1/orders",
         headers=auth_headers,
         json={
             "shop_id": shop["id"],
+            "customer_id": customer["id"],
             "employee_id": emp1["id"],
             "items": [{"sku_id": sku["id"], "quantity": "1", "unit_price": "500.00"}],
         },
@@ -143,16 +166,17 @@ def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, aut
     customer = client.post(
         "/api/v1/partners/customers",
         headers=auth_headers,
-        json={"customer_name": "一致性客户"},
+        json={"customer_type": 2, "customer_name": "一致性客户"},
     ).get_json()["data"]
 
-    # Order 1: PENDING then soft-deleted -> customer.order_count must go back to 0
+    # Order 1: PAID (unshipped) then soft-deleted -> customer.order_count must go back to 0
     o_del = client.post(
         "/api/v1/orders",
         headers=auth_headers,
         json={
             "shop_id": shop["id"],
             "customer_id": customer["id"],
+            "platform_order_no": "1688-INT-001",
             "items": [{"sku_id": sku["id"], "quantity": "2", "unit_price": "200.00"}],
         },
     ).get_json()["data"]
@@ -169,6 +193,7 @@ def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, aut
         json={
             "shop_id": shop["id"],
             "customer_id": customer["id"],
+            "platform_order_no": "1688-INT-002",
             "items": [{"sku_id": sku["id"], "quantity": "5", "unit_price": "200.00"}],
         },
     ).get_json()["data"]
@@ -180,6 +205,8 @@ def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, aut
         json={
             "order_id": o2["id"],
             "warehouse_id": wh["id"],
+            "logistics_company": "中通速运",
+            "shipping_cost": "0.00",
             "items": [{"order_item_id": item_id, "quantity": "2"}],
         },
     )
@@ -195,6 +222,7 @@ def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, aut
         json={
             "order_id": o2["id"],
             "warehouse_id": wh["id"],
+            "logistics_company": "中通速运",
             "shipping_cost": "10.00",
             "items": [
                 {"order_item_id": item_id, "quantity": "2"},
@@ -247,6 +275,8 @@ def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, aut
         json={
             "order_id": o2["id"],
             "warehouse_id": wh["id"],
+            "logistics_company": "中通速运",
+            "shipping_cost": "0.00",
             "items": [
                 {"order_item_id": item_id, "quantity": "1"},
                 {"order_item_id": item_id, "quantity": "2"},

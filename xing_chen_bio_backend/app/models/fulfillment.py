@@ -68,6 +68,7 @@ class DeliveryItem(BaseModel, TenantMixin, CreatedOnlyMixin):
     delivery_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
     order_item_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
     quantity: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
 
 
 class SalesReturnNote(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):

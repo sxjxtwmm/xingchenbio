@@ -5,9 +5,9 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
-from app.core.constants import ContactRelType, CustomerLevel, CustomerType
+from app.core.constants import ContactRelType, CustomerLevel, CustomerType, TaxpayerType
 from app.schemas.base import AppSchema, PaginationQuery
 
 
@@ -41,6 +41,22 @@ class CustomerCreateSchema(AppSchema):
     phone: str = ""
     level: CustomerLevel = CustomerLevel.NORMAL
     contacts: list[CompanyContactInput] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_factory_required_fields(self) -> CustomerCreateSchema:
+        if self.customer_type == CustomerType.FACTORY:
+            missing: list[str] = []
+            if not self.license_name:
+                missing.append("营业执照全称")
+            if not self.credit_code:
+                missing.append("统一信用代码")
+            if not self.contact_person:
+                missing.append("主联系人")
+            if not self.phone:
+                missing.append("联系电话")
+            if missing:
+                raise ValueError(f"工厂客户必须填写：{'、'.join(missing)}")
+        return self
 
 
 class CustomerUpdateSchema(AppSchema):
@@ -78,6 +94,7 @@ class SupplierCreateSchema(AppSchema):
     bank_account: str = ""
     bank_cnaps: str = ""
     credit_code: str = ""
+    taxpayer_type: TaxpayerType = TaxpayerType.GENERAL
     registered_capital: str = ""
     is_global: bool = False
 
@@ -91,11 +108,13 @@ class SupplierUpdateSchema(AppSchema):
     bank_account: str | None = None
     bank_cnaps: str | None = None
     credit_code: str | None = None
+    taxpayer_type: TaxpayerType | None = None
     registered_capital: str | None = None
     status: int | None = Field(default=None, ge=0, le=1)
 
 
 class SupplierQuerySchema(PaginationQuery):
+    taxpayer_type: TaxpayerType | None = None
     status: int | None = None
 
 

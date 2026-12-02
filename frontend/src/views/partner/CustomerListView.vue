@@ -59,19 +59,29 @@
     </div>
 
     <!-- Create Customer -->
-    <el-dialog v-model="createDialog" title="新建客户（自动防重）" width="520px">
-      <el-form :model="form" label-width="110px">
+    <el-dialog v-model="createDialog" title="新建客户（自动防重）" width="520px" @closed="createFormRef?.clearValidate()">
+      <el-form ref="createFormRef" :model="form" :rules="createRules" label-width="110px">
         <el-form-item label="客户类型">
-          <el-radio-group v-model="form.customer_type">
+          <el-radio-group v-model="form.customer_type" @change="createFormRef?.clearValidate()">
             <el-radio :value="1">工厂客户</el-radio>
             <el-radio :value="2">个人客户</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="客户名称" required><el-input v-model="form.customer_name" /></el-form-item>
-        <el-form-item label="营业执照全称"><el-input v-model="form.license_name" /></el-form-item>
-        <el-form-item label="统一信用代码"><el-input v-model="form.credit_code" /></el-form-item>
-        <el-form-item label="主联系人"><el-input v-model="form.contact_person" /></el-form-item>
-        <el-form-item label="联系电话"><el-input v-model="form.phone" /></el-form-item>
+        <el-form-item label="客户名称" prop="customer_name">
+          <el-input v-model="form.customer_name" placeholder="请输入客户名称" />
+        </el-form-item>
+        <el-form-item label="营业执照全称" prop="license_name">
+          <el-input v-model="form.license_name" :placeholder="form.customer_type === 1 ? '请输入营业执照全称' : '选填'" />
+        </el-form-item>
+        <el-form-item label="统一信用代码" prop="credit_code">
+          <el-input v-model="form.credit_code" :placeholder="form.customer_type === 1 ? '请输入统一信用代码' : '选填'" />
+        </el-form-item>
+        <el-form-item label="主联系人" prop="contact_person">
+          <el-input v-model="form.contact_person" :placeholder="form.customer_type === 1 ? '请输入主联系人' : '选填'" />
+        </el-form-item>
+        <el-form-item label="联系电话" prop="phone">
+          <el-input v-model="form.phone" :placeholder="form.customer_type === 1 ? '请输入联系电话' : '选填'" />
+        </el-form-item>
         <el-form-item label="客户等级">
           <el-select v-model="form.level" style="width: 100%">
             <el-option label="NORMAL" value="NORMAL" />
@@ -82,7 +92,7 @@
       </el-form>
       <template #footer>
         <el-button @click="createDialog = false">取消</el-button>
-        <el-button type="primary" @click="submitCreate">建档</el-button>
+        <el-button type="primary" :loading="creating" @click="submitCreate">建档</el-button>
       </template>
     </el-dialog>
 
@@ -140,14 +150,16 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
-import { ElMessage } from "element-plus";
+import { computed, onMounted, reactive, ref } from "vue";
+import { ElMessage, type FormInstance, type FormRules } from "element-plus";
 import { partnerApi } from "@/api/partner";
 import { reportApi } from "@/api/report";
+import { useAppStore } from "@/stores/app";
 import type { CompanyContact, CrossShopStat, Customer } from "@/types/api";
 import { formatMoney } from "@/utils/format";
 import { confirmAction } from "@/utils/confirm";
 
+const appStore = useAppStore();
 const loading = ref(false);
 const keyword = ref("");
 const levelFilter = ref("");
@@ -156,6 +168,8 @@ const total = ref(0);
 const customers = ref<Customer[]>([]);
 
 const createDialog = ref(false);
+const creating = ref(false);
+const createFormRef = ref<FormInstance>();
 const form = reactive({
   customer_type: 1,
   customer_name: "",
@@ -164,6 +178,24 @@ const form = reactive({
   contact_person: "",
   phone: "",
   level: "NORMAL",
+});
+const createRules = computed<FormRules>(() => {
+  const isFactory = form.customer_type === 1;
+  return {
+    customer_name: [{ required: true, whitespace: true, message: "请输入客户名称", trigger: "blur" }],
+    license_name: isFactory
+      ? [{ required: true, whitespace: true, message: "请输入营业执照全称", trigger: "blur" }]
+      : [],
+    credit_code: isFactory
+      ? [{ required: true, whitespace: true, message: "请输入统一信用代码", trigger: "blur" }]
+      : [],
+    contact_person: isFactory
+      ? [{ required: true, whitespace: true, message: "请输入主联系人", trigger: "blur" }]
+      : [],
+    phone: isFactory
+      ? [{ required: true, whitespace: true, message: "请输入联系电话", trigger: "blur" }]
+      : [],
+  };
 });
 
 const contactDrawer = ref(false);
@@ -194,18 +226,41 @@ async function loadList() {
 }
 
 async function submitCreate() {
-  await partnerApi.createCustomer(form);
-  createDialog.value = false;
-  Object.assign(form, { customer_type: 1, customer_name: "", license_name: "", credit_code: "", contact_person: "", phone: "", level: "NORMAL" });
-  ElMessage.success("客户建档成功");
-  await loadList();
+  const valid = await createFormRef.value?.validate().catch(() => false);
+  if (!valid) return;
+
+  creating.value = true;
+  try {
+    await partnerApi.createCustomer(form);
+    createDialog.value = false;
+    Object.assign(form, {
+      customer_type: 1,
+      customer_name: "",
+      license_name: "",
+      credit_code: "",
+      contact_person: "",
+      phone: "",
+      level: "NORMAL",
+    });
+    ElMessage.success("客户建档成功");
+    await loadList();
+    appStore.loadBaseOptions().catch(() => {});
+  } catch {
+    // 统一错误提示已由 axios 响应拦截器弹出
+  } finally {
+    creating.value = false;
+  }
 }
 
 async function removeCustomer(id: number) {
   if (!(await confirmAction("确认删除该客户档案？", "删除客户"))) return;
-  await partnerApi.deleteCustomer(id);
-  ElMessage.success("已删除");
-  await loadList();
+  try {
+    await partnerApi.deleteCustomer(id);
+    ElMessage.success("已删除");
+    await loadList();
+  } catch {
+    // 统一错误提示已由 axios 响应拦截器弹出
+  }
 }
 
 async function openContacts(row: Customer) {
