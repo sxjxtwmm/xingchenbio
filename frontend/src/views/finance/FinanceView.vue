@@ -4,59 +4,144 @@
       <!-- Payments -->
       <el-tab-pane label="收款流水" name="payments">
         <div class="page-toolbar">
-          <el-button type="primary" @click="payDialog = true">登记收款</el-button>
+          <div class="page-toolbar-left">
+            <el-input
+              v-model="payKeyword"
+              placeholder="搜索支付流水号"
+              clearable
+              style="width: 220px"
+              @keyup.enter="searchPayments"
+            />
+            <el-button type="primary" @click="searchPayments">查询</el-button>
+          </div>
+          <el-button v-perm="'finance:write'" type="primary" @click="openPayDialog">登记收款</el-button>
         </div>
-        <el-table :data="payments" stripe size="small">
+        <el-table :data="payments" v-loading="payLoading" stripe size="small" empty-text="暂无收款记录">
           <el-table-column prop="pay_no" label="支付流水号" min-width="155" class-name="mono" />
-          <el-table-column prop="order_id" label="订单ID" width="90" />
-          <el-table-column label="金额" width="115" align="right">
+          <el-table-column label="关联订单" min-width="190" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span class="mono">{{ orderNoLabel(row.order_id) }}</span>
+              <span v-if="orderCustomerLabel(row.order_id)" style="margin-left: 6px; font-size: 12px; color: var(--xc-text-muted)">
+                {{ orderCustomerLabel(row.order_id) }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="收款金额" width="115" align="right">
             <template #default="{ row }">{{ formatMoney(row.pay_amount) }}</template>
           </el-table-column>
-          <el-table-column prop="pay_method" label="支付方式" width="120" />
+          <el-table-column label="支付方式" width="130">
+            <template #default="{ row }">
+              <el-tag size="small" type="info">{{ formatPayMethod(row.pay_method) }}</el-tag>
+            </template>
+          </el-table-column>
           <el-table-column label="支付时间" width="165">
             <template #default="{ row }">{{ formatDateTime(row.pay_time) }}</template>
           </el-table-column>
-          <el-table-column prop="remark" label="备注" />
+          <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.remark || "-" }}</template>
+          </el-table-column>
         </el-table>
+        <div class="page-pagination">
+          <el-pagination
+            v-model:current-page="payPage"
+            :page-size="20"
+            :total="payTotal"
+            layout="total, prev, pager, next"
+            @current-change="loadPayments"
+          />
+        </div>
       </el-tab-pane>
 
       <!-- Refunds -->
       <el-tab-pane label="退款流水" name="refunds">
         <div class="page-toolbar">
-          <el-button type="primary" @click="refundDialog = true">登记退款</el-button>
+          <div class="page-toolbar-left">
+            <el-input
+              v-model="refundKeyword"
+              placeholder="搜索退款单号"
+              clearable
+              style="width: 220px"
+              @keyup.enter="searchRefunds"
+            />
+            <el-button type="primary" @click="searchRefunds">查询</el-button>
+          </div>
+          <el-button v-perm="'finance:write'" type="primary" @click="openRefundDialog">登记退款</el-button>
         </div>
-        <el-table :data="refunds" stripe size="small">
+        <el-table :data="refunds" v-loading="refundLoading" stripe size="small" empty-text="暂无退款记录">
           <el-table-column prop="refund_no" label="退款单号" min-width="155" class-name="mono" />
-          <el-table-column prop="order_id" label="订单ID" width="90" />
-          <el-table-column prop="return_id" label="退货单ID" width="90" />
-          <el-table-column label="退款额" width="115" align="right">
+          <el-table-column label="关联订单" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span class="mono">{{ orderNoLabel(row.order_id) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="关联退货单" min-width="150" class-name="mono">
+            <template #default="{ row }">{{ returnNoLabel(row.return_id) }}</template>
+          </el-table-column>
+          <el-table-column label="退款金额" width="115" align="right">
             <template #default="{ row }">{{ formatMoney(row.refund_amount) }}</template>
           </el-table-column>
-          <el-table-column prop="status" label="状态" width="100" />
+          <el-table-column label="状态" width="95">
+            <template #default="{ row }">
+              <el-tag :type="REFUND_STATUS_MAP[row.status]?.type || 'info'" size="small">
+                {{ REFUND_STATUS_MAP[row.status]?.label || row.status }}
+              </el-tag>
+            </template>
+          </el-table-column>
           <el-table-column label="完成时间" width="165">
             <template #default="{ row }">{{ formatDateTime(row.refund_time) }}</template>
           </el-table-column>
+          <el-table-column prop="remark" label="备注" min-width="130" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.remark || "-" }}</template>
+          </el-table-column>
         </el-table>
+        <div class="page-pagination">
+          <el-pagination
+            v-model:current-page="refundPage"
+            :page-size="20"
+            :total="refundTotal"
+            layout="total, prev, pager, next"
+            @current-change="loadRefunds"
+          />
+        </div>
       </el-tab-pane>
 
       <!-- Brush Costs -->
       <el-tab-pane label="刷单费用结算" name="brush">
         <div class="page-toolbar">
-          <el-button type="primary" @click="brushDialog = true">录入刷单费用</el-button>
+          <div class="page-toolbar-left">
+            <el-select
+              v-model="brushStatusFilter"
+              placeholder="全部结算状态"
+              clearable
+              style="width: 150px"
+              @change="searchBrushCosts"
+            >
+              <el-option label="未结算" :value="0" />
+              <el-option label="已结算" :value="1" />
+            </el-select>
+            <el-button type="primary" @click="searchBrushCosts">查询</el-button>
+          </div>
+          <el-button v-perm="'finance:write'" type="primary" @click="openBrushDialog">录入刷单费用</el-button>
         </div>
-        <el-table :data="brushCosts" stripe size="small">
-          <el-table-column prop="order_id" label="订单ID" width="90" />
-          <el-table-column label="垫付本金" align="right">
+        <el-table :data="brushCosts" v-loading="brushLoading" stripe size="small" empty-text="暂无刷单费用记录">
+          <el-table-column label="关联订单" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span class="mono">{{ orderNoLabel(row.order_id) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="垫付本金" width="110" align="right">
             <template #default="{ row }">{{ formatMoney(row.principal_amount) }}</template>
           </el-table-column>
-          <el-table-column label="佣金" align="right">
+          <el-table-column label="佣金" width="100" align="right">
             <template #default="{ row }">{{ formatMoney(row.commission_amount) }}</template>
           </el-table-column>
-          <el-table-column label="空包费" align="right">
+          <el-table-column label="空包费" width="100" align="right">
             <template #default="{ row }">{{ formatMoney(row.shipping_cost) }}</template>
           </el-table-column>
-          <el-table-column label="总费用" align="right">
-            <template #default="{ row }">{{ formatMoney(row.total_cost) }}</template>
+          <el-table-column label="总费用" width="115" align="right">
+            <template #default="{ row }">
+              <strong>{{ formatMoney(row.total_cost) }}</strong>
+            </template>
           </el-table-column>
           <el-table-column label="结算状态" width="95">
             <template #default="{ row }">
@@ -65,111 +150,451 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="95">
+          <el-table-column label="操作" width="95" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="row.pay_status === 0" link type="success" size="small" @click="settleBrush(row.id)">结算</el-button>
+              <el-button v-if="row.pay_status === 0" v-perm="'finance:write'" link type="success" size="small" @click="settleBrush(row.id)">
+                确认结算
+              </el-button>
             </template>
           </el-table-column>
         </el-table>
+        <div class="page-pagination">
+          <el-pagination
+            v-model:current-page="brushPage"
+            :page-size="20"
+            :total="brushTotal"
+            layout="total, prev, pager, next"
+            @current-change="loadBrushCosts"
+          />
+        </div>
       </el-tab-pane>
     </el-tabs>
 
-    <!-- Dialogs -->
-    <el-dialog v-model="payDialog" title="登记订单收款" width="440px">
-      <el-form :model="payForm" label-width="90px">
-        <el-form-item label="订单ID" required><el-input-number v-model="payForm.order_id" :min="1" style="width: 100%" /></el-form-item>
-        <el-form-item label="收款金额" required><el-input-number v-model="payForm.pay_amount" :min="0.01" :precision="2" style="width: 100%" /></el-form-item>
-        <el-form-item label="支付方式"><el-input v-model="payForm.pay_method" /></el-form-item>
-        <el-form-item label="备注"><el-input v-model="payForm.remark" /></el-form-item>
+    <!-- Record Payment Dialog -->
+    <el-dialog v-model="payDialog" title="登记订单收款" width="520px">
+      <el-form :model="payForm" label-width="95px">
+        <el-form-item label="选择订单" required>
+          <el-select
+            v-model="payForm.order_id"
+            filterable
+            placeholder="搜索订单号或客户选择订单"
+            style="width: 100%"
+            @change="onPayOrderChange"
+          >
+            <el-option
+              v-for="o in orderOptions"
+              :key="o.id"
+              :label="`${o.order_no} · ${appStore.customerName(o.customer_id, o.customer_name)} · ${formatMoney(o.pay_amount)}`"
+              :value="o.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="收款金额" required>
+          <el-input-number v-model="payForm.pay_amount" :min="0.01" :precision="2" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="支付方式" required>
+          <el-select v-model="payForm.pay_method" style="width: 100%">
+            <el-option v-for="m in PAY_METHOD_OPTIONS" :key="m.value" :label="m.label" :value="m.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="payForm.remark" placeholder="选填，如流水号、打款人等" />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="payDialog = false">取消</el-button>
-        <el-button type="primary" @click="submitPayment">确认收款</el-button>
+        <el-button type="primary" :loading="submittingPay" @click="submitPayment">确认收款</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="refundDialog" title="登记订单退款" width="440px">
-      <el-form :model="refundForm" label-width="90px">
-        <el-form-item label="订单ID" required><el-input-number v-model="refundForm.order_id" :min="1" style="width: 100%" /></el-form-item>
-        <el-form-item label="退货单ID"><el-input-number v-model="refundForm.return_id" :min="1" style="width: 100%" /></el-form-item>
-        <el-form-item label="退款金额" required><el-input-number v-model="refundForm.refund_amount" :min="0.01" :precision="2" style="width: 100%" /></el-form-item>
-        <el-form-item label="备注"><el-input v-model="refundForm.remark" /></el-form-item>
+    <!-- Record Refund Dialog -->
+    <el-dialog v-model="refundDialog" title="登记订单退款" width="520px">
+      <el-form :model="refundForm" label-width="95px">
+        <el-form-item label="选择订单" required>
+          <el-select
+            v-model="refundForm.order_id"
+            filterable
+            placeholder="搜索订单号或客户选择订单"
+            style="width: 100%"
+            @change="onRefundOrderChange"
+          >
+            <el-option
+              v-for="o in orderOptions"
+              :key="o.id"
+              :label="`${o.order_no} · ${appStore.customerName(o.customer_id, o.customer_name)} · ${formatMoney(o.pay_amount)}`"
+              :value="o.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="关联退货单">
+          <el-select
+            v-model="refundForm.return_id"
+            clearable
+            filterable
+            placeholder="选填（纯退款可留空）"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="ret in filteredReturnsForOrder"
+              :key="ret.id"
+              :label="`${ret.return_no}${ret.return_reason ? ` · ${ret.return_reason}` : ''}`"
+              :value="ret.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="退款金额" required>
+          <el-input-number v-model="refundForm.refund_amount" :min="0.01" :precision="2" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="refundForm.remark" placeholder="选填，退款原因或账户说明" />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="refundDialog = false">取消</el-button>
-        <el-button type="primary" @click="submitRefund">确认退款</el-button>
+        <el-button type="primary" :loading="submittingRefund" @click="submitRefund">确认退款</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="brushDialog" title="录入刷单费用" width="440px">
+    <!-- Brush Cost Dialog -->
+    <el-dialog v-model="brushDialog" title="录入刷单费用" width="520px">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+        title="录入刷单费用后，对应订单将自动标记为刷单并排除出经营净业绩统计"
+      />
       <el-form :model="brushForm" label-width="95px">
-        <el-form-item label="刷单订单ID" required><el-input-number v-model="brushForm.order_id" :min="1" style="width: 100%" /></el-form-item>
-        <el-form-item label="垫付本金"><el-input-number v-model="brushForm.principal_amount" :min="0" :precision="2" style="width: 100%" /></el-form-item>
-        <el-form-item label="刷单佣金"><el-input-number v-model="brushForm.commission_amount" :min="0" :precision="2" style="width: 100%" /></el-form-item>
-        <el-form-item label="空包快递费"><el-input-number v-model="brushForm.shipping_cost" :min="0" :precision="2" style="width: 100%" /></el-form-item>
+        <el-form-item label="关联订单" required>
+          <el-select
+            v-model="brushForm.order_id"
+            filterable
+            placeholder="搜索订单号或客户选择订单"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="o in orderOptions"
+              :key="o.id"
+              :label="`${o.order_no} · ${appStore.customerName(o.customer_id, o.customer_name)} · ${formatMoney(o.pay_amount)}`"
+              :value="o.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="垫付本金">
+          <el-input-number v-model="brushForm.principal_amount" :min="0" :precision="2" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="刷单佣金">
+          <el-input-number v-model="brushForm.commission_amount" :min="0" :precision="2" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="空包快递费">
+          <el-input-number v-model="brushForm.shipping_cost" :min="0" :precision="2" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="合计总费用">
+          <strong>
+            {{
+              formatMoney(
+                Number(brushForm.principal_amount || 0) +
+                  Number(brushForm.commission_amount || 0) +
+                  Number(brushForm.shipping_cost || 0),
+              )
+            }}
+          </strong>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="brushDialog = false">取消</el-button>
-        <el-button type="primary" @click="submitBrush">保存</el-button>
+        <el-button type="primary" :loading="submittingBrush" @click="submitBrush">保存</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
+import { fulfillmentApi } from "@/api/fulfillment";
 import { orderApi } from "@/api/order";
-import type { BrushOrderCost, OrderPayment, Refund } from "@/types/api";
-import { formatDateTime, formatMoney } from "@/utils/format";
+import { useAppStore } from "@/stores/app";
+import type { BrushOrderCost, OrderInfo, OrderPayment, Refund, SalesReturnNote } from "@/types/api";
+import {
+  formatDateTime,
+  formatMoney,
+  formatPayMethod,
+  PAY_METHOD_OPTIONS,
+  REFUND_STATUS_MAP,
+} from "@/utils/format";
+import { confirmAction } from "@/utils/confirm";
 
+const appStore = useAppStore();
 const activeTab = ref("payments");
+
+const orderOptions = ref<OrderInfo[]>([]);
+const returnOptions = ref<SalesReturnNote[]>([]);
+
+const payLoading = ref(false);
+const payKeyword = ref("");
+const payPage = ref(1);
+const payTotal = ref(0);
 const payments = ref<OrderPayment[]>([]);
+
+const refundLoading = ref(false);
+const refundKeyword = ref("");
+const refundPage = ref(1);
+const refundTotal = ref(0);
 const refunds = ref<Refund[]>([]);
+
+const brushLoading = ref(false);
+const brushStatusFilter = ref<number | undefined>(undefined);
+const brushPage = ref(1);
+const brushTotal = ref(0);
 const brushCosts = ref<BrushOrderCost[]>([]);
 
 const payDialog = ref(false);
+const submittingPay = ref(false);
 const refundDialog = ref(false);
+const submittingRefund = ref(false);
 const brushDialog = ref(false);
+const submittingBrush = ref(false);
 
-const payForm = reactive({ order_id: 1, pay_amount: 1000, pay_method: "bank_transfer", remark: "" });
-const refundForm = reactive({ order_id: 1, return_id: undefined as number | undefined, refund_amount: 100, remark: "" });
-const brushForm = reactive({ order_id: 1, principal_amount: 100, commission_amount: 15, shipping_cost: 5 });
+const payForm = reactive({
+  order_id: undefined as number | undefined,
+  pay_amount: 0,
+  pay_method: "BANK",
+  remark: "",
+});
+const refundForm = reactive({
+  order_id: undefined as number | undefined,
+  return_id: undefined as number | undefined,
+  refund_amount: 0,
+  remark: "",
+});
+const brushForm = reactive({
+  order_id: undefined as number | undefined,
+  principal_amount: 0,
+  commission_amount: 0,
+  shipping_cost: 0,
+});
 
-async function loadAll() {
-  const [p, r, b] = await Promise.all([
-    orderApi.listPayments({ page_size: 100 }),
-    orderApi.listRefunds({ page_size: 100 }),
-    orderApi.listBrushCosts({ page_size: 100 }),
+const orderMap = computed(() => {
+  const m = new Map<number, OrderInfo>();
+  orderOptions.value.forEach((o) => m.set(o.id, o));
+  return m;
+});
+
+const returnMap = computed(() => {
+  const m = new Map<number, SalesReturnNote>();
+  returnOptions.value.forEach((r) => m.set(r.id, r));
+  return m;
+});
+
+const filteredReturnsForOrder = computed(() => {
+  if (!refundForm.order_id) return returnOptions.value;
+  return returnOptions.value.filter((r) => r.order_id === refundForm.order_id);
+});
+
+function orderNoLabel(orderId: number): string {
+  return orderMap.value.get(orderId)?.order_no || `订单 #${orderId}`;
+}
+
+function orderCustomerLabel(orderId: number): string {
+  const o = orderMap.value.get(orderId);
+  if (!o) return "";
+  return appStore.customerName(o.customer_id, o.customer_name);
+}
+
+function returnNoLabel(returnId: number | null | undefined): string {
+  if (!returnId) return "-";
+  return returnMap.value.get(returnId)?.return_no || `退货单 #${returnId}`;
+}
+
+async function loadReferenceOptions() {
+  const [ordRes, retRes] = await Promise.all([
+    orderApi.list({ page: 1, page_size: 100 }).catch(() => ({ items: [] as OrderInfo[] })),
+    fulfillmentApi.listReturns({ page: 1, page_size: 100 }).catch(() => ({ items: [] as SalesReturnNote[] })),
   ]);
-  payments.value = p.items;
-  refunds.value = r.items;
-  brushCosts.value = b.items;
+  orderOptions.value = ordRes.items;
+  returnOptions.value = retRes.items;
+}
+
+async function loadPayments() {
+  payLoading.value = true;
+  try {
+    const res = await orderApi.listPayments({
+      page: payPage.value,
+      page_size: 20,
+      keyword: payKeyword.value.trim() || undefined,
+    });
+    payments.value = res.items;
+    payTotal.value = res.pagination.total;
+  } finally {
+    payLoading.value = false;
+  }
+}
+
+async function loadRefunds() {
+  refundLoading.value = true;
+  try {
+    const res = await orderApi.listRefunds({
+      page: refundPage.value,
+      page_size: 20,
+      keyword: refundKeyword.value.trim() || undefined,
+    });
+    refunds.value = res.items;
+    refundTotal.value = res.pagination.total;
+  } finally {
+    refundLoading.value = false;
+  }
+}
+
+async function loadBrushCosts() {
+  brushLoading.value = true;
+  try {
+    const res = await orderApi.listBrushCosts({
+      page: brushPage.value,
+      page_size: 20,
+      pay_status: brushStatusFilter.value,
+    });
+    brushCosts.value = res.items;
+    brushTotal.value = res.pagination.total;
+  } finally {
+    brushLoading.value = false;
+  }
+}
+
+function searchPayments() {
+  payPage.value = 1;
+  loadPayments();
+}
+function searchRefunds() {
+  refundPage.value = 1;
+  loadRefunds();
+}
+function searchBrushCosts() {
+  brushPage.value = 1;
+  loadBrushCosts();
+}
+
+async function openPayDialog() {
+  await loadReferenceOptions();
+  payForm.order_id = undefined;
+  payForm.pay_amount = 0;
+  payForm.pay_method = "BANK";
+  payForm.remark = "";
+  payDialog.value = true;
+}
+
+function onPayOrderChange(orderId: number) {
+  const o = orderMap.value.get(orderId);
+  if (o && Number(o.pay_amount) > 0) {
+    payForm.pay_amount = Number(o.pay_amount);
+  }
+}
+
+async function openRefundDialog() {
+  await loadReferenceOptions();
+  refundForm.order_id = undefined;
+  refundForm.return_id = undefined;
+  refundForm.refund_amount = 0;
+  refundForm.remark = "";
+  refundDialog.value = true;
+}
+
+function onRefundOrderChange(orderId: number) {
+  refundForm.return_id = undefined;
+  const o = orderMap.value.get(orderId);
+  if (o && Number(o.pay_amount) > 0) {
+    refundForm.refund_amount = Number(o.pay_amount);
+  }
+}
+
+async function openBrushDialog() {
+  await loadReferenceOptions();
+  brushForm.order_id = undefined;
+  brushForm.principal_amount = 0;
+  brushForm.commission_amount = 0;
+  brushForm.shipping_cost = 0;
+  brushDialog.value = true;
 }
 
 async function submitPayment() {
-  await orderApi.createPayment(payForm);
-  payDialog.value = false;
-  ElMessage.success("收款已登记");
-  await loadAll();
-}
-async function submitRefund() {
-  await orderApi.createRefund(refundForm);
-  refundDialog.value = false;
-  ElMessage.success("退款已登记");
-  await loadAll();
-}
-async function submitBrush() {
-  await orderApi.createBrushCost(brushForm);
-  brushDialog.value = false;
-  ElMessage.success("刷单费用已录入");
-  await loadAll();
-}
-async function settleBrush(id: number) {
-  await orderApi.settleBrushCost(id);
-  ElMessage.success("已标记结算");
-  await loadAll();
+  if (!payForm.order_id) {
+    ElMessage.warning("请选择关联订单");
+    return;
+  }
+  if (!payForm.pay_amount || payForm.pay_amount <= 0) {
+    ElMessage.warning("收款金额必须大于 0");
+    return;
+  }
+  submittingPay.value = true;
+  try {
+    await orderApi.createPayment({
+      order_id: payForm.order_id,
+      pay_amount: payForm.pay_amount,
+      pay_method: payForm.pay_method,
+      remark: payForm.remark.trim(),
+    });
+    payDialog.value = false;
+    ElMessage.success("收款已登记");
+    await loadPayments();
+  } finally {
+    submittingPay.value = false;
+  }
 }
 
-onMounted(loadAll);
+async function submitRefund() {
+  if (!refundForm.order_id) {
+    ElMessage.warning("请选择关联订单");
+    return;
+  }
+  if (!refundForm.refund_amount || refundForm.refund_amount <= 0) {
+    ElMessage.warning("退款金额必须大于 0");
+    return;
+  }
+  submittingRefund.value = true;
+  try {
+    await orderApi.createRefund({
+      order_id: refundForm.order_id,
+      ...(refundForm.return_id ? { return_id: refundForm.return_id } : {}),
+      refund_amount: refundForm.refund_amount,
+      remark: refundForm.remark.trim(),
+    });
+    refundDialog.value = false;
+    ElMessage.success("退款已登记");
+    await loadRefunds();
+  } finally {
+    submittingRefund.value = false;
+  }
+}
+
+async function submitBrush() {
+  if (!brushForm.order_id) {
+    ElMessage.warning("请选择关联订单");
+    return;
+  }
+  submittingBrush.value = true;
+  try {
+    await orderApi.createBrushCost({
+      order_id: brushForm.order_id,
+      principal_amount: brushForm.principal_amount,
+      commission_amount: brushForm.commission_amount,
+      shipping_cost: brushForm.shipping_cost,
+    });
+    brushDialog.value = false;
+    ElMessage.success("刷单费用已录入");
+    await loadBrushCosts();
+  } finally {
+    submittingBrush.value = false;
+  }
+}
+
+async function settleBrush(id: number) {
+  if (!(await confirmAction("确认将该笔刷单费用标记为已结算？", "确认结算"))) return;
+  await orderApi.settleBrushCost(id);
+  ElMessage.success("已标记结算");
+  await loadBrushCosts();
+}
+
+onMounted(async () => {
+  await Promise.all([loadReferenceOptions(), loadPayments(), loadRefunds(), loadBrushCosts()]);
+});
 </script>

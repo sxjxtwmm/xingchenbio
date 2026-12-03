@@ -11,7 +11,7 @@ from app.core.constants import DELETED_AT_ZERO
 from app.extensions import db
 from app.models.inventory import InventoryBatch
 from app.repositories.base import BaseRepository
-from app.utils.date_util import today_utc
+from app.utils.date_util import today_business
 
 
 class InventoryRepository(BaseRepository[InventoryBatch]):
@@ -48,7 +48,7 @@ class InventoryRepository(BaseRepository[InventoryBatch]):
         today: date | None = None,
     ) -> list[InventoryBatch]:
         """Fetch non-expired batches with available_qty > 0 ordered by earliest expire_date."""
-        ref_date = today or today_utc()
+        ref_date = today or today_business()
         null_last = case((InventoryBatch.expire_date.is_(None), 1), else_=0)
         stmt = (
             self.base_query(company_id=company_id)
@@ -72,7 +72,7 @@ class InventoryRepository(BaseRepository[InventoryBatch]):
         warehouse_id: int | None = None,
         ref_date: date | None = None,
     ) -> list[InventoryBatch]:
-        current = ref_date or today_utc()
+        current = ref_date or today_business()
         cutoff = current + timedelta(days=warning_days)
         stmt = (
             self.base_query(company_id=company_id)

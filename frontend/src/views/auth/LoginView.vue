@@ -1,124 +1,169 @@
 <template>
-  <main class="login-page">
-    <div class="login-theme-bar">
-      <ThemeToggle />
+  <main class="login-shell">
+    <div class="login-backdrop" aria-hidden="true">
+      <div class="glow glow-top" />
+      <div class="glow glow-bottom" />
+      <div class="dot-grid" />
     </div>
-    <div class="login-content">
-      <div class="login-panel">
-        <div class="login-brand">
-          <span class="brand-mark" aria-hidden="true">✦</span>
-          <h1>星辰生物 ERP</h1>
+
+    <header class="login-topbar">
+      <ThemeToggle />
+    </header>
+
+    <section class="login-stage">
+      <div class="login-card">
+        <div class="card-brand">
+          <div class="logo-badge" aria-hidden="true">
+            <svg viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path
+                d="M14 3.5L16.7 11.3L24.5 14L16.7 16.7L14 24.5L11.3 16.7L3.5 14L11.3 11.3L14 3.5Z"
+                fill="currentColor"
+                fill-opacity="0.95"
+              />
+              <circle cx="21.5" cy="6.5" r="1.75" fill="currentColor" fill-opacity="0.65" />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <h1>山西星尘生物科技有限公司</h1>
+          </div>
         </div>
 
-        <el-tabs v-model="activeTab" class="login-tabs" stretch>
-          <el-tab-pane label="账号登录" name="login">
-            <el-form :model="loginForm" label-position="top" size="large" @submit.prevent="handleLogin">
-              <el-form-item label="公司编码" required>
-                <el-input v-model="loginForm.company_code" prefix-icon="OfficeBuilding" placeholder="如 XC001" />
-              </el-form-item>
-              <el-form-item label="用户名" required>
-                <el-input v-model="loginForm.username" prefix-icon="User" autocomplete="username" placeholder="请输入用户名" />
-              </el-form-item>
-              <el-form-item label="密码" required>
-                <el-input
-                  v-model="loginForm.password"
-                  prefix-icon="Lock"
-                  type="password"
-                  autocomplete="current-password"
-                  show-password
-                  placeholder="请输入密码"
-                />
-              </el-form-item>
-              <el-button
-                type="primary"
-                native-type="submit"
-                :loading="loading"
-                class="login-submit"
+        <el-form
+          :model="loginForm"
+          label-position="top"
+          hide-required-asterisk
+          size="large"
+          class="login-form"
+          @submit.prevent="handleLogin"
+        >
+          <transition name="slide-fade">
+            <el-form-item v-if="showCompanyInput" label="公司编码" class="company-field">
+              <el-input
+                ref="companyInputRef"
+                v-model="loginForm.company_code"
+                prefix-icon="OfficeBuilding"
+                placeholder="例如 XC001"
+                @keyup.enter="confirmCompanyCode"
               >
-                登录系统
-              </el-button>
-            </el-form>
-          </el-tab-pane>
+                <template #suffix>
+                  <button type="button" class="inline-action" @click="confirmCompanyCode">完成</button>
+                </template>
+              </el-input>
+            </el-form-item>
+          </transition>
 
-          <el-tab-pane label="初始化新租户" name="bootstrap">
-            <el-form :model="bootForm" label-position="top" size="large" @submit.prevent="handleBootstrap">
-              <el-form-item label="公司编码" required>
-                <el-input v-model="bootForm.company_code" placeholder="如 XC001" />
-              </el-form-item>
-              <el-form-item label="公司全称" required>
-                <el-input v-model="bootForm.company_name" placeholder="星辰生物科技有限公司" />
-              </el-form-item>
-              <el-form-item label="管理员账号" required>
-                <el-input v-model="bootForm.username" autocomplete="username" placeholder="admin" />
-              </el-form-item>
-              <el-form-item label="管理员密码（至少6位）" required>
-                <el-input v-model="bootForm.password" type="password" autocomplete="new-password" show-password />
-              </el-form-item>
-              <el-form-item label="管理员姓名">
-                <el-input v-model="bootForm.employee_name" placeholder="系统管理员" />
-              </el-form-item>
-              <el-button
-                type="primary"
-                native-type="submit"
-                :loading="loading"
-                class="login-submit"
-              >
-                初始化租户并自动登录
-              </el-button>
-            </el-form>
-          </el-tab-pane>
-        </el-tabs>
-      </div>
-    </div>
+          <el-form-item label="账号">
+            <el-input
+              v-model="loginForm.username"
+              prefix-icon="User"
+              autocomplete="username"
+              placeholder="请输入员工用户名"
+              clearable
+            />
+          </el-form-item>
 
-    <div class="login-hero" aria-hidden="true">
-      <img class="hero-image" :src="laboratoryImage" alt="" fetchpriority="high" />
-      <div class="hero-copy">
-        <p class="hero-title">原料贸易工作台</p>
-        <p class="hero-description">在一个工作台管理销售、采购、批次库存与履约。</p>
+          <el-form-item label="密码">
+            <el-input
+              v-model="loginForm.password"
+              prefix-icon="Lock"
+              type="password"
+              autocomplete="current-password"
+              show-password
+              placeholder="请输入登录密码"
+            />
+          </el-form-item>
+
+          <el-button
+            type="primary"
+            native-type="submit"
+            :loading="loading"
+            class="login-submit"
+          >
+            {{ loading ? "正在登录..." : "登录" }}
+          </el-button>
+        </el-form>
+
+        <div class="card-footer">
+          <span class="tenant-indicator">
+            <span class="status-dot" aria-hidden="true" />
+            <span>公司编码</span>
+            <strong class="mono">{{ loginForm.company_code }}</strong>
+          </span>
+          <button
+            type="button"
+            class="switch-btn"
+            @click="toggleCompanyInput"
+          >
+            {{ showCompanyInput ? "收起" : "切换" }}
+          </button>
+        </div>
       </div>
-    </div>
+
+      <footer class="login-footnote">
+        山西星尘生物科技有限公司 · 内部管理系统
+      </footer>
+    </section>
   </main>
 </template>
 
 <script setup lang="ts">
-import { reactive, ref } from "vue";
+import { nextTick, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { ElMessage } from "element-plus";
-import { authApi } from "@/api/auth";
+import { ElMessage, type InputInstance } from "element-plus";
 import { useAuthStore } from "@/stores/auth";
 import ThemeToggle from "@/components/ThemeToggle.vue";
-import laboratoryImage from "@/assets/login-laboratory.jpg";
+
+const LAST_COMPANY_KEY = "xc_last_company_code";
+const DEFAULT_COMPANY_CODE =
+  (import.meta.env.VITE_DEFAULT_COMPANY_CODE as string | undefined)?.trim() || "XC001";
 
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 
-const activeTab = ref("login");
 const loading = ref(false);
+const showCompanyInput = ref(false);
+const companyInputRef = ref<InputInstance | null>(null);
+
+const savedCompanyCode = localStorage.getItem(LAST_COMPANY_KEY)?.trim() || DEFAULT_COMPANY_CODE;
 
 const loginForm = reactive({
-  company_code: "XC001",
-  username: "admin",
+  company_code: savedCompanyCode,
+  username: "",
   password: "",
 });
 
-const bootForm = reactive({
-  company_code: "XC001",
-  company_name: "星辰生物科技有限公司",
-  username: "admin",
-  password: "",
-  employee_name: "系统管理员",
-});
+async function toggleCompanyInput() {
+  if (showCompanyInput.value) {
+    confirmCompanyCode();
+    return;
+  }
+  showCompanyInput.value = true;
+  await nextTick();
+  companyInputRef.value?.focus();
+}
+
+function confirmCompanyCode() {
+  const code = loginForm.company_code.trim();
+  if (!code) {
+    ElMessage.warning("请先填写公司编码");
+    return;
+  }
+  loginForm.company_code = code;
+  showCompanyInput.value = false;
+}
 
 async function handleLogin() {
-  if (!loginForm.company_code || !loginForm.username || !loginForm.password) {
-    ElMessage.warning("请完整填写公司编码、用户名和密码");
+  const companyCode = loginForm.company_code.trim();
+  const username = loginForm.username.trim();
+  if (!companyCode || !username || !loginForm.password) {
+    ElMessage.warning("请完整填写账号和密码");
     return;
   }
   loading.value = true;
   try {
-    await authStore.login(loginForm.company_code, loginForm.username, loginForm.password);
+    await authStore.login(companyCode, username, loginForm.password);
+    localStorage.setItem(LAST_COMPANY_KEY, companyCode);
     ElMessage.success("登录成功");
     const redirect = (route.query.redirect as string) || "/dashboard";
     router.replace(redirect);
@@ -126,194 +171,306 @@ async function handleLogin() {
     loading.value = false;
   }
 }
-
-async function handleBootstrap() {
-  if (!bootForm.company_code || !bootForm.company_name || !bootForm.username || !bootForm.password) {
-    ElMessage.warning("请填写完整初始化信息");
-    return;
-  }
-  loading.value = true;
-  try {
-    await authApi.bootstrap(bootForm);
-    await authStore.login(bootForm.company_code, bootForm.username, bootForm.password);
-    ElMessage.success("租户初始化完成，已自动登录");
-    router.replace("/dashboard");
-  } finally {
-    loading.value = false;
-  }
-}
 </script>
 
 <style scoped>
-.login-page {
+.login-shell {
   position: relative;
   min-height: 100svh;
   display: grid;
-  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
-  align-items: center;
-  padding: 32px max(28px, calc((100vw - 1350px) / 2));
-  background:
-    radial-gradient(ellipse at 20% 25%, var(--xc-login-glow) 8%, transparent 65%),
-    var(--xc-page-bg);
-}
-
-.login-theme-bar {
-  position: absolute;
-  top: 20px;
-  right: 24px;
-  z-index: 2;
-}
-
-.login-hero {
-  position: relative;
-  isolation: isolate;
-  display: flex;
-  align-items: flex-end;
-  min-height: clamp(540px, 82svh, 750px);
+  place-items: center;
+  padding: 28px 20px;
   overflow: hidden;
-  border-radius: 30px;
-  background: #182e3d;
-  box-shadow: 0 20px 60px rgb(34 48 68 / 17%);
-  color: #f8fbff;
+  background: var(--xc-page-bg);
 }
 
-.hero-image,
-.login-hero::after {
+.login-backdrop {
   position: absolute;
   inset: 0;
-  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.glow {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(88px);
+  opacity: 0.55;
+}
+
+.glow-top {
+  top: -180px;
+  left: 50%;
+  width: 680px;
+  height: 420px;
+  transform: translateX(-62%);
+  background: radial-gradient(circle, rgb(20 100 216 / 18%) 0%, transparent 72%);
+}
+
+.glow-bottom {
+  right: -120px;
+  bottom: -180px;
+  width: 540px;
+  height: 420px;
+  background: radial-gradient(circle, rgb(15 118 110 / 13%) 0%, transparent 72%);
+}
+
+.dot-grid {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgb(28 30 38 / 6.5%) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse 68% 62% at 50% 45%, #000 35%, transparent 100%);
+}
+
+:global(html.dark) .glow-top {
+  background: radial-gradient(circle, rgb(76 142 247 / 22%) 0%, transparent 72%);
+}
+
+:global(html.dark) .glow-bottom {
+  background: radial-gradient(circle, rgb(52 211 153 / 12%) 0%, transparent 72%);
+}
+
+:global(html.dark) .dot-grid {
+  background-image: radial-gradient(rgb(230 235 245 / 7%) 1px, transparent 1px);
+}
+
+.login-topbar {
+  position: fixed;
+  top: 20px;
+  right: 24px;
+  z-index: 10;
+}
+
+.login-stage {
+  position: relative;
+  z-index: 1;
   width: 100%;
-  height: 100%;
+  max-width: 424px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  animation: card-enter 0.38s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-.hero-image {
-  object-fit: cover;
-  object-position: center 46%;
-  filter: saturate(0.78);
+.login-card {
+  width: 100%;
+  padding: 36px 34px 26px;
+  border: 1px solid var(--xc-border);
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--xc-card-bg) 92%, transparent);
+  backdrop-filter: blur(18px);
+  box-shadow:
+    0 1px 2px rgb(16 24 40 / 4%),
+    0 18px 44px -12px rgb(16 24 40 / 10%);
 }
 
-.login-hero::after {
-  content: "";
-  background: linear-gradient(0deg, rgb(6 18 31 / 88%), rgb(6 18 31 / 14%) 45%, transparent 72%);
+:global(html.dark) .login-card {
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 4%) inset,
+    0 24px 56px -12px rgb(0 0 0 / 55%);
 }
 
-.hero-copy {
-  padding: clamp(30px, 4.5vw, 68px);
+.card-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 30px;
+  text-align: center;
 }
 
-.hero-title {
-  margin: 0 0 12px;
-  font-size: clamp(28px, 3.3vw, 52px);
-  line-height: 1.15;
-  font-weight: 700;
-  letter-spacing: -0.045em;
-}
-
-.hero-description {
-  margin: 0;
-  color: #e0e7f2;
-  font-size: 15px;
-  line-height: 1.7;
-}
-
-.login-content {
+.logo-badge {
   display: grid;
   place-items: center;
-  padding: 28px clamp(28px, 4.2vw, 74px) 28px clamp(20px, 2.6vw, 44px);
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: linear-gradient(145deg, #1c71ea 0%, #0f56c2 62%, #0d6e6e 100%);
+  color: #ffffff;
+  box-shadow: 0 8px 20px -6px rgb(20 100 216 / 45%);
 }
 
-.login-panel {
-  width: 100%;
-  max-width: 430px;
+.logo-badge svg {
+  width: 24px;
+  height: 24px;
 }
 
-.login-brand {
-  display: flex;
-  align-items: flex-start;
-  flex-direction: column;
-  gap: 16px;
-  margin-bottom: 28px;
-}
-
-.login-brand .brand-mark {
-  width: 52px;
-  height: 52px;
-  border-radius: 15px;
-  font-size: 34px;
-}
-
-.login-brand h1 {
+.brand-text h1 {
   margin: 0;
-  font-size: clamp(30px, 3.2vw, 45px);
+  font-size: 18.5px;
+  line-height: 1.3;
   font-weight: 700;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.02em;
+  color: var(--xc-text);
 }
 
-.login-tabs :deep(.el-tabs__header) {
-  margin-bottom: 26px;
+.login-form :deep(.el-form-item) {
+  margin-bottom: 18px;
 }
 
-.login-tabs :deep(.el-tabs__nav-wrap) {
-  padding: 4px;
-  border: 1px solid var(--xc-border);
-  border-radius: 12px;
-  background: var(--xc-surface-muted);
-}
-
-.login-tabs :deep(.el-tabs__nav-wrap::after),
-.login-tabs :deep(.el-tabs__active-bar) {
-  display: none;
-}
-
-.login-tabs :deep(.el-tabs__nav) {
-  gap: 4px;
-}
-
-.login-tabs :deep(.el-tabs__item) {
-  height: 36px;
-  padding: 0 6px;
-  border-radius: 8px;
-  color: var(--xc-text-muted);
+.login-form :deep(.el-form-item__label) {
+  padding-bottom: 6px;
+  line-height: 1.3;
   font-size: 13px;
   font-weight: 600;
+  color: var(--xc-text-secondary);
 }
 
-.login-tabs :deep(.el-tabs__item.is-active) {
-  background: var(--xc-card-bg);
-  box-shadow: 0 1px 3px rgb(32 42 67 / 13%);
-  color: var(--xc-text);
+.login-form :deep(.el-input__wrapper) {
+  min-height: 44px;
+  padding: 2px 13px;
+  border-radius: 11px;
+  box-shadow: 0 0 0 1px var(--xc-border) inset;
+  background-color: var(--xc-card-bg);
+  transition: box-shadow 0.18s ease, background-color 0.18s ease;
 }
 
-.login-tabs :deep(.el-form-item__label) {
-  color: var(--xc-text);
+.login-form :deep(.el-input__wrapper:hover) {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--xc-text-muted) 45%, var(--xc-border)) inset;
+}
+
+.login-form :deep(.el-input__wrapper.is-focus) {
+  box-shadow:
+    0 0 0 1.5px var(--xc-primary) inset,
+    0 0 0 4px var(--xc-primary-soft);
+}
+
+.login-form :deep(.el-input__prefix) {
+  color: var(--xc-text-muted);
+}
+
+.inline-action {
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--xc-primary);
+  font-size: 12px;
   font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
 }
 
-.login-tabs :deep(.el-input__wrapper) {
-  min-height: 43px;
-  padding-inline: 13px;
+.inline-action:hover {
+  background: var(--xc-primary-soft);
 }
 
 .login-submit {
   width: 100%;
-  min-height: 45px;
-  margin-top: 4px;
-  font-weight: 650;
-  box-shadow: 0 4px 10px rgb(20 100 216 / 20%);
+  height: 44px;
+  margin-top: 8px;
+  border: 0;
+  border-radius: 11px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  background: linear-gradient(180deg, #1b6fe8 0%, #1460d1 100%);
+  box-shadow: 0 8px 20px -8px rgb(20 100 216 / 55%);
+  transition: transform 0.14s ease, box-shadow 0.18s ease, filter 0.18s ease;
 }
 
-@media (max-width: 720px) {
-  .login-page {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 24px;
+.login-submit:hover {
+  filter: brightness(1.04);
+  box-shadow: 0 10px 24px -8px rgb(20 100 216 / 65%);
+}
+
+.login-submit:active {
+  transform: translateY(1px);
+}
+
+.card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid color-mix(in srgb, var(--xc-border) 75%, transparent);
+  font-size: 12.5px;
+  color: var(--xc-text-muted);
+}
+
+.tenant-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--xc-positive);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--xc-positive) 18%, transparent);
+}
+
+.tenant-indicator strong {
+  color: var(--xc-text);
+  font-weight: 600;
+}
+
+.switch-btn {
+  border: 0;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--xc-text-secondary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.switch-btn:hover {
+  color: var(--xc-primary);
+  background: var(--xc-primary-soft);
+}
+
+.login-footnote {
+  margin-top: 20px;
+  font-size: 12px;
+  color: var(--xc-text-muted);
+  letter-spacing: 0.02em;
+}
+
+.slide-fade-enter-active,
+.slide-fade-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.slide-fade-enter-from,
+.slide-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@keyframes card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-stage {
+    animation: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .login-card {
+    padding: 28px 22px 22px;
+    border-radius: 18px;
   }
 
-  .login-hero {
-    display: none;
-  }
-
-  .login-content {
-    padding: 20px 0;
+  .login-topbar {
+    top: 14px;
+    right: 14px;
   }
 }
 </style>

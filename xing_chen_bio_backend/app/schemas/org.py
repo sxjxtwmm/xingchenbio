@@ -8,30 +8,56 @@ from typing import Literal
 
 from pydantic import ConfigDict, Field, field_validator
 
-from app.core.constants import EmployeeGender, PlatformType
+from app.core.constants import EmployeeGender, PlatformType, TaxpayerType
 from app.schemas.base import AppSchema
 
 ID_CARD_PATTERN = re.compile(r"^\d{17}[\dXx]$")
 PHONE_PATTERN = re.compile(r"^1[3-9]\d{9}$")
 
 
-class CompanyUpdateSchema(AppSchema):
-    company_name: str | None = Field(default=None, min_length=1, max_length=255)
+class LegalEntityCreateSchema(AppSchema):
+    entity_code: str = Field(default="", max_length=64)
+    entity_name: str = Field(..., min_length=1, max_length=255)
+    short_name: str = Field(default="", max_length=100)
+    taxpayer_type: TaxpayerType = TaxpayerType.SMALL_SCALE
+    tax_no: str = Field(default="", max_length=50)
+    legal_person: str = Field(default="", max_length=50)
+    bank_name: str = Field(default="", max_length=100)
+    bank_account: str = Field(default="", max_length=50)
+    bank_cnaps: str = Field(default="", max_length=20)
+    contact_person: str = Field(default="", max_length=50)
+    contact_phone: str = Field(default="", max_length=20)
+    address: str = Field(default="", max_length=255)
+    remark: str = Field(default="", max_length=255)
+    status: int = Field(default=1, ge=0, le=1)
+
+
+class LegalEntityUpdateSchema(AppSchema):
+    entity_code: str | None = Field(default=None, max_length=64)
+    entity_name: str | None = Field(default=None, min_length=1, max_length=255)
     short_name: str | None = Field(default=None, max_length=100)
+    taxpayer_type: TaxpayerType | None = None
+    tax_no: str | None = Field(default=None, max_length=50)
+    legal_person: str | None = Field(default=None, max_length=50)
+    bank_name: str | None = Field(default=None, max_length=100)
+    bank_account: str | None = Field(default=None, max_length=50)
+    bank_cnaps: str | None = Field(default=None, max_length=20)
     contact_person: str | None = Field(default=None, max_length=50)
     contact_phone: str | None = Field(default=None, max_length=20)
-    legal_person: str | None = Field(default=None, max_length=50)
     address: str | None = Field(default=None, max_length=255)
-    tax_no: str | None = Field(default=None, max_length=50)
+    remark: str | None = Field(default=None, max_length=255)
+    status: int | None = Field(default=None, ge=0, le=1)
 
 
 class ShopCreateSchema(AppSchema):
+    entity_id: int | None = Field(default=None, ge=1)
     shop_name: str = Field(..., min_length=1, max_length=100)
     platform: PlatformType = PlatformType.OFFLINE
     shop_url: str = ""
 
 
 class ShopUpdateSchema(AppSchema):
+    entity_id: int | None = Field(default=None, ge=0)
     shop_name: str | None = Field(default=None, min_length=1, max_length=100)
     platform: PlatformType | None = None
     shop_url: str | None = None

@@ -8,7 +8,7 @@ from decimal import Decimal
 from sqlalchemy import DateTime, Index, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.constants import OrderStatus, OrderType
+from app.core.constants import OrderChannel, OrderStatus, OrderType
 from app.models.base import (
     BaseModel,
     CreatedOnlyMixin,
@@ -34,8 +34,11 @@ class OrderInfo(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     )
 
     shop_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    order_channel: Mapped[str | None] = mapped_column(
+        String(20), nullable=True, default=OrderChannel.ONLINE.value
+    )
     platform_order_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
-    order_no: Mapped[str] = mapped_column(String(32), nullable=False)
+    order_no: Mapped[str] = mapped_column(String(64), nullable=False)
     order_type: Mapped[str | None] = mapped_column(
         String(20), nullable=True, default=OrderType.NORMAL.value
     )

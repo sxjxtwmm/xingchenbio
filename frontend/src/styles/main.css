@@ -293,6 +293,18 @@ html.dark .el-dialog {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+/* 消除 Chrome / Safari 自动填充在输入框内产生的蓝色/黄色背景块 */
+.el-input__inner:-webkit-autofill,
+.el-input__inner:-webkit-autofill:hover,
+.el-input__inner:-webkit-autofill:focus,
+.el-input__inner:-webkit-autofill:active {
+  -webkit-text-fill-color: var(--xc-text) !important;
+  -webkit-box-shadow: 0 0 0 1000px var(--xc-card-bg) inset !important;
+  box-shadow: 0 0 0 1000px var(--xc-card-bg) inset !important;
+  caret-color: var(--xc-text);
+  transition: background-color 99999s ease-in-out 0s;
+}
+
 @media (max-width: 480px) {
   .page-heading {
     margin-bottom: 17px;

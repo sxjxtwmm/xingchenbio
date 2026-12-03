@@ -7,7 +7,7 @@ from typing import Any
 from app.integrations.storage import ObjectStorageClient
 from app.services.order_service import OrderService
 from app.tasks.celery_app import celery
-from app.utils.date_util import today_utc
+from app.utils.date_util import today_business
 from app.utils.excel_util import export_rows_to_excel_bytes
 
 
@@ -33,7 +33,7 @@ def export_sales_performance_async(company_id: int) -> dict[str, Any]:
         for r in perf
     ]
     payload = export_rows_to_excel_bytes(headers, rows, sheet_title="销售净业绩")
-    filename = f"sales_performance_{today_utc().isoformat()}.xlsx"
+    filename = f"sales_performance_{today_business().isoformat()}.xlsx"
     url = ObjectStorageClient().upload_bytes(
         company_id=company_id,
         category="exports",

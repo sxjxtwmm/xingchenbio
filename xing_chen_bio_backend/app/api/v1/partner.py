@@ -5,8 +5,15 @@ from __future__ import annotations
 from flask import Blueprint, g, request
 
 from app.core.constants import ContactRelType
-from app.core.context import get_company_id
-from app.core.decorators import require_auth, require_perm, validate_body, validate_query
+from app.core.context import get_company_id, get_context
+from app.core.decorators import (
+    require_any_perm,
+    require_auth,
+    require_perm,
+    validate_body,
+    validate_query,
+)
+from app.core.exceptions import PermissionDeniedError
 from app.core.response import ok, paginate
 from app.schemas.customer import (
     CompanyContactInput,
@@ -18,6 +25,7 @@ from app.schemas.customer import (
     CustomerUpdateSchema,
     SupplierCreateSchema,
     SupplierQuerySchema,
+    SupplierQuoteBatchCreateSchema,
     SupplierQuoteCreateSchema,
     SupplierQuoteQuerySchema,
     SupplierQuoteUpdateSchema,
@@ -100,19 +108,26 @@ def list_customer_contacts(customer_id: int):
 
 
 @bp.put("/contacts/<int:contact_id>")
-@require_perm("customer:write")
+@require_any_perm("customer:write", "supplier:write")
 @validate_body(CompanyContactUpdateSchema)
 def update_contact(contact_id: int):
     data = _service.update_contact(
-        company_id=get_company_id(), contact_id=contact_id, payload=g.body
+        company_id=get_company_id(),
+        contact_id=contact_id,
+        payload=g.body,
+        ctx=get_context(),
     )
     return ok(data)
 
 
 @bp.delete("/contacts/<int:contact_id>")
-@require_perm("customer:write")
+@require_any_perm("customer:write", "supplier:write")
 def delete_contact(contact_id: int):
-    _service.delete_contact(company_id=get_company_id(), contact_id=contact_id)
+    _service.delete_contact(
+        company_id=get_company_id(),
+        contact_id=contact_id,
+        ctx=get_context(),
+    )
     return ok(message="联系人已删除")
 
 
@@ -235,8 +250,16 @@ def create_supplier_quote():
     return ok(data, status_code=201)
 
 
+@bp.post("/supplier-quotes/batch")
+@require_perm("supplier:write")
+@validate_body(SupplierQuoteBatchCreateSchema)
+def create_supplier_quotes_batch():
+    data = _service.create_supplier_quotes_batch(company_id=get_company_id(), payload=g.body)
+    return ok(data, message=f"已登记 {data['count']} 条供应商报价", status_code=201)
+
+
 @bp.get("/supplier-quotes")
-@require_auth
+@require_any_perm("supplier:read", "supplier:write", "purchase:read", "purchase:write")
 @validate_query(SupplierQuoteQuerySchema)
 def list_supplier_quotes():
     query: SupplierQuoteQuerySchema = g.query

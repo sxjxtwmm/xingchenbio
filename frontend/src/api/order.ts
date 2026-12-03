@@ -13,6 +13,7 @@ export const orderApi = {
     http.get<PaginatedData<OrderInfo>>("/orders", params),
   get: (id: number) => http.get<OrderInfo>(`/orders/${id}`),
   create: (data: Record<string, unknown>) => http.post<OrderInfo>("/orders", data),
+  update: (id: number, data: Record<string, unknown>) => http.put<OrderInfo>(`/orders/${id}`, data),
   assignSales: (id: number, employeeId: number) =>
     http.patch<OrderInfo>(`/orders/${id}/assign-sales`, { employee_id: employeeId }),
   finish: (id: number) => http.patch<OrderInfo>(`/orders/${id}/finish`),

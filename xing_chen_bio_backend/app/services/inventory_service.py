@@ -7,15 +7,28 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
-from app.core.constants import DELETED_AT_ZERO, InventoryLogType, InventoryRefType, QualityStatus
+from app.core.constants import (
+    DELETED_AT_ZERO,
+    GLOBAL_COMPANY_ID,
+    InboundType,
+    InventoryLogType,
+    InventoryRefType,
+    QualityStatus,
+)
 from app.core.exceptions import BusinessError, NotFoundError, StockShortageError
 from app.extensions import db
-from app.models.inventory import InventoryBatch, InventoryLog
+from app.models.inventory import InboundNoSeq, InventoryBatch, InventoryLog
+from app.models.org import Warehouse
+from app.models.partner import Supplier
+from app.models.product import Product, ProductSku
 from app.repositories.inventory_repo import InventoryRepository
 from app.schemas.inventory import BatchInboundSchema
-from app.utils.date_util import days_until_expiry, today_utc
+from app.services.auth_service import AuthService
+from app.utils.codegen import format_batch_no, format_inbound_no, today_cn
+from app.utils.date_util import days_until_expiry, today_business
 
 
 @dataclass
@@ -77,6 +90,204 @@ class InventoryService:
     def __init__(self) -> None:
         self.repo = InventoryRepository()
 
+    def _resolve_warehouse_code(self, *, company_id: int, warehouse_id: int) -> str:
+        if warehouse_id and warehouse_id > 0:
+            code = db.session.scalar(
+                select(Warehouse.warehouse_code).where(
+                    Warehouse.id == warehouse_id,
+                    Warehouse.company_id == company_id,
+                    Warehouse.deleted_at == DELETED_AT_ZERO,
+                )
+            )
+            if code and code.strip():
+                return code.strip().upper()
+            return f"WH{warehouse_id}"
+        return "WH0"
+
+    def _assert_inbound_targets(
+        self,
+        *,
+        company_id: int,
+        payload: BatchInboundSchema,
+    ) -> None:
+        """Validate that the warehouse / SKU / supplier referenced by an inbound really belong to the tenant.
+
+        Without this check a typo (or a hostile payload) creates orphan batches that no
+        warehouse or SKU page can ever reach, and silently corrupts stock totals.
+        """
+        if payload.warehouse_id > 0:
+            warehouse = db.session.scalars(
+                select(Warehouse).where(
+                    Warehouse.id == payload.warehouse_id,
+                    Warehouse.company_id == company_id,
+                    Warehouse.deleted_at == DELETED_AT_ZERO,
+                )
+            ).first()
+            if warehouse is None:
+                raise NotFoundError(f"入库仓库 #{payload.warehouse_id} 不存在或已删除")
+
+        sku = db.session.scalars(
+            select(ProductSku).where(
+                ProductSku.id == payload.sku_id,
+                ProductSku.company_id.in_((company_id, GLOBAL_COMPANY_ID)),
+                ProductSku.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if sku is None:
+            raise NotFoundError(f"入库 SKU #{payload.sku_id} 不存在或已删除")
+
+        supplier = db.session.scalars(
+            select(Supplier).where(
+                Supplier.id == payload.supplier_id,
+                Supplier.company_id.in_((company_id, GLOBAL_COMPANY_ID)),
+                Supplier.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if supplier is None:
+            raise NotFoundError(f"入库供应商 #{payload.supplier_id} 不存在或已删除")
+
+    def preview_inbound_no(
+        self,
+        *,
+        company_id: int,
+        inbound_type: InboundType | str = InboundType.CG,
+        warehouse_id: int = 0,
+        biz_date: date | None = None,
+    ) -> dict[str, Any]:
+        """Preview the next daily per-warehouse inbound number without consuming the sequence."""
+        clean_type = (
+            inbound_type.value if isinstance(inbound_type, InboundType) else str(inbound_type)
+        ).strip().upper()
+        d = biz_date or today_cn()
+        date_str = d.strftime("%Y%m%d")
+        wh_code = self._resolve_warehouse_code(company_id=company_id, warehouse_id=warehouse_id)
+
+        row = db.session.scalars(
+            select(InboundNoSeq).where(
+                InboundNoSeq.company_id == company_id,
+                InboundNoSeq.inbound_type == clean_type,
+                InboundNoSeq.biz_date == date_str,
+                InboundNoSeq.warehouse_code == wh_code,
+            )
+        ).first()
+        next_seq = int(row.current_seq if row else 0) + 1
+        return {
+            "inbound_no": format_inbound_no(clean_type, wh_code, next_seq, biz_date=d),
+            "inbound_type": clean_type,
+            "biz_date": date_str,
+            "warehouse_code": wh_code,
+            "next_seq": next_seq,
+        }
+
+    def next_inbound_no(
+        self,
+        *,
+        company_id: int,
+        inbound_type: InboundType | str = InboundType.CG,
+        warehouse_id: int = 0,
+        biz_date: date | None = None,
+        commit: bool = False,
+    ) -> str:
+        """Atomically allocate the next daily per-warehouse per-type inbound number.
+
+        Format: {TYPE}{YYYYMMDD}-{WH_CODE}-{SEQ:04d}, e.g. CG20261202-WK-0001.
+        Same type + same warehouse + same day increments 0001 -> 0002 -> ...;
+        next day automatically resets to 0001.
+        """
+        clean_type = (
+            inbound_type.value if isinstance(inbound_type, InboundType) else str(inbound_type)
+        ).strip().upper()
+        d = biz_date or today_cn()
+        date_str = d.strftime("%Y%m%d")
+        wh_code = self._resolve_warehouse_code(company_id=company_id, warehouse_id=warehouse_id)
+
+        stmt = select(InboundNoSeq).where(
+            InboundNoSeq.company_id == company_id,
+            InboundNoSeq.inbound_type == clean_type,
+            InboundNoSeq.biz_date == date_str,
+            InboundNoSeq.warehouse_code == wh_code,
+        )
+        if db.engine.dialect.name != "sqlite":
+            stmt = stmt.with_for_update()
+
+        row = db.session.scalars(stmt).first()
+        if row is None:
+            try:
+                with db.session.begin_nested():
+                    row = InboundNoSeq(
+                        company_id=company_id,
+                        inbound_type=clean_type,
+                        biz_date=date_str,
+                        warehouse_code=wh_code,
+                        current_seq=1,
+                    )
+                    db.session.add(row)
+                    db.session.flush()
+                seq = 1
+            except IntegrityError:
+                row = db.session.scalars(stmt).first()
+                assert row is not None
+                row.current_seq = int(row.current_seq) + 1
+                db.session.flush()
+                seq = int(row.current_seq)
+        else:
+            row.current_seq = int(row.current_seq) + 1
+            db.session.flush()
+            seq = int(row.current_seq)
+
+        if commit:
+            db.session.commit()
+        return format_inbound_no(clean_type, wh_code, seq, biz_date=d)
+
+    def next_batch_no(
+        self,
+        *,
+        company_id: int,
+        biz_date: date | None = None,
+        commit: bool = False,
+    ) -> str:
+        """Atomically allocate an independent daily material batch number: LOT{YYYYMMDD}-{SEQ:04d}."""
+        d = biz_date or today_cn()
+        date_str = d.strftime("%Y%m%d")
+
+        stmt = select(InboundNoSeq).where(
+            InboundNoSeq.company_id == company_id,
+            InboundNoSeq.inbound_type == "LOT",
+            InboundNoSeq.biz_date == date_str,
+            InboundNoSeq.warehouse_code == "LOT",
+        )
+        if db.engine.dialect.name != "sqlite":
+            stmt = stmt.with_for_update()
+
+        row = db.session.scalars(stmt).first()
+        if row is None:
+            try:
+                with db.session.begin_nested():
+                    row = InboundNoSeq(
+                        company_id=company_id,
+                        inbound_type="LOT",
+                        biz_date=date_str,
+                        warehouse_code="LOT",
+                        current_seq=1,
+                    )
+                    db.session.add(row)
+                    db.session.flush()
+                seq = 1
+            except IntegrityError:
+                row = db.session.scalars(stmt).first()
+                assert row is not None
+                row.current_seq = int(row.current_seq) + 1
+                db.session.flush()
+                seq = int(row.current_seq)
+        else:
+            row.current_seq = int(row.current_seq) + 1
+            db.session.flush()
+            seq = int(row.current_seq)
+
+        if commit:
+            db.session.commit()
+        return format_batch_no(seq, biz_date=d)
+
     def inbound_batch(
         self,
         *,
@@ -85,13 +296,42 @@ class InventoryService:
         operator_id: int | None = None,
         commit: bool = True,
     ) -> dict[str, Any]:
+        self._assert_inbound_targets(company_id=company_id, payload=payload)
+        if (
+            payload.expire_date is not None
+            and payload.production_date is not None
+            and payload.expire_date < payload.production_date
+        ):
+            raise BusinessError("有效期不得早于生产日期")
+        # 过期物料不允许再入"可售库存"，否则 FEFO 永远取不到、库存永久沉淀无法核销
+        if payload.expire_date is not None and payload.expire_date < today_business():
+            raise BusinessError("该批次已过期，不能入库为可售库存；如需登记请走报废/退货流程")
+
+        inbound_type_val = payload.inbound_type.value
+        effective_inbound_no = (payload.inbound_no or "").strip()
+        if not effective_inbound_no:
+            effective_inbound_no = self.next_inbound_no(
+                company_id=company_id,
+                inbound_type=payload.inbound_type,
+                warehouse_id=payload.warehouse_id,
+                biz_date=payload.biz_date,
+                commit=False,
+            )
+        effective_batch_no = (payload.batch_no or "").strip()
+        if not effective_batch_no:
+            effective_batch_no = self.next_batch_no(
+                company_id=company_id,
+                biz_date=payload.biz_date,
+                commit=False,
+            )
+
         batch = db.session.scalars(
             select(InventoryBatch)
             .where(
                 InventoryBatch.company_id == company_id,
                 InventoryBatch.warehouse_id == payload.warehouse_id,
                 InventoryBatch.sku_id == payload.sku_id,
-                InventoryBatch.batch_no == payload.batch_no,
+                InventoryBatch.batch_no == effective_batch_no,
                 InventoryBatch.deleted_at == DELETED_AT_ZERO,
             )
             .with_for_update()
@@ -102,7 +342,9 @@ class InventoryService:
                 company_id=company_id,
                 warehouse_id=payload.warehouse_id,
                 sku_id=payload.sku_id,
-                batch_no=payload.batch_no,
+                inbound_no=effective_inbound_no,
+                inbound_type=inbound_type_val,
+                batch_no=effective_batch_no,
                 supplier_id=payload.supplier_id,
                 purchase_order_id=payload.purchase_order_id,
                 purchase_item_id=payload.purchase_item_id,
@@ -128,6 +370,8 @@ class InventoryService:
                 batch.purchase_price = (total_val / new_stock).quantize(Decimal("0.0001"))
             batch.stock_qty = new_stock
             batch.available_qty = Decimal(batch.available_qty) + payload.qty
+            batch.inbound_no = effective_inbound_no
+            batch.inbound_type = inbound_type_val
             if payload.tracking_no:
                 batch.tracking_no = payload.tracking_no
             if payload.goods_name:
@@ -148,6 +392,7 @@ class InventoryService:
             change_qty=payload.qty,
             after_qty=batch.stock_qty,
             type=InventoryLogType.IN.value,
+            inbound_no=effective_inbound_no,
             ref_type=payload.ref_type,
             ref_id=payload.ref_id,
             operator_id=operator_id,
@@ -155,10 +400,32 @@ class InventoryService:
         )
         db.session.add(log)
         if commit:
+            AuthService.record_audit(
+                company_id=company_id,
+                operator_id=operator_id,
+                module="inventory",
+                action="inbound",
+                biz_id=batch.id,
+                detail={
+                    "inbound_no": effective_inbound_no,
+                    "inbound_type": inbound_type_val,
+                    "warehouse_id": payload.warehouse_id,
+                    "sku_id": payload.sku_id,
+                    "batch_no": effective_batch_no,
+                    "qty": str(payload.qty),
+                },
+            )
             db.session.commit()
         else:
             db.session.flush()
         return batch.to_dict()
+
+    @staticmethod
+    def _fmt_qty(val: Decimal) -> str:
+        text = format(Decimal(val).normalize(), "f")
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        return text or "0"
 
     def deduct_fefo(
         self,
@@ -174,6 +441,19 @@ class InventoryService:
         commit: bool = True,
     ) -> list[FefoSlice]:
         """Deduct stock following FEFO with row-level locks, keeping chk_batch_qty invariant."""
+        if db.engine.dialect.name == "sqlite":
+            # SQLite ignores SELECT ... FOR UPDATE; take the writer lock before reading stock
+            db.session.execute(
+                update(InventoryBatch)
+                .where(
+                    InventoryBatch.company_id == company_id,
+                    InventoryBatch.warehouse_id == warehouse_id,
+                    InventoryBatch.sku_id == sku_id,
+                    InventoryBatch.deleted_at == DELETED_AT_ZERO,
+                )
+                .values(updated_at=InventoryBatch.updated_at)
+                .execution_options(synchronize_session=False)
+            )
         candidates = self.repo.list_fefo_candidates(
             company_id=company_id,
             warehouse_id=warehouse_id,
@@ -181,23 +461,64 @@ class InventoryService:
             for_update=True,
         )
         batch_map = {b.id: b for b in candidates}
-        slices = plan_fefo_allocations(
-            [
-                {
-                    "id": b.id,
-                    "batch_no": b.batch_no,
-                    "available_qty": b.available_qty,
-                    "purchase_price": b.purchase_price,
-                    "expire_date": b.expire_date,
-                }
-                for b in candidates
-            ],
-            qty,
-        )
+        try:
+            slices = plan_fefo_allocations(
+                [
+                    {
+                        "id": b.id,
+                        "batch_no": b.batch_no,
+                        "available_qty": b.available_qty,
+                        "purchase_price": b.purchase_price,
+                        "expire_date": b.expire_date,
+                    }
+                    for b in candidates
+                ],
+                qty,
+            )
+        except StockShortageError as exc:
+            wh_name = (
+                db.session.scalar(
+                    select(Warehouse.warehouse_name).where(
+                        Warehouse.id == warehouse_id,
+                        Warehouse.company_id == company_id,
+                    )
+                )
+                or f"仓库 #{warehouse_id}"
+            )
+            sku_row = db.session.execute(
+                select(
+                    Product.product_name,
+                    ProductSku.sku_code,
+                    ProductSku.package_size,
+                    ProductSku.base_unit,
+                )
+                .outerjoin(Product, Product.id == ProductSku.product_id)
+                .where(
+                    ProductSku.id == sku_id,
+                    ProductSku.company_id.in_((company_id, 0)),
+                )
+            ).first()
+            if sku_row:
+                prod_name, sku_code, pkg_size, base_unit = sku_row
+                label_name = prod_name or sku_code or f"SKU #{sku_id}"
+                spec_part = f"({pkg_size})" if pkg_size else ""
+                goods_label = f"「{label_name}{spec_part}」"
+                unit = base_unit or ""
+            else:
+                goods_label = f"「SKU #{sku_id}」"
+                unit = ""
+            avail_total = sum((Decimal(b.available_qty) for b in candidates), Decimal("0"))
+            shortage = max(Decimal(qty) - avail_total, Decimal("0"))
+            raise StockShortageError(
+                f"【{wh_name}】{goods_label}可用库存不足：当前可用 {self._fmt_qty(avail_total)}{unit}，"
+                f"本次需出库 {self._fmt_qty(qty)}{unit}，尚缺 {self._fmt_qty(shortage)}{unit}"
+            ) from exc
 
         for sl in slices:
             batch = batch_map[sl.batch_id]
             before_qty = Decimal(batch.stock_qty)
+            if Decimal(batch.available_qty) < sl.qty:
+                raise StockShortageError("并发扣减导致批次可用库存不足，请刷新重试")
             batch.available_qty = Decimal(batch.available_qty) - sl.qty
             batch.stock_qty = before_qty - sl.qty
             log = InventoryLog(
@@ -233,6 +554,17 @@ class InventoryService:
         operator_id: int | None = None,
         remark: str = "",
     ) -> dict[str, Any]:
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(
+                update(InventoryBatch)
+                .where(
+                    InventoryBatch.id == batch_id,
+                    InventoryBatch.company_id == company_id,
+                    InventoryBatch.deleted_at == DELETED_AT_ZERO,
+                )
+                .values(updated_at=InventoryBatch.updated_at)
+                .execution_options(synchronize_session=False)
+            )
         batch = db.session.scalars(
             select(InventoryBatch)
             .where(
@@ -265,6 +597,14 @@ class InventoryService:
                 remark=remark,
             )
         )
+        AuthService.record_audit(
+            company_id=company_id,
+            operator_id=operator_id,
+            module="inventory",
+            action="lock",
+            biz_id=batch.id,
+            detail={"batch_no": batch.batch_no, "qty": str(qty), "remark": remark},
+        )
         db.session.commit()
         return batch.to_dict()
 
@@ -279,6 +619,17 @@ class InventoryService:
         operator_id: int | None = None,
         remark: str = "",
     ) -> dict[str, Any]:
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(
+                update(InventoryBatch)
+                .where(
+                    InventoryBatch.id == batch_id,
+                    InventoryBatch.company_id == company_id,
+                    InventoryBatch.deleted_at == DELETED_AT_ZERO,
+                )
+                .values(updated_at=InventoryBatch.updated_at)
+                .execution_options(synchronize_session=False)
+            )
         batch = db.session.scalars(
             select(InventoryBatch)
             .where(
@@ -311,8 +662,167 @@ class InventoryService:
                 remark=remark,
             )
         )
+        AuthService.record_audit(
+            company_id=company_id,
+            operator_id=operator_id,
+            module="inventory",
+            action="unlock",
+            biz_id=batch.id,
+            detail={"batch_no": batch.batch_no, "qty": str(qty), "remark": remark},
+        )
         db.session.commit()
         return batch.to_dict()
+
+    def scrap_batch(
+        self,
+        *,
+        company_id: int,
+        batch_id: int,
+        qty: Decimal,
+        reason: str = "",
+        operator_id: int | None = None,
+        commit: bool = True,
+    ) -> dict[str, Any]:
+        """Write off stock from a batch (expired / quarantine / damaged).
+
+        Consumes sellable quantity first, then locked (quarantined) quantity, keeping
+        `stock_qty = available_qty + locked_qty` intact while giving expired and
+        defective material a real exit path.
+        """
+        if qty <= 0:
+            raise BusinessError("报废数量必须大于 0")
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(
+                update(InventoryBatch)
+                .where(
+                    InventoryBatch.id == batch_id,
+                    InventoryBatch.company_id == company_id,
+                    InventoryBatch.deleted_at == DELETED_AT_ZERO,
+                )
+                .values(updated_at=InventoryBatch.updated_at)
+                .execution_options(synchronize_session=False)
+            )
+        batch = db.session.scalars(
+            select(InventoryBatch)
+            .where(
+                InventoryBatch.id == batch_id,
+                InventoryBatch.company_id == company_id,
+                InventoryBatch.deleted_at == DELETED_AT_ZERO,
+            )
+            .with_for_update()
+        ).first()
+        if batch is None:
+            raise NotFoundError("库存批次不存在")
+
+        available = Decimal(batch.available_qty)
+        locked = Decimal(batch.locked_qty)
+        if available + locked < qty:
+            raise StockShortageError(
+                f"批次可报废数量不足：可用 {self._fmt_qty(available)}，锁定 {self._fmt_qty(locked)}，"
+                f"本次需报废 {self._fmt_qty(qty)}"
+            )
+
+        take_available = min(available, qty)
+        take_locked = qty - take_available
+        before_stock = Decimal(batch.stock_qty)
+        batch.available_qty = available - take_available
+        batch.locked_qty = locked - take_locked
+        batch.stock_qty = before_stock - qty
+
+        db.session.add(
+            InventoryLog(
+                company_id=company_id,
+                warehouse_id=batch.warehouse_id,
+                batch_id=batch.id,
+                sku_id=batch.sku_id,
+                before_qty=before_stock,
+                change_qty=-qty,
+                after_qty=batch.stock_qty,
+                type=InventoryLogType.OUT.value,
+                ref_type=InventoryRefType.SCRAP.value,
+                ref_id=batch.id,
+                operator_id=operator_id,
+                remark=reason or "报废出库",
+            )
+        )
+        if commit:
+            AuthService.record_audit(
+                company_id=company_id,
+                operator_id=operator_id,
+                module="inventory",
+                action="scrap",
+                biz_id=batch.id,
+                detail={
+                    "batch_no": batch.batch_no,
+                    "qty": str(qty),
+                    "from_available": str(take_available),
+                    "from_locked": str(take_locked),
+                    "reason": reason,
+                },
+            )
+            db.session.commit()
+        else:
+            db.session.flush()
+        return batch.to_dict()
+
+    def reverse_sample_outbound(
+        self,
+        *,
+        company_id: int,
+        sample_id: int,
+        operator_id: int | None = None,
+        commit: bool = False,
+    ) -> Decimal:
+        """Return stock deducted for a cancelled sample order back to the original batches."""
+        logs = db.session.scalars(
+            select(InventoryLog).where(
+                InventoryLog.company_id == company_id,
+                InventoryLog.ref_type == InventoryRefType.SAMPLE.value,
+                InventoryLog.ref_id == sample_id,
+                InventoryLog.type == InventoryLogType.OUT.value,
+            )
+        ).all()
+        restored = Decimal("0.0000")
+        for log in logs:
+            batch = db.session.scalars(
+                select(InventoryBatch)
+                .where(
+                    InventoryBatch.id == log.batch_id,
+                    InventoryBatch.company_id == company_id,
+                    InventoryBatch.deleted_at == DELETED_AT_ZERO,
+                )
+                .with_for_update()
+            ).first()
+            if batch is None:
+                continue
+            qty = abs(Decimal(log.change_qty))
+            if qty <= 0:
+                continue
+            before_qty = Decimal(batch.stock_qty)
+            batch.stock_qty = before_qty + qty
+            batch.available_qty = Decimal(batch.available_qty) + qty
+            db.session.add(
+                InventoryLog(
+                    company_id=company_id,
+                    warehouse_id=batch.warehouse_id,
+                    batch_id=batch.id,
+                    sku_id=batch.sku_id,
+                    before_qty=before_qty,
+                    change_qty=qty,
+                    after_qty=batch.stock_qty,
+                    type=InventoryLogType.IN.value,
+                    ref_type=InventoryRefType.SAMPLE.value,
+                    ref_id=sample_id,
+                    operator_id=operator_id,
+                    remark="打样取消回库",
+                )
+            )
+            restored += qty
+        if commit:
+            db.session.commit()
+        else:
+            db.session.flush()
+        return restored
 
     def restock_from_return(
         self,
@@ -322,6 +832,7 @@ class InventoryService:
         qty: Decimal,
         quality_status: QualityStatus,
         return_id: int,
+        inbound_no: str = "",
         operator_id: int | None = None,
         commit: bool = False,
     ) -> InventoryBatch:
@@ -394,6 +905,7 @@ class InventoryService:
                 change_qty=change_qty,
                 after_qty=target_batch.stock_qty,
                 type=InventoryLogType.RETURN.value,
+                inbound_no=inbound_no,
                 ref_type=InventoryRefType.RETURN.value,
                 ref_id=return_id,
                 operator_id=operator_id,
@@ -413,7 +925,7 @@ class InventoryService:
         warning_days: int = 90,
         warehouse_id: int | None = None,
     ) -> list[dict[str, Any]]:
-        today = today_utc()
+        today = today_business()
         batches = self.repo.list_near_expiry_batches(
             company_id=company_id,
             warning_days=warning_days,

@@ -3,6 +3,31 @@
     <div class="page-toolbar dashboard-heading">
       <h1 class="page-heading">经营看板</h1>
       <div class="page-toolbar-left dashboard-actions">
+        <el-select
+          v-model="entityFilter"
+          placeholder="全部公司主体"
+          clearable
+          filterable
+          style="width: 180px"
+          @change="loadAll"
+        >
+          <el-option
+            v-for="ent in appStore.entities"
+            :key="ent.id"
+            :label="`${ent.entity_name}（${ent.taxpayer_type === 'GENERAL' ? '一般' : '小规模'}）`"
+            :value="ent.id"
+          />
+        </el-select>
+        <el-select
+          v-model="taxpayerFilter"
+          placeholder="纳税人资质"
+          clearable
+          style="width: 125px"
+          @change="loadAll"
+        >
+          <el-option label="一般纳税人" value="GENERAL" />
+          <el-option label="小规模" value="SMALL_SCALE" />
+        </el-select>
         <el-date-picker
           v-model="dateRange"
           type="daterange"
@@ -15,7 +40,9 @@
           @change="loadAll"
         />
         <el-button icon="Refresh" @click="loadAll">刷新</el-button>
-        <el-button type="primary" icon="Download" @click="exportSalesPerf">导出净业绩 Excel</el-button>
+        <el-button v-perm="['report:read', 'finance:read']" type="primary" icon="Download" @click="exportSalesPerf">
+          导出净业绩 Excel
+        </el-button>
       </div>
     </div>
 
@@ -77,6 +104,34 @@
       </section>
     </div>
 
+    <section v-if="summary && !loadError" class="page-card" style="margin-bottom: 16px">
+      <h2 class="section-title">
+        <el-icon aria-hidden="true"><OfficeBuilding /></el-icon>
+        各经营主体（公司）营收汇总
+      </h2>
+      <el-table :data="summary.entity_breakdown || []" size="small" stripe empty-text="所选范围内暂无主体销售记录">
+        <el-table-column prop="entity_name" label="经营主体（公司）" min-width="190" show-overflow-tooltip />
+        <el-table-column label="纳税人资质" width="115">
+          <template #default="{ row }">
+            <el-tag v-if="row.taxpayer_type === 'GENERAL'" type="primary" size="small">一般纳税人</el-tag>
+            <el-tag v-else-if="row.taxpayer_type === 'SMALL_SCALE'" type="warning" size="small">小规模</el-tag>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="shop_count" label="出单店铺数" width="95" align="right" />
+        <el-table-column prop="order_count" label="订单数" width="80" align="right" />
+        <el-table-column label="GMV" width="115" align="right">
+          <template #default="{ row }">{{ formatMoney(row.gmv) }}</template>
+        </el-table-column>
+        <el-table-column label="净销售额" width="115" align="right">
+          <template #default="{ row }">{{ formatMoney(row.net_sales) }}</template>
+        </el-table-column>
+        <el-table-column label="毛利" width="115" align="right">
+          <template #default="{ row }">{{ formatMoney(row.gross_profit) }}</template>
+        </el-table-column>
+      </el-table>
+    </section>
+
     <section v-if="summary && !loadError" class="page-card">
       <h2 class="section-title">
         <el-icon aria-hidden="true"><Warning /></el-icon>
@@ -85,7 +140,9 @@
       </h2>
       <el-table :data="alerts" size="small" stripe empty-text="暂无临期或过期批次">
         <el-table-column prop="batch_no" label="批次号" min-width="140" class-name="mono" />
-        <el-table-column prop="sku_id" label="SKU ID" width="90" />
+        <el-table-column label="原料 / SKU" min-width="190" show-overflow-tooltip>
+          <template #default="{ row }">{{ appStore.skuLabel(row.sku_id) }}</template>
+        </el-table-column>
         <el-table-column label="仓库" min-width="115" show-overflow-tooltip>
           <template #default="{ row }">{{ appStore.warehouseName(row.warehouse_id, row.warehouse_name) }}</template>
         </el-table-column>
@@ -120,6 +177,8 @@ import { formatMoney, formatPercent } from "@/utils/format";
 const appStore = useAppStore();
 const loading = ref(false);
 const loadError = ref(false);
+const entityFilter = ref<number | undefined>(undefined);
+const taxpayerFilter = ref<string | undefined>(undefined);
 const dateRange = ref<[string, string] | null>(null);
 const summary = ref<DashboardSummary | null>(null);
 const salesPerf = ref<SalesPerformanceRow[]>([]);
@@ -174,12 +233,25 @@ const metrics = computed(() => {
   ];
 });
 
+function buildFilterParams(): Record<string, unknown> | undefined {
+  const params: Record<string, unknown> = {};
+  if (dateRange.value) {
+    params.start_date = dateRange.value[0];
+    params.end_date = dateRange.value[1];
+  }
+  if (entityFilter.value !== undefined) {
+    params.entity_id = entityFilter.value;
+  }
+  if (taxpayerFilter.value) {
+    params.taxpayer_type = taxpayerFilter.value;
+  }
+  return Object.keys(params).length ? params : undefined;
+}
+
 async function loadAll() {
   loading.value = true;
   loadError.value = false;
-  const params = dateRange.value
-    ? { start_date: dateRange.value[0], end_date: dateRange.value[1] }
-    : undefined;
+  const params = buildFilterParams();
   try {
     const [dash, perf, vel, exp] = await Promise.all([
       reportApi.dashboard(params),
@@ -199,7 +271,7 @@ async function loadAll() {
 }
 
 async function exportSalesPerf() {
-  await reportApi.exportSalesPerformance();
+  await reportApi.exportSalesPerformance(buildFilterParams());
 }
 
 onMounted(loadAll);

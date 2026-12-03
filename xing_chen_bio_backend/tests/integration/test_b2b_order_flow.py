@@ -78,7 +78,7 @@ def test_end_to_end_b2b_erp_flow(client, auth_headers):
     supplier = client.post(
         "/api/v1/partners/suppliers",
         headers=auth_headers,
-        json={"supplier_name": "华熙原料供应厂", "contact_person": "王厂长"},
+        json={"supplier_code": "SUP-B2B-01", "supplier_name": "华熙原料供应厂", "contact_person": "王厂长"},
     ).get_json()["data"]
     quote = client.post(
         "/api/v1/partners/supplier-quotes",
@@ -262,7 +262,7 @@ def test_end_to_end_b2b_erp_flow(client, auth_headers):
     pay_resp = client.post(
         "/api/v1/orders/payments",
         headers=auth_headers,
-        json={"order_id": order1["id"], "pay_amount": "5200.00"},
+        json={"order_id": order1["id"], "pay_amount": "650.00"},
     )
     assert pay_resp.status_code == 201
 

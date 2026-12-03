@@ -7,6 +7,7 @@ from datetime import date
 from sqlalchemy import Date, Index, Integer, SmallInteger, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.constants import TaxpayerType
 from app.models.base import (
     BaseModel,
     SharedTenantMixin,
@@ -38,12 +39,48 @@ class Company(BaseModel, TimestampMixin, SoftDeleteMixin):
     status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)
 
 
+class LegalEntity(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+    """集团下属经营主体 / 法人公司档案表 (`legal_entity`).
+
+    用于同一集团租户内管理多个营业执照主体（如 1 家一般纳税人 + 多家小规模公司），
+    各店铺绑定所属主体，实现共享库存与跨主体/跨资质筛选统计。
+    """
+
+    __tablename__ = "legal_entity"
+    __table_args__ = (
+        Index("idx_entity_company_taxpayer", "company_id", "taxpayer_type"),
+        Index("idx_entity_company_taxno", "company_id", "tax_no"),
+        Index("idx_entity_company_status", "company_id", "status"),
+    )
+
+    entity_code: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
+    entity_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    short_name: Mapped[str | None] = mapped_column(String(100), nullable=True, default="")
+    taxpayer_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=TaxpayerType.SMALL_SCALE.value
+    )
+    tax_no: Mapped[str | None] = mapped_column(String(50), nullable=True, default="")
+    legal_person: Mapped[str | None] = mapped_column(String(50), nullable=True, default="")
+    bank_name: Mapped[str | None] = mapped_column(String(100), nullable=True, default="")
+    bank_account: Mapped[str | None] = mapped_column(String(50), nullable=True, default="")
+    bank_cnaps: Mapped[str | None] = mapped_column(String(20), nullable=True, default="")
+    contact_person: Mapped[str | None] = mapped_column(String(50), nullable=True, default="")
+    contact_phone: Mapped[str | None] = mapped_column(String(20), nullable=True, default="")
+    address: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
+    remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
+    status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)
+
+
 class Shop(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     """销售店铺渠道表 (`shop`)."""
 
     __tablename__ = "shop"
-    __table_args__ = (Index("idx_shop_company", "company_id"),)
+    __table_args__ = (
+        Index("idx_shop_company", "company_id"),
+        Index("idx_shop_company_entity", "company_id", "entity_id"),
+    )
 
+    entity_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
     shop_name: Mapped[str] = mapped_column(String(100), nullable=False)
     platform: Mapped[str] = mapped_column(String(50), nullable=False)  # 1688/TMALL/DOUYIN/OFFLINE
     shop_url: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")

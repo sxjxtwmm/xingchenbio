@@ -7,10 +7,10 @@
     <div v-if="mobileNavOpen" class="mobile-backdrop" aria-hidden="true" @click="closeMobileNav" />
 
     <aside id="main-navigation" class="admin-aside" ref="sidebar">
-      <RouterLink class="brand" to="/dashboard" aria-label="星辰生物 ERP 首页" @click="closeMobileNav">
+      <RouterLink class="brand" to="/dashboard" aria-label="山西星尘生物科技有限公司 首页" @click="closeMobileNav">
         <span class="brand-mark" aria-hidden="true">✦</span>
         <span class="brand-copy">
-          <span class="brand-name">星辰生物</span>
+          <span class="brand-name" title="山西星尘生物科技有限公司">山西星尘生物科技有限公司</span>
           <span class="brand-caption">原料贸易 ERP</span>
         </span>
       </RouterLink>
@@ -87,6 +87,7 @@
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="refresh">刷新基础数据</el-dropdown-item>
+                <el-dropdown-item command="password">修改登录密码</el-dropdown-item>
                 <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -101,15 +102,34 @@
         </div>
       </main>
     </div>
+
+    <el-dialog v-model="pwdDialog" title="修改当前账号密码" width="420px">
+      <el-form :model="pwdForm" label-width="85px">
+        <el-form-item label="原密码" required>
+          <el-input v-model="pwdForm.old_password" type="password" show-password placeholder="请输入当前密码" />
+        </el-form-item>
+        <el-form-item label="新密码" required>
+          <el-input v-model="pwdForm.new_password" type="password" show-password placeholder="至少8位，须包含字母和数字" />
+        </el-form-item>
+        <el-form-item label="确认密码" required>
+          <el-input v-model="pwdForm.confirm_password" type="password" show-password placeholder="请再次输入新密码" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="pwdDialog = false">取消</el-button>
+        <el-button type="primary" :loading="savingPwd" @click="submitChangePassword">确认修改</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { useAuthStore } from "@/stores/auth";
 import { useAppStore } from "@/stores/app";
+import { confirmAction } from "@/utils/confirm";
 import ThemeToggle from "@/components/ThemeToggle.vue";
 
 const route = useRoute();
@@ -122,7 +142,14 @@ const mobileToggle = ref<HTMLButtonElement>();
 const content = ref<HTMLElement>();
 const mobileViewport = window.matchMedia("(max-width: 760px)");
 
-const menuGroups = [
+interface NavMenuItem {
+  path: string;
+  title: string;
+  icon: string;
+  perms?: string[];
+}
+
+const allMenuGroups: Array<{ title: string; items: NavMenuItem[] }> = [
   {
     title: "工作台",
     items: [{ path: "/dashboard", title: "经营看板", icon: "DataAnalysis" }],
@@ -133,7 +160,12 @@ const menuGroups = [
       { path: "/orders", title: "销售订单", icon: "Tickets" },
       { path: "/fulfillment", title: "发退货与打样", icon: "Van" },
       { path: "/inventory", title: "批次库存与效期", icon: "Box" },
-      { path: "/purchases", title: "采购管理", icon: "ShoppingCart" },
+      {
+        path: "/purchases",
+        title: "采购管理",
+        icon: "ShoppingCart",
+        perms: ["purchase:read", "purchase:write", "purchase:receive"],
+      },
     ],
   },
   {
@@ -147,15 +179,39 @@ const menuGroups = [
   {
     title: "财务与系统",
     items: [
-      { path: "/finance", title: "财务收退与刷单", icon: "Wallet" },
-      { path: "/org", title: "组织店铺与字典", icon: "Setting" },
-      { path: "/system/rbac", title: "账号权限与审计", icon: "Lock" },
+      {
+        path: "/finance",
+        title: "财务收退与刷单",
+        icon: "Wallet",
+        perms: ["finance:read", "finance:write"],
+      },
+      {
+        path: "/org",
+        title: "组织店铺与字典",
+        icon: "Setting",
+        perms: ["org:read", "org:write"],
+      },
+      {
+        path: "/system/rbac",
+        title: "账号权限与审计",
+        icon: "Lock",
+        perms: ["auth:manage", "auth:audit"],
+      },
     ],
   },
 ];
 
+const menuGroups = computed(() =>
+  allMenuGroups
+    .map((group) => ({
+      title: group.title,
+      items: group.items.filter((item) => !item.perms || authStore.hasAnyPerm(item.perms)),
+    }))
+    .filter((group) => group.items.length > 0),
+);
+
 const currentGroup = computed(
-  () => menuGroups.find((group) => group.items.some((item) => item.path === route.path))?.title,
+  () => menuGroups.value.find((group) => group.items.some((item) => item.path === route.path))?.title,
 );
 const pageTitle = computed(() => route.meta.title || "控制台");
 const username = computed(() => authStore.user?.username || "用户");
@@ -196,18 +252,55 @@ function scopeLabel(scope?: string): string {
   return "仅本人";
 }
 
+const pwdDialog = ref(false);
+const savingPwd = ref(false);
+const pwdForm = reactive({
+  old_password: "",
+  new_password: "",
+  confirm_password: "",
+});
+
+async function submitChangePassword() {
+  if (!pwdForm.old_password) {
+    ElMessage.warning("请输入原密码");
+    return;
+  }
+  if (pwdForm.new_password.length < 8 || !/[A-Za-z]/.test(pwdForm.new_password) || !/\d/.test(pwdForm.new_password)) {
+    ElMessage.warning("新密码至少 8 位，且必须同时包含字母和数字");
+    return;
+  }
+  if (pwdForm.new_password !== pwdForm.confirm_password) {
+    ElMessage.warning("两次输入的新密码不一致");
+    return;
+  }
+  savingPwd.value = true;
+  try {
+    await authStore.changePassword(pwdForm.old_password, pwdForm.new_password);
+    pwdDialog.value = false;
+    ElMessage.success("密码已修改，其他设备登录已自动失效");
+  } finally {
+    savingPwd.value = false;
+  }
+}
+
 async function onUserCommand(cmd: string) {
   if (cmd === "logout") {
+    if (!(await confirmAction("确认退出当前账号登录？", "退出登录"))) return;
     authStore.logout();
+    appStore.reset();
     router.replace("/login");
+  } else if (cmd === "password") {
+    Object.assign(pwdForm, { old_password: "", new_password: "", confirm_password: "" });
+    pwdDialog.value = true;
   } else if (cmd === "refresh") {
-    await appStore.loadBaseOptions();
-    ElMessage.success("基础字典与店铺/仓库缓存已刷新");
+    await Promise.all([authStore.fetchMe().catch(() => {}), appStore.loadBaseOptions()]);
+    ElMessage.success("权限状态与基础字典缓存已刷新");
   }
 }
 
 onMounted(() => {
   mobileViewport.addEventListener("change", closeMobileNav);
+  authStore.fetchMe().catch(() => {});
   appStore.loadBaseOptions().catch(() => {});
 });
 
@@ -218,7 +311,7 @@ onUnmounted(() => {
 
 <style scoped>
 .admin-shell {
-  --sidebar-width: 232px;
+  --sidebar-width: 272px;
   --header-height: 65px;
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
@@ -257,9 +350,9 @@ onUnmounted(() => {
 }
 
 .brand-name {
-  font-size: 16px;
-  font-weight: 750;
-  line-height: 1.25;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.3;
 }
 
 .brand-caption {

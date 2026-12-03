@@ -16,14 +16,46 @@ from app.repositories.inventory_repo import InventoryRepository
 from app.schemas.inventory import (
     BatchInboundSchema,
     BatchLockSchema,
+    BatchScrapSchema,
     ExpiryAlertQuerySchema,
     FefoDeductSchema,
+    InboundNoNextSchema,
+    InboundNoPreviewQuerySchema,
 )
 from app.services.inventory_service import InventoryService
 
 bp = Blueprint("inventory", __name__, url_prefix="/inventory")
 _service = InventoryService()
 _repo = InventoryRepository()
+
+
+@bp.get("/inbound-no/preview")
+@require_auth
+@validate_query(InboundNoPreviewQuerySchema)
+def preview_inbound_no():
+    q: InboundNoPreviewQuerySchema = g.query
+    data = _service.preview_inbound_no(
+        company_id=get_company_id(),
+        inbound_type=q.inbound_type,
+        warehouse_id=q.warehouse_id,
+        biz_date=q.biz_date,
+    )
+    return ok(data)
+
+
+@bp.post("/inbound-no/next")
+@require_perm("inventory:write")
+@validate_body(InboundNoNextSchema)
+def next_inbound_no():
+    body: InboundNoNextSchema = g.body
+    inbound_no = _service.next_inbound_no(
+        company_id=get_company_id(),
+        inbound_type=body.inbound_type,
+        warehouse_id=body.warehouse_id,
+        biz_date=body.biz_date,
+        commit=True,
+    )
+    return ok({"inbound_no": inbound_no}, status_code=201)
 
 
 @bp.post("/inbound")
@@ -97,6 +129,21 @@ def unlock_batch():
         ref_id=body.ref_id,
         operator_id=get_employee_id(),
         remark=body.remark,
+    )
+    return ok(data)
+
+
+@bp.post("/scrap")
+@require_perm("inventory:write")
+@validate_body(BatchScrapSchema)
+def scrap_batch():
+    body: BatchScrapSchema = g.body
+    data = _service.scrap_batch(
+        company_id=get_company_id(),
+        batch_id=body.batch_id,
+        qty=body.qty,
+        reason=body.reason,
+        operator_id=get_employee_id(),
     )
     return ok(data)
 

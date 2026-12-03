@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from "vue-router";
+import { ElMessage } from "element-plus";
 import { useAuthStore } from "@/stores/auth";
 
 const routes: RouteRecordRaw[] = [
@@ -41,7 +42,11 @@ const routes: RouteRecordRaw[] = [
         path: "purchases",
         name: "Purchases",
         component: () => import("@/views/purchase/PurchaseListView.vue"),
-        meta: { title: "采购管理", icon: "ShoppingCart" },
+        meta: {
+          title: "采购管理",
+          icon: "ShoppingCart",
+          perms: ["purchase:read", "purchase:write", "purchase:receive"],
+        },
       },
       {
         path: "customers",
@@ -65,19 +70,31 @@ const routes: RouteRecordRaw[] = [
         path: "finance",
         name: "Finance",
         component: () => import("@/views/finance/FinanceView.vue"),
-        meta: { title: "财务收退与刷单", icon: "Wallet" },
+        meta: {
+          title: "财务收退与刷单",
+          icon: "Wallet",
+          perms: ["finance:read", "finance:write"],
+        },
       },
       {
         path: "org",
         name: "Org",
         component: () => import("@/views/org/OrgManageView.vue"),
-        meta: { title: "组织店铺与字典", icon: "Setting" },
+        meta: {
+          title: "组织店铺与字典",
+          icon: "Setting",
+          perms: ["org:read", "org:write"],
+        },
       },
       {
         path: "system/rbac",
         name: "Rbac",
         component: () => import("@/views/system/RbacManageView.vue"),
-        meta: { title: "账号权限与审计", icon: "Lock" },
+        meta: {
+          title: "账号权限与审计",
+          icon: "Lock",
+          perms: ["auth:manage", "auth:audit"],
+        },
       },
     ],
   },
@@ -100,8 +117,13 @@ router.beforeEach((to) => {
   if (to.name === "Login" && auth.isAuthenticated) {
     return { name: "Dashboard" };
   }
+  const requiredPerms = to.meta.perms as string[] | undefined;
+  if (requiredPerms?.length && !auth.hasAnyPerm(requiredPerms)) {
+    ElMessage.warning("当前账号暂无访问该模块的权限");
+    return { name: "Dashboard" };
+  }
   if (to.meta.title) {
-    document.title = `${String(to.meta.title)} - 星辰生物 ERP`;
+    document.title = `${String(to.meta.title)} - 山西星尘生物科技有限公司`;
   }
   return true;
 });

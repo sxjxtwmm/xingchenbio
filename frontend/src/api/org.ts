@@ -1,18 +1,26 @@
 import { http } from "@/utils/request";
 import type {
-  Company,
   Employee,
   EmployeeShopCharge,
+  LegalEntity,
   Shop,
   SysDict,
   Warehouse,
 } from "@/types/api";
 
 export const orgApi = {
-  getCompany: () => http.get<Company>("/org/company"),
-  updateCompany: (data: Partial<Company>) => http.put<Company>("/org/company", data),
+  listEntities: (params?: Record<string, unknown>) =>
+    http.get<LegalEntity[]>("/org/entities", params),
+  createEntity: (data: Partial<LegalEntity>) => http.post<LegalEntity>("/org/entities", data),
+  updateEntity: (id: number, data: Partial<LegalEntity>) =>
+    http.put<LegalEntity>(`/org/entities/${id}`, data),
+  deleteEntity: (id: number) => http.delete(`/org/entities/${id}`),
 
-  listShops: (platform?: string) => http.get<Shop[]>("/org/shops", platform ? { platform } : undefined),
+  listShops: (params?: string | Record<string, unknown>) =>
+    http.get<Shop[]>(
+      "/org/shops",
+      typeof params === "string" ? (params ? { platform: params } : undefined) : params,
+    ),
   createShop: (data: Partial<Shop>) => http.post<Shop>("/org/shops", data),
   updateShop: (id: number, data: Partial<Shop>) => http.put<Shop>(`/org/shops/${id}`, data),
   deleteShop: (id: number) => http.delete(`/org/shops/${id}`),

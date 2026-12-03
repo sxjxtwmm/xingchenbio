@@ -7,12 +7,19 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from app.core.constants import DELETED_AT_ZERO, DocPrefix, InventoryRefType, PurchaseStatus
+from app.core.constants import (
+    DELETED_AT_ZERO,
+    GLOBAL_COMPANY_ID,
+    DocPrefix,
+    InboundType,
+    InventoryRefType,
+    PurchaseStatus,
+)
 from app.core.exceptions import BusinessError, NotFoundError
 from app.extensions import db
 from app.models.inventory import InventoryBatch
 from app.models.org import Employee, Warehouse
-from app.models.partner import Supplier
+from app.models.partner import Supplier, SupplierQuote
 from app.models.product import Product, ProductSku
 from app.models.purchase import PurchaseOrder, PurchaseOrderItem
 from app.schemas.inventory import BatchInboundSchema
@@ -22,8 +29,9 @@ from app.schemas.purchase import (
     PurchaseOrderUpdateSchema,
     PurchaseReceiveSchema,
 )
+from app.services.auth_service import AuthService
 from app.services.inventory_service import InventoryService
-from app.utils.codegen import generate_doc_no
+from app.utils.codegen import next_doc_no
 
 
 class PurchaseService:
@@ -103,6 +111,44 @@ class PurchaseService:
             result.append(d)
         return result
 
+    def _assert_purchase_targets(self, *, company_id: int, payload) -> None:
+        """Reject purchase orders pointing at suppliers / warehouses / SKUs outside the tenant."""
+        supplier = db.session.scalars(
+            select(Supplier).where(
+                Supplier.id == payload.supplier_id,
+                Supplier.company_id.in_((company_id, GLOBAL_COMPANY_ID)),
+                Supplier.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if supplier is None:
+            raise NotFoundError(f"供应商 #{payload.supplier_id} 不存在或已删除")
+
+        if payload.warehouse_id and payload.warehouse_id > 0:
+            warehouse = db.session.scalars(
+                select(Warehouse).where(
+                    Warehouse.id == payload.warehouse_id,
+                    Warehouse.company_id == company_id,
+                    Warehouse.deleted_at == DELETED_AT_ZERO,
+                )
+            ).first()
+            if warehouse is None:
+                raise NotFoundError(f"收货仓库 #{payload.warehouse_id} 不存在或已删除")
+
+        sku_ids = {int(i.sku_id) for i in payload.items}
+        valid = {
+            int(sid)
+            for sid in db.session.scalars(
+                select(ProductSku.id).where(
+                    ProductSku.id.in_(sku_ids),
+                    ProductSku.company_id.in_((company_id, GLOBAL_COMPANY_ID)),
+                    ProductSku.deleted_at == DELETED_AT_ZERO,
+                )
+            ).all()
+        }
+        missing = sorted(sku_ids - valid)
+        if missing:
+            raise NotFoundError(f"采购 SKU 不存在或已删除: {', '.join(str(s) for s in missing)}")
+
     def create_purchase_order(
         self,
         *,
@@ -116,9 +162,10 @@ class PurchaseService:
             employee_id=employee_id,
             username=username,
         )
+        self._assert_purchase_targets(company_id=company_id, payload=payload)
         po = PurchaseOrder(
             company_id=company_id,
-            purchase_no=generate_doc_no(DocPrefix.PURCHASE.value),
+            purchase_no=next_doc_no(company_id=company_id, prefix=DocPrefix.PURCHASE.value),
             supplier_id=payload.supplier_id,
             warehouse_id=payload.warehouse_id,
             employee_id=employee_id,
@@ -151,6 +198,21 @@ class PurchaseService:
             items.append(item)
 
         po.total_amount = total
+        AuthService.record_audit(
+            company_id=company_id,
+            operator_id=employee_id,
+            module="purchase",
+            action="create",
+            biz_id=po.id,
+            detail={
+                "purchase_no": po.purchase_no,
+                "supplier_id": po.supplier_id,
+                "warehouse_id": po.warehouse_id,
+                "total_amount": str(po.total_amount),
+                "shipping_fee": str(po.shipping_fee or Decimal("0.00")),
+                "item_count": len(items),
+            },
+        )
         db.session.commit()
 
         res = self._enrich_purchase_orders(company_id=company_id, rows=[po])[0]
@@ -236,6 +298,15 @@ class PurchaseService:
                     "base_unit": base_unit or "",
                     "product_name": product_name or "",
                 }
+        quote_ids = {i.quote_id for i in items if i.quote_id}
+        quote_no_map: dict[int, str] = {}
+        if quote_ids:
+            quote_rows = db.session.execute(
+                select(SupplierQuote.id, SupplierQuote.quote_no).where(
+                    SupplierQuote.id.in_(quote_ids)
+                )
+            ).all()
+            quote_no_map = {int(qid): str(qno or "") for qid, qno in quote_rows}
         enriched_items = []
         for i in items:
             d = i.to_dict()
@@ -244,6 +315,7 @@ class PurchaseService:
             d["product_name"] = meta.get("product_name", "")
             d["package_size"] = meta.get("package_size", "")
             d["base_unit"] = meta.get("base_unit", "")
+            d["quote_no"] = quote_no_map.get(i.quote_id, "") if i.quote_id else ""
             enriched_items.append(d)
         data["items"] = enriched_items
         data["batches"] = [b.to_dict() for b in batches]
@@ -267,8 +339,22 @@ class PurchaseService:
             raise NotFoundError("采购单不存在")
         if po.status in {PurchaseStatus.ALL_INBOUND.value, PurchaseStatus.CANCELLED.value}:
             raise BusinessError("已完成入库或已取消的采购单不允许编辑")
-        for k, v in payload.model_dump(exclude_none=True).items():
+        if (
+            payload.warehouse_id is not None
+            and payload.warehouse_id != po.warehouse_id
+            and po.status == PurchaseStatus.PARTIAL_INBOUND.value
+        ):
+            raise BusinessError("已有入库记录的采购单不允许修改收货仓库")
+        updates = payload.model_dump(exclude_none=True)
+        for k, v in updates.items():
             setattr(po, k, v)
+        AuthService.record_audit(
+            company_id=company_id,
+            module="purchase",
+            action="update",
+            biz_id=po.id,
+            detail={"purchase_no": po.purchase_no, "fields": list(updates.keys())},
+        )
         db.session.commit()
         return po.to_dict()
 
@@ -285,6 +371,13 @@ class PurchaseService:
         if po.status != PurchaseStatus.PENDING_INBOUND.value:
             raise BusinessError("仅待入库状态的采购单可直接取消")
         po.status = PurchaseStatus.CANCELLED.value
+        AuthService.record_audit(
+            company_id=company_id,
+            module="purchase",
+            action="cancel",
+            biz_id=po.id,
+            detail={"purchase_no": po.purchase_no},
+        )
         db.session.commit()
         return po.to_dict()
 
@@ -310,6 +403,13 @@ class PurchaseService:
         ).all()
         for item in po_items:
             item.soft_delete()
+        AuthService.record_audit(
+            company_id=company_id,
+            module="purchase",
+            action="delete",
+            biz_id=po.id,
+            detail={"purchase_no": po.purchase_no},
+        )
         db.session.commit()
 
     def receive_purchase_order(
@@ -346,7 +446,22 @@ class PurchaseService:
         }
 
         created_batches: list[dict[str, Any]] = []
+        inbound_no = ""
+        # 采购运费按货款金额比例摊入批次成本，否则单位成本偏低、毛利被系统性高估
+        goods_total = sum(
+            (Decimal(i.quantity or 0) * Decimal(i.unit_price or 0) for i in po_items.values()),
+            Decimal("0.00"),
+        )
+        freight_total = Decimal(po.shipping_fee or Decimal("0.00"))
+        freight_allocated = Decimal("0.00")
         try:
+            inbound_no = self.inventory_service.next_inbound_no(
+                company_id=company_id,
+                inbound_type=InboundType.CG,
+                warehouse_id=po.warehouse_id,
+                biz_date=payload.biz_date,
+                commit=False,
+            )
             for rec in payload.items:
                 po_item = po_items.get(rec.purchase_item_id)
                 if po_item is None:
@@ -356,15 +471,30 @@ class PurchaseService:
                     raise BusinessError(f"SKU({po_item.sku_id}) 入库数量超出采购数量")
                 po_item.inbound_qty = new_inbound
 
+                unit_cost = Decimal(po_item.unit_price)
+                if freight_total > 0 and goods_total > 0:
+                    # 仅按"本次入库金额"占采购单货款的比例分摊，分多次入库也不会重复摊运费
+                    share = (
+                        freight_total
+                        * (Decimal(rec.inbound_qty) * unit_cost / goods_total)
+                    ).quantize(Decimal("0.0001"))
+                    freight_allocated += share
+                    if Decimal(rec.inbound_qty) > 0:
+                        unit_cost = (unit_cost + share / Decimal(rec.inbound_qty)).quantize(
+                            Decimal("0.0001")
+                        )
+
                 batch_dict = self.inventory_service.inbound_batch(
                     company_id=company_id,
                     payload=BatchInboundSchema(
                         warehouse_id=po.warehouse_id,
                         sku_id=po_item.sku_id,
-                        batch_no=rec.batch_no,
+                        inbound_type=InboundType.CG,
+                        inbound_no=inbound_no,
+                        batch_no=(rec.batch_no or "").strip(),
                         supplier_id=po.supplier_id,
                         qty=rec.inbound_qty,
-                        purchase_price=Decimal(po_item.unit_price),
+                        purchase_price=unit_cost,
                         purchase_order_id=po.id,
                         purchase_item_id=po_item.id,
                         tracking_no=payload.tracking_no,
@@ -373,6 +503,7 @@ class PurchaseService:
                         weight=rec.weight,
                         production_date=rec.production_date,
                         expire_date=rec.expire_date,
+                        biz_date=payload.biz_date,
                         ref_type=InventoryRefType.PURCHASE.value,
                         ref_id=po.id,
                         remark=payload.remark,
@@ -391,12 +522,27 @@ class PurchaseService:
                 if all_received
                 else PurchaseStatus.PARTIAL_INBOUND.value
             )
+            AuthService.record_audit(
+                company_id=company_id,
+                operator_id=operator_id,
+                module="purchase",
+                action="receive",
+                biz_id=po.id,
+                detail={
+                    "purchase_no": po.purchase_no,
+                    "inbound_no": inbound_no,
+                    "batch_count": len(created_batches),
+                    "all_received": all_received,
+                    "freight_allocated": str(freight_allocated),
+                },
+            )
             db.session.commit()
         except Exception:
             db.session.rollback()
             raise
 
         return {
+            "inbound_no": inbound_no,
             "purchase_order": po.to_dict(),
             "received_batches": created_batches,
         }

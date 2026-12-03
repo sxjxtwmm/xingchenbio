@@ -169,3 +169,6 @@ class SampleItem(BaseModel, TenantMixin, CreatedOnlyMixin):
     sku_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
     batch_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
     quantity: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    sample_fee: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )

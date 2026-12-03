@@ -28,9 +28,19 @@ class Platform1688Client:
         self.app_secret = app_secret
         self.access_token = access_token
 
+    @property
+    def is_configured(self) -> bool:
+        """Whether real platform credentials are provisioned."""
+        return bool(self.app_key and self.app_secret and self.access_token)
+
     def pull_orders(self, *, start_time: datetime, end_time: datetime) -> list[PlatformOrderDTO]:
-        """Pull updated B2B orders from 1688 Open API within the given time window."""
-        return []
+        """Pull updated B2B orders from 1688 Open API within the given time window.
+
+        未配置凭证必须显式失败，绝不能返回空列表假装"已同步 0 单"。
+        """
+        if not self.is_configured:
+            raise NotImplementedError("1688 开放平台尚未接入：请配置 app_key / app_secret / access_token")
+        raise NotImplementedError("1688 开放平台订单拉取尚未实现")
 
     def push_logistics(
         self,
@@ -40,6 +50,15 @@ class Platform1688Client:
         tracking_no: str,
     ) -> dict[str, Any]:
         """Callback shipping & tracking information to 1688."""
+        if not self.is_configured:
+            return {
+                "platform": "1688",
+                "external_order_no": external_order_no,
+                "carrier_code": carrier_code,
+                "tracking_no": tracking_no,
+                "synced": False,
+                "message": "1688 开放平台未配置凭证，物流信息未推送",
+            }
         return {
             "platform": "1688",
             "external_order_no": external_order_no,

@@ -83,12 +83,9 @@ def test_idor_and_global_catalog_write_protection(client, auth_headers):
         },
     ).get_json()["data"]
 
-    # Create SELF user for emp2 with order:write perm
-    perm = client.post(
-        "/api/v1/auth/permissions",
-        headers=auth_headers,
-        json={"perm_code": "order:write", "perm_name": "写订单", "resource": "order", "action": "write"},
-    ).get_json()["data"]
+    # Create SELF user for emp2 with order:write perm (already auto-seeded)
+    perms = client.get("/api/v1/auth/permissions", headers=auth_headers).get_json()["data"]
+    perm = next(p for p in perms if p["perm_code"] == "order:write")
     role = client.post(
         "/api/v1/auth/roles",
         headers=auth_headers,
@@ -136,7 +133,7 @@ def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, aut
     supplier = client.post(
         "/api/v1/partners/suppliers",
         headers=auth_headers,
-        json={"supplier_name": "一致性供应商"},
+        json={"supplier_code": "SUP-INT-01", "supplier_name": "一致性供应商"},
     ).get_json()["data"]
     spu = client.post(
         "/api/v1/products/spus",

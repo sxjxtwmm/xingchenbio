@@ -30,6 +30,10 @@ export const partnerApi = {
     http.get<CompanyContact[]>(`/partners/customers/${customerId}/contacts`),
   addCustomerContact: (customerId: number, data: Record<string, unknown>) =>
     http.post<CompanyContact>(`/partners/customers/${customerId}/contacts`, data),
+  listSupplierContacts: (supplierId: number) =>
+    http.get<CompanyContact[]>(`/partners/suppliers/${supplierId}/contacts`),
+  addSupplierContact: (supplierId: number, data: Record<string, unknown>) =>
+    http.post<CompanyContact>(`/partners/suppliers/${supplierId}/contacts`, data),
   deleteContact: (contactId: number) => http.delete(`/partners/contacts/${contactId}`),
 
   listSuppliers: (params?: Record<string, unknown>) =>
@@ -43,5 +47,12 @@ export const partnerApi = {
     http.get<PaginatedData<SupplierQuote>>("/partners/supplier-quotes", params),
   createQuote: (data: Record<string, unknown>) =>
     http.post<SupplierQuote>("/partners/supplier-quotes", data),
+  createQuotesBatch: (data: Record<string, unknown>) =>
+    http.post<{ batch_quote_no: string; count: number; items: SupplierQuote[] }>(
+      "/partners/supplier-quotes/batch",
+      data,
+    ),
+  updateQuote: (id: number, data: Record<string, unknown>) =>
+    http.put<SupplierQuote>(`/partners/supplier-quotes/${id}`, data),
   voidQuote: (id: number) => http.patch<SupplierQuote>(`/partners/supplier-quotes/${id}/void`),
 };

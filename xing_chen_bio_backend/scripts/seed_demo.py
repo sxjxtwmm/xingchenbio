@@ -10,13 +10,16 @@ inventory batches, purchase orders, sales orders (with delivery / payment / refu
 / sample / brush-order flows) so that every page of the Vue admin console has data
 to render.
 
-Demo login: company code ``XC001`` / username ``admin`` / password ``admin123``.
+Demo login: company code ``XC001`` / username ``admin`` / password from ``XC_DEMO_ADMIN_PASSWORD``
+(if unset, a random strong password is generated and printed at the end).
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import random
+import secrets
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
@@ -80,8 +83,9 @@ from app.services.auth_service import AuthService
 from scripts.init_dicts import seed_global_dicts
 
 COMPANY_CODE = "XC001"
-COMPANY_NAME = "星辰生物科技有限公司"
-ADMIN_PASSWORD = "admin123"
+COMPANY_NAME = "星尘生物"
+# 演示超管密码：优先读环境变量，否则每次随机生成强密码并在结束时打印，杜绝固定弱口令
+ADMIN_PASSWORD = os.getenv("XC_DEMO_ADMIN_PASSWORD") or f"Xc{secrets.token_urlsafe(9)}9"
 
 NOW = datetime.now().replace(microsecond=0)
 TODAY = NOW.date()

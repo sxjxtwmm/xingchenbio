@@ -19,6 +19,7 @@ MAX_PAGE_SIZE = 200
 
 class OrderStatus(StrEnum):
     PAID = "PAID"  # 已付款（成交报单）
+    PARTIAL_DELIVERED = "PARTIAL_DELIVERED"  # 部分发货（含不再发货的尾差，可完结）
     DELIVERED = "DELIVERED"  # 已发货
     FINISHED = "FINISHED"  # 已完结
     CANCELLED = "CANCELLED"  # 已取消
@@ -27,6 +28,11 @@ class OrderStatus(StrEnum):
 class OrderType(StrEnum):
     NORMAL = "NORMAL"  # 正常订单
     BRUSH = "BRUSH"  # 刷单
+
+
+class OrderChannel(StrEnum):
+    ONLINE = "ONLINE"  # 线上订单（订单号直接使用线上订单号）
+    OFFLINE = "OFFLINE"  # 线下订单（系统自动生成订单号）
 
 
 class DeliveryStatus(StrEnum):
@@ -61,6 +67,17 @@ class InventoryRefType(StrEnum):
     ORDER = "ORDER"
     PURCHASE = "PURCHASE"
     RETURN = "RETURN"
+    SAMPLE = "SAMPLE"
+    SCRAP = "SCRAP"
+
+
+class InboundType(StrEnum):
+    """入库类型码：CG采购 / XT调拨 / TH退货 / SC生产投料回库."""
+
+    CG = "CG"  # 采购入库
+    XT = "XT"  # 调拨入库
+    TH = "TH"  # 退货入库
+    SC = "SC"  # 生产投料回库
 
 
 class PurchaseStatus(IntEnum):

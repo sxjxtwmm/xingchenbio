@@ -22,7 +22,7 @@ def test_sales_markup_and_immutable_cost_snapshot(client, auth_headers):
     supplier = client.post(
         "/api/v1/partners/suppliers",
         headers=auth_headers,
-        json={"supplier_name": "源头原料厂"},
+        json={"supplier_code": "SUP-COST-01", "supplier_name": "源头原料厂"},
     ).get_json()["data"]
     spu = client.post(
         "/api/v1/products/spus",

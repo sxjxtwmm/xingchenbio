@@ -44,7 +44,7 @@ class PurchaseOrderQuerySchema(PaginationQuery):
 class PurchaseReceiveItemInput(AppSchema):
     purchase_item_id: int
     inbound_qty: Decimal = Field(..., gt=0)
-    batch_no: str = Field(..., min_length=1, max_length=64)
+    batch_no: str = Field(default="", max_length=64, description="原料批次号（留空默认使用自动生成的入库单号）")
     goods_name: str = Field(..., min_length=1, max_length=255, description="货物名称（必填）")
     spec: str = Field(..., min_length=1, max_length=100, description="货物规格（必填）")
     weight: Decimal = Field(..., gt=0, description="货物重量（必填）")
@@ -55,4 +55,5 @@ class PurchaseReceiveItemInput(AppSchema):
 class PurchaseReceiveSchema(AppSchema):
     tracking_no: str = Field(..., min_length=1, max_length=64, description="物流单号（必填）")
     items: list[PurchaseReceiveItemInput] = Field(..., min_length=1)
+    biz_date: date | None = None
     remark: str = ""

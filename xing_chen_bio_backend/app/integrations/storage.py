@@ -36,8 +36,11 @@ class ObjectStorageClient:
         content: bytes,
         content_type: str = "application/pdf",
     ) -> str:
-        """Upload binary content and return its accessible object URL."""
-        key = self.build_object_key(company_id=company_id, category=category, filename=filename)
-        # TODO: Wire boto3 / oss2 SDK client when credentials are provisioned
-        _ = (content, content_type)
-        return f"{self.endpoint}/{self.bucket}/{key}"
+        """Upload binary content and return its accessible object URL.
+
+        注意：SDK 尚未接入时必须显式失败，不能返回一个看似可用的 URL 让调用方误以为上传成功。
+        """
+        _ = (company_id, category, filename, content, content_type)
+        raise NotImplementedError(
+            f"对象存储（{self.provider}）SDK 尚未接入，请先配置 boto3 / oss2 凭证"
+        )

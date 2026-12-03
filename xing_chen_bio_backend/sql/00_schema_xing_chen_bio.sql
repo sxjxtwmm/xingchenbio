@@ -258,7 +258,7 @@ CREATE TABLE `order_info` (
   `consignee_phone` varchar(20) DEFAULT '' COMMENT '收货电话',
   `consignee_address` varchar(255) DEFAULT '' COMMENT '收货地址',
   `pay_amount` decimal(14,2) NOT NULL DEFAULT '0.00' COMMENT '实付金额',
-  `order_status` varchar(20) DEFAULT 'PAID' COMMENT '订单状态 PAID已付款/DELIVERED已发货/FINISHED已完结/CANCELLED已取消',
+  `order_status` varchar(20) DEFAULT 'PAID' COMMENT '订单状态 PAID已付款/PARTIAL_DELIVERED部分发货/DELIVERED已发货/FINISHED已完结/CANCELLED已取消',
   `pay_status` tinyint unsigned DEFAULT '1' COMMENT '支付状态 0未付 1已付',
   `is_exclude_stat` tinyint unsigned DEFAULT '0' COMMENT '是否排除统计 0否 1是（刷单）',
   `remark` varchar(500) DEFAULT '' COMMENT '订单备注',
@@ -499,6 +499,7 @@ CREATE TABLE `sample_item` (
   `sku_id` bigint unsigned NOT NULL COMMENT '样品SKU ID',
   `batch_id` bigint unsigned DEFAULT NULL COMMENT '样品出库批次ID',
   `quantity` decimal(14,4) NOT NULL COMMENT '样品数量',
+  `sample_fee` decimal(14,2) NOT NULL DEFAULT '0.00' COMMENT '单品样品费(元，最小为0)',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   PRIMARY KEY (`id`),
   KEY `idx_si_company_order` (`company_id`,`sample_order_id`),
@@ -554,6 +555,7 @@ DROP TABLE IF EXISTS `supplier`;
 CREATE TABLE `supplier` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '供应商ID',
   `company_id` bigint unsigned NOT NULL DEFAULT '0' COMMENT '归属租户ID，0=全局共享供应商',
+  `supplier_code` varchar(64) NOT NULL DEFAULT '' COMMENT '供应商编码',
   `supplier_name` varchar(255) NOT NULL COMMENT '供应商全称',
   `contact_person` varchar(50) DEFAULT '' COMMENT '对接联系人',
   `contact_phone` varchar(20) DEFAULT '' COMMENT '联系电话',
@@ -569,6 +571,7 @@ CREATE TABLE `supplier` (
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`),
+  KEY `idx_supplier_company_code` (`company_id`,`supplier_code`),
   KEY `idx_supplier_company_taxno` (`company_id`,`credit_code`),
   KEY `idx_supplier_company_status` (`company_id`,`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='供应商信息表';

@@ -32,13 +32,29 @@ def create_app(
     if config_overrides:
         app.config.update(config_overrides)
 
+    if app.config.get("ENV") == "production":
+        validator = getattr(config_cls, "validate", None)
+        if callable(validator):
+            validator()
+
+    # Flask 2.3+/3.x JSONProvider ignores legacy JSON_AS_ASCII / JSON_SORT_KEYS config keys
+    app.json.ensure_ascii = bool(app.config.get("JSON_AS_ASCII", False))
+    app.json.sort_keys = bool(app.config.get("JSON_SORT_KEYS", False))
+
     # 1. Logging
     configure_logging(app)
 
     # 2. Extensions
     db.init_app(app)
     migrate.init_app(app, db)
-    cors.init_app(app, resources={r"/api/*": {"origins": app.config.get("CORS_ORIGINS", "*")}})
+    raw_origins = str(app.config.get("CORS_ORIGINS", "") or "").strip()
+    if raw_origins == "*":
+        if app.config.get("ENV") == "production":
+            app.logger.warning("生产环境 CORS_ORIGINS 为 '*'，建议收紧为正式前端域名列表")
+        cors_origins: str | list[str] = "*"
+    else:
+        cors_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+    cors.init_app(app, resources={r"/api/*": {"origins": cors_origins}})
     jwt.init_app(app)
     redis_client.init_app(app)
 
@@ -72,8 +88,11 @@ def create_local_app() -> Flask:
         },
     )
     with app.app_context():
+        from app.services.auth_service import AuthService
+
         db.create_all()
         seed_global_dicts()
+        AuthService.ensure_builtin_permissions()
     return app
 
 

@@ -42,7 +42,12 @@ def batch_order(client, auth_headers):
         "/org/warehouses",
         {"warehouse_code": "OTHER", "warehouse_name": "另一仓库"},
     )
-    supplier = _create(client, auth_headers, "/partners/suppliers", {"supplier_name": "原料供应商"})
+    supplier = _create(
+        client,
+        auth_headers,
+        "/partners/suppliers",
+        {"supplier_code": "SUP-RET-01", "supplier_name": "原料供应商"},
+    )
     customer = _create(
         client,
         auth_headers,

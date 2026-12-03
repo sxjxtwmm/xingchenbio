@@ -2,7 +2,16 @@ import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { orgApi } from "@/api/org";
 import { partnerApi } from "@/api/partner";
-import type { Customer, Employee, Shop, Supplier, Warehouse } from "@/types/api";
+import { productApi } from "@/api/product";
+import type {
+  Customer,
+  Employee,
+  LegalEntity,
+  Shop,
+  SkuCostItem,
+  Supplier,
+  Warehouse,
+} from "@/types/api";
 
 export type ThemeMode = "light" | "dark" | "system";
 
@@ -22,11 +31,13 @@ function readStoredTheme(): ThemeMode {
 
 export const useAppStore = defineStore("app", () => {
   const sidebarCollapsed = ref(false);
+  const entities = ref<LegalEntity[]>([]);
   const shops = ref<Shop[]>([]);
   const warehouses = ref<Warehouse[]>([]);
   const employees = ref<Employee[]>([]);
   const customers = ref<Customer[]>([]);
   const suppliers = ref<Supplier[]>([]);
+  const skus = ref<SkuCostItem[]>([]);
 
   const themeMode = ref<ThemeMode>(readStoredTheme());
   const colorSchemeMedia =
@@ -66,6 +77,12 @@ export const useAppStore = defineStore("app", () => {
     sidebarCollapsed.value = !sidebarCollapsed.value;
   }
 
+  function entityName(id?: number | null, fallbackName?: string | null): string {
+    if (fallbackName) return fallbackName;
+    if (id == null) return "-";
+    return entities.value.find((e) => e.id === id)?.entity_name || `主体 #${id}`;
+  }
+
   function shopName(id?: number | null, fallbackName?: string | null): string {
     if (fallbackName) return fallbackName;
     if (id == null) return "-";
@@ -96,38 +113,67 @@ export const useAppStore = defineStore("app", () => {
     return warehouses.value.find((w) => w.id === id)?.warehouse_name || `仓库 #${id}`;
   }
 
+  function skuLabel(skuId?: number | null, fallbackName?: string | null): string {
+    if (fallbackName) return fallbackName;
+    if (skuId == null) return "-";
+    const found = skus.value.find((s) => s.sku_id === skuId);
+    if (!found) return `SKU #${skuId}`;
+    const spec = found.package_size ? ` (${found.package_size})` : "";
+    return `${found.sku_code} · ${found.product_name}${spec}`;
+  }
+
+  function reset() {
+    entities.value = [];
+    shops.value = [];
+    warehouses.value = [];
+    employees.value = [];
+    customers.value = [];
+    suppliers.value = [];
+    skus.value = [];
+  }
+
   async function loadBaseOptions() {
-    const [shopList, whList, empList, customerRes, supplierRes] = await Promise.all([
-      orgApi.listShops(),
-      orgApi.listWarehouses(),
-      orgApi.listEmployees(),
-      partnerApi.listCustomers({ page: 1, page_size: 200 }).catch(() => ({ items: [] as Customer[] })),
-      partnerApi.listSuppliers({ page: 1, page_size: 200 }).catch(() => ({ items: [] as Supplier[] })),
-    ]);
+    const [entityList, shopList, whList, empList, customerRes, supplierRes, skuList] =
+      await Promise.all([
+        orgApi.listEntities().catch(() => [] as LegalEntity[]),
+        orgApi.listShops().catch(() => [] as Shop[]),
+        orgApi.listWarehouses().catch(() => [] as Warehouse[]),
+        orgApi.listEmployees().catch(() => [] as Employee[]),
+        partnerApi.listCustomers({ page: 1, page_size: 100 }).catch(() => ({ items: [] as Customer[] })),
+        partnerApi.listSuppliers({ page: 1, page_size: 100 }).catch(() => ({ items: [] as Supplier[] })),
+        productApi.listSkuCostCatalog().catch(() => [] as SkuCostItem[]),
+      ]);
+    entities.value = entityList;
     shops.value = shopList;
     warehouses.value = whList;
     employees.value = empList;
     customers.value = customerRes.items;
     suppliers.value = supplierRes.items;
+    skus.value = skuList;
   }
 
   return {
     sidebarCollapsed,
+    entities,
     shops,
     warehouses,
     employees,
     customers,
     suppliers,
+    skus,
     themeMode,
     isDark,
     setThemeMode,
     toggleTheme,
     toggleSidebar,
+    entityName,
     shopName,
     customerName,
     employeeName,
     supplierName,
     warehouseName,
+    skuLabel,
+    reset,
     loadBaseOptions,
   };
 });

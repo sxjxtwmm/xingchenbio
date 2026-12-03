@@ -21,7 +21,7 @@ from app.models.inventory import InventoryBatch
 from app.models.partner import SupplierQuote
 from app.models.product import Product, ProductSku
 from app.models.purchase import PurchaseOrderItem
-from app.utils.date_util import today_utc
+from app.utils.date_util import today_business
 
 
 @dataclass(frozen=True)
@@ -45,7 +45,7 @@ def resolve_sku_costs_batch(
         return {}
 
     unique_ids = list(dict.fromkeys(sku_ids))
-    today = today_utc()
+    today = today_business()
     resolved: dict[int, CostSnapshot] = {}
 
     # 1. Weighted-average cost from non-expired available inventory batches (1 SQL)

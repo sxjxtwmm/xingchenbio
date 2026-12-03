@@ -15,6 +15,9 @@ CREATE TABLE IF NOT EXISTS `auth_user_account` (
   `is_super_admin` tinyint unsigned NOT NULL DEFAULT '0' COMMENT '是否租户超级管理员 0否 1是',
   `data_scope` varchar(20) NOT NULL DEFAULT 'SELF' COMMENT '数据权限 SELF本人/SHOP本店铺/COMPANY全公司',
   `status` tinyint unsigned NOT NULL DEFAULT '1' COMMENT '1正常 0停用',
+  `token_version` int unsigned NOT NULL DEFAULT '1' COMMENT '令牌版本号(改密/停用/改权时自增以立即吊销旧Token)',
+  `failed_login_count` int unsigned NOT NULL DEFAULT '0' COMMENT '连续登录失败次数',
+  `locked_until` datetime DEFAULT NULL COMMENT '账号临时锁定截止时间',
   `last_login_at` datetime DEFAULT NULL COMMENT '最近登录时间',
   `deleted_at` datetime NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT '删除时间',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
@@ -117,5 +120,67 @@ ALTER TABLE `inventory_batch`
 -- 发货明细增加分批货物说明/备注
 ALTER TABLE `delivery_item`
   ADD COLUMN `remark` varchar(255) DEFAULT '' COMMENT '本批明细货物说明/备注' AFTER `quantity`;
+
+-- 供应商增加供应商编码（必填）
+ALTER TABLE `supplier`
+  ADD COLUMN `supplier_code` varchar(64) NOT NULL DEFAULT '' COMMENT '供应商编码' AFTER `company_id`,
+  ADD KEY `idx_supplier_company_code` (`company_id`,`supplier_code`);
+
+-- 入库单号规则：{入库类型码}{日期8位}-{仓库编码}-{流水号4位}（按日按仓按类型重置）
+ALTER TABLE `inventory_batch`
+  ADD COLUMN `inbound_no` varchar(64) DEFAULT '' COMMENT '入库单号，如 CG20261202-WK-0001' AFTER `sku_id`,
+  ADD COLUMN `inbound_type` varchar(16) DEFAULT 'CG' COMMENT '入库类型码: CG采购/XT调拨/TH退货/SC生产投料回库' AFTER `inbound_no`;
+
+ALTER TABLE `inventory_log`
+  ADD COLUMN `inbound_no` varchar(64) DEFAULT '' COMMENT '关联入库单号' AFTER `type`;
+
+CREATE TABLE IF NOT EXISTS `inbound_no_seq` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `company_id` bigint unsigned NOT NULL,
+  `inbound_type` varchar(16) NOT NULL COMMENT '入库类型码: CG/XT/TH/SC',
+  `biz_date` varchar(8) NOT NULL COMMENT '入库日期 YYYYMMDD',
+  `warehouse_code` varchar(32) NOT NULL COMMENT '仓库编码',
+  `current_seq` int unsigned NOT NULL DEFAULT '0' COMMENT '当日流水号',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_inbound_no_seq` (`company_id`,`inbound_type`,`biz_date`,`warehouse_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='入库单号每日分仓分类型流水计数器';
+
+-- 集团多经营主体/公司档案（1家一般纳税人 + 多家小规模公司）及店铺绑定
+CREATE TABLE IF NOT EXISTS `legal_entity` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '经营主体ID',
+  `company_id` bigint unsigned NOT NULL COMMENT '归属集团租户ID',
+  `entity_code` varchar(64) DEFAULT '' COMMENT '主体编码',
+  `entity_name` varchar(255) NOT NULL COMMENT '公司全称/营业执照名称',
+  `short_name` varchar(100) DEFAULT '' COMMENT '公司简称',
+  `taxpayer_type` varchar(20) NOT NULL DEFAULT 'SMALL_SCALE' COMMENT '纳税人资质：GENERAL一般纳税人 / SMALL_SCALE小规模',
+  `tax_no` varchar(50) DEFAULT '' COMMENT '统一社会信用代码/税号',
+  `legal_person` varchar(50) DEFAULT '' COMMENT '法定代表人',
+  `bank_name` varchar(100) DEFAULT '' COMMENT '开户银行',
+  `bank_account` varchar(50) DEFAULT '' COMMENT '对公账号',
+  `bank_cnaps` varchar(20) DEFAULT '' COMMENT '联行号',
+  `contact_person` varchar(50) DEFAULT '' COMMENT '联系人',
+  `contact_phone` varchar(20) DEFAULT '' COMMENT '联系电话',
+  `address` varchar(255) DEFAULT '' COMMENT '注册/办公地址',
+  `remark` varchar(255) DEFAULT '' COMMENT '备注',
+  `status` tinyint unsigned DEFAULT '1' COMMENT '1正常 0停用',
+  `deleted_at` datetime NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT '删除时间',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_entity_company_taxpayer` (`company_id`,`taxpayer_type`),
+  KEY `idx_entity_company_taxno` (`company_id`,`tax_no`),
+  KEY `idx_entity_company_status` (`company_id`,`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='集团下属经营主体/公司档案表';
+
+ALTER TABLE `shop`
+  ADD COLUMN `entity_id` bigint unsigned DEFAULT NULL COMMENT '归属经营主体/公司ID' AFTER `company_id`,
+  ADD KEY `idx_shop_company_entity` (`company_id`,`entity_id`);
+
+-- 销售订单区分线上/线下渠道（线上订单号直接作为 order_no，线下自动生成）
+ALTER TABLE `order_info`
+  ADD COLUMN `order_channel` varchar(20) DEFAULT 'OFFLINE' COMMENT '订单渠道：ONLINE线上 / OFFLINE线下' AFTER `shop_id`,
+  MODIFY COLUMN `order_no` varchar(64) NOT NULL COMMENT '订单号（线上=平台单号，线下=系统自动生成）';
 
 

@@ -76,10 +76,12 @@ class Supplier(BaseModel, SharedTenantMixin, TimestampMixin, SoftDeleteMixin):
 
     __tablename__ = "supplier"
     __table_args__ = (
+        Index("idx_supplier_company_code", "company_id", "supplier_code"),
         Index("idx_supplier_company_taxno", "company_id", "credit_code"),
         Index("idx_supplier_company_status", "company_id", "status"),
     )
 
+    supplier_code: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     supplier_name: Mapped[str] = mapped_column(String(255), nullable=False)
     contact_person: Mapped[str | None] = mapped_column(String(50), nullable=True, default="")
     contact_phone: Mapped[str | None] = mapped_column(String(20), nullable=True, default="")

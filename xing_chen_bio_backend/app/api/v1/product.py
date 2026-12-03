@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from flask import Blueprint, g, request
 from sqlalchemy import func, select
 
 from app.core.constants import DELETED_AT_ZERO, GLOBAL_COMPANY_ID
 from app.core.context import get_company_id, get_context
 from app.core.decorators import require_auth, require_perm, validate_body, validate_query
-from app.core.exceptions import NotFoundError, PermissionDeniedError
+from app.core.exceptions import BusinessError, NotFoundError, PermissionDeniedError
 from app.core.response import ok, paginate
 from app.extensions import db
+from app.models.inventory import InventoryBatch
 from app.models.product import Product, ProductSku
 from app.schemas.product import (
     ProductCreateSchema,
@@ -127,10 +130,28 @@ def delete_product(spu_id: int):
     ).first()
     if spu is None:
         raise NotFoundError("租户私有商品 SPU 不存在（全局共享商品禁止跨租户删除）")
+    if _spu_has_stock(company_id=get_company_id(), spu_id=spu_id):
+        raise BusinessError("该商品仍有库存，请先清零或报废后再删除")
     spu.status = 0
     spu.soft_delete()
     db.session.commit()
     return ok(message="商品 SPU 已删除")
+
+
+def _spu_has_stock(*, company_id: int, spu_id: int) -> bool:
+    stock = db.session.scalar(
+        select(func.coalesce(func.sum(InventoryBatch.stock_qty), 0)).where(
+            InventoryBatch.company_id == company_id,
+            InventoryBatch.sku_id.in_(
+                select(ProductSku.id).where(
+                    ProductSku.company_id.in_([company_id, GLOBAL_COMPANY_ID]),
+                    ProductSku.product_id == spu_id,
+                )
+            ),
+            InventoryBatch.deleted_at == DELETED_AT_ZERO,
+        )
+    )
+    return Decimal(stock or 0) > 0
 
 
 @bp.post("/skus")
@@ -220,6 +241,15 @@ def delete_sku(sku_id: int):
     ).first()
     if sku is None:
         raise NotFoundError("租户私有 SKU 不存在（全局共享 SKU 禁止跨租户删除）")
+    stock = db.session.scalar(
+        select(func.coalesce(func.sum(InventoryBatch.stock_qty), 0)).where(
+            InventoryBatch.company_id == get_company_id(),
+            InventoryBatch.sku_id == sku_id,
+            InventoryBatch.deleted_at == DELETED_AT_ZERO,
+        )
+    )
+    if Decimal(stock or 0) > 0:
+        raise BusinessError(f"该 SKU 仍有库存（{Decimal(stock):.2f}），请先清零或报废后再删除")
     sku.status = 0
     sku.soft_delete()
     db.session.commit()

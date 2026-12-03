@@ -55,6 +55,7 @@ export interface UserAccount {
   status: number;
   last_login_at: string | null;
   created_at: string | null;
+  role_ids?: number[];
 }
 
 export interface Role {
@@ -64,6 +65,7 @@ export interface Role {
   role_name: string;
   data_scope: string;
   remark: string;
+  permission_ids?: number[];
 }
 
 export interface Permission {
@@ -100,9 +102,34 @@ export interface Company {
   status: number;
 }
 
+export interface LegalEntity {
+  id: number;
+  company_id: number;
+  entity_code: string;
+  entity_name: string;
+  short_name: string;
+  taxpayer_type: TaxpayerType;
+  tax_no: string;
+  legal_person: string;
+  bank_name: string;
+  bank_account: string;
+  bank_cnaps: string;
+  contact_person: string;
+  contact_phone: string;
+  address: string;
+  remark: string;
+  status: number;
+  shop_count?: number;
+}
+
 export interface Shop {
   id: number;
   company_id: number;
+  entity_id?: number | null;
+  entity_name?: string;
+  entity_short_name?: string;
+  taxpayer_type?: TaxpayerType | string;
+  tax_no?: string;
   shop_name: string;
   platform: "1688" | "TMALL" | "DOUYIN" | "OFFLINE";
   shop_url: string;
@@ -203,6 +230,7 @@ export type TaxpayerType = "GENERAL" | "SMALL_SCALE";
 export interface Supplier {
   id: number;
   company_id: number;
+  supplier_code: string;
   supplier_name: string;
   contact_person: string;
   contact_phone: string;
@@ -280,11 +308,23 @@ export interface SkuCostItem {
 
 // --- Inventory ---
 
+export type InboundType = "CG" | "XT" | "TH" | "SC";
+
+export interface InboundNoPreview {
+  inbound_no: string;
+  inbound_type: InboundType;
+  biz_date: string;
+  warehouse_code: string;
+  next_seq: number;
+}
+
 export interface InventoryBatch {
   id: number;
   warehouse_id: number;
   warehouse_name?: string;
   sku_id: number;
+  inbound_no?: string;
+  inbound_type?: InboundType | string;
   batch_no: string;
   supplier_id: number;
   supplier_name?: string;
@@ -313,6 +353,7 @@ export interface InventoryLog {
   change_qty: string;
   after_qty: string;
   type: "IN" | "OUT" | "LOCK" | "UNLOCK" | "RETURN";
+  inbound_no?: string;
   ref_type: string;
   ref_id: number | null;
   operator_id: number | null;
@@ -338,6 +379,7 @@ export interface PurchaseOrderItem {
   package_size?: string;
   base_unit?: string;
   quote_id: number | null;
+  quote_no?: string;
   quantity: string;
   unit_price: string;
   total_price: string;
@@ -389,6 +431,10 @@ export interface OrderInfo {
   id: number;
   shop_id: number;
   shop_name?: string;
+  entity_id?: number | null;
+  entity_name?: string;
+  taxpayer_type?: TaxpayerType | string;
+  order_channel?: "ONLINE" | "OFFLINE";
   platform_order_no: string;
   order_no: string;
   order_type: "NORMAL" | "BRUSH";
@@ -401,13 +447,14 @@ export interface OrderInfo {
   consignee_address: string;
   pay_amount: string;
   shipping_cost: string;
-  order_status: "PAID" | "DELIVERED" | "FINISHED" | "CANCELLED";
+  order_status: "PAID" | "PARTIAL_DELIVERED" | "DELIVERED" | "FINISHED" | "CANCELLED";
   pay_status: number;
   is_exclude_stat: number;
   remark: string;
   created_at: string;
   delivery_count?: number;
   ship_progress?: "UNSHIPPED" | "PARTIAL" | "FULL";
+  warehouse_stock_map?: Record<string, Record<string, string>>;
   snapshot_cost_total?: string;
   snapshot_profit_est?: string;
   items?: OrderItem[];
@@ -469,6 +516,18 @@ export interface DeliveryNote {
   items?: DeliveryItemDetail[];
 }
 
+export interface SalesReturnItem {
+  id: number;
+  warehouse_id: number;
+  return_id: number;
+  order_item_id: number;
+  batch_id: number | null;
+  return_qty: string;
+  actual_qty: string;
+  return_type: number;
+  quality_status: number;
+}
+
 export interface SalesReturnNote {
   id: number;
   warehouse_id: number;
@@ -476,6 +535,7 @@ export interface SalesReturnNote {
   shop_name?: string;
   return_no: string;
   order_id: number;
+  order_no?: string;
   customer_id: number;
   customer_name?: string;
   status: "APPLY" | "RECEIVED" | "STORED" | "REFUNDED" | "REJECTED";
@@ -484,6 +544,7 @@ export interface SalesReturnNote {
   return_reason: string;
   remark: string;
   created_at: string;
+  items?: SalesReturnItem[];
 }
 
 export interface SampleItem {
@@ -497,6 +558,7 @@ export interface SampleItem {
   base_unit?: string;
   batch_id: number | null;
   quantity: string;
+  sample_fee?: string;
 }
 
 export interface SampleOrder {
@@ -563,6 +625,20 @@ export interface BrushOrderCost {
 
 // --- Reports ---
 
+export interface EntityBreakdownRow {
+  entity_id: number | null;
+  entity_name: string;
+  taxpayer_type: TaxpayerType | string;
+  shop_count: number;
+  order_count: number;
+  gmv: string;
+  refund_amount: string;
+  net_sales: string;
+  cogs: string;
+  shipping_cost: string;
+  gross_profit: string;
+}
+
 export interface DashboardSummary {
   order_count: number;
   gmv: string;
@@ -580,6 +656,7 @@ export interface DashboardSummary {
   total_samples: number;
   converted_samples: number;
   sample_conversion_rate: number;
+  entity_breakdown?: EntityBreakdownRow[];
 }
 
 export interface SkuVelocityRow {

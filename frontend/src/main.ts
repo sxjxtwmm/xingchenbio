@@ -8,6 +8,7 @@ import * as ElementPlusIconsVue from "@element-plus/icons-vue";
 
 import App from "./App.vue";
 import router from "./router";
+import { permDirective } from "./directives/perm";
 import { useAppStore } from "./stores/app";
 import "./styles/main.css";
 
@@ -22,5 +23,6 @@ app.use(pinia);
 useAppStore(pinia);
 app.use(router);
 app.use(ElementPlus, { locale: zhCn });
+app.directive("perm", permDirective);
 
 app.mount("#app");
