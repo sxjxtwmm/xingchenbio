@@ -55,6 +55,7 @@ export interface UserAccount {
   status: number;
   last_login_at: string | null;
   created_at: string | null;
+  role_ids?: number[];
 }
 
 export interface Role {
@@ -64,6 +65,7 @@ export interface Role {
   role_name: string;
   data_scope: string;
   remark: string;
+  permission_ids?: number[];
 }
 
 export interface Permission {
@@ -100,9 +102,34 @@ export interface Company {
   status: number;
 }
 
+export interface LegalEntity {
+  id: number;
+  company_id: number;
+  entity_code: string;
+  entity_name: string;
+  short_name: string;
+  taxpayer_type: TaxpayerType;
+  tax_no: string;
+  legal_person: string;
+  bank_name: string;
+  bank_account: string;
+  bank_cnaps: string;
+  contact_person: string;
+  contact_phone: string;
+  address: string;
+  remark: string;
+  status: number;
+  shop_count?: number;
+}
+
 export interface Shop {
   id: number;
   company_id: number;
+  entity_id?: number | null;
+  entity_name?: string;
+  entity_short_name?: string;
+  taxpayer_type?: TaxpayerType | string;
+  tax_no?: string;
   shop_name: string;
   platform: "1688" | "TMALL" | "DOUYIN" | "OFFLINE";
   shop_url: string;
@@ -125,7 +152,10 @@ export interface Employee {
   id: number;
   company_id: number;
   name: string;
+  gender?: "男" | "女" | "";
+  id_card?: string;
   phone: string;
+  address?: string;
   status: number;
 }
 
@@ -195,9 +225,12 @@ export interface CrossShopStat {
   }>;
 }
 
+export type TaxpayerType = "GENERAL" | "SMALL_SCALE";
+
 export interface Supplier {
   id: number;
   company_id: number;
+  supplier_code: string;
   supplier_name: string;
   contact_person: string;
   contact_phone: string;
@@ -206,6 +239,7 @@ export interface Supplier {
   bank_account: string;
   bank_cnaps: string;
   credit_code: string;
+  taxpayer_type: TaxpayerType | string | null;
   registered_capital: string;
   status: number;
 }
@@ -215,6 +249,7 @@ export interface SupplierQuote {
   company_id: number;
   quote_no: string;
   supplier_id: number;
+  supplier_name?: string;
   sku_id: number;
   quote_price: string;
   is_tax_included: number;
@@ -273,13 +308,32 @@ export interface SkuCostItem {
 
 // --- Inventory ---
 
+export type InboundType = "CG" | "XT" | "TH" | "SC";
+
+export interface InboundNoPreview {
+  inbound_no: string;
+  inbound_type: InboundType;
+  biz_date: string;
+  warehouse_code: string;
+  next_seq: number;
+}
+
 export interface InventoryBatch {
   id: number;
   warehouse_id: number;
+  warehouse_name?: string;
   sku_id: number;
+  inbound_no?: string;
+  inbound_type?: InboundType | string;
   batch_no: string;
   supplier_id: number;
+  supplier_name?: string;
   purchase_order_id: number | null;
+  purchase_item_id?: number | null;
+  tracking_no?: string;
+  goods_name?: string;
+  spec?: string;
+  weight?: string | null;
   production_date: string | null;
   expire_date: string | null;
   purchase_price: string;
@@ -299,6 +353,7 @@ export interface InventoryLog {
   change_qty: string;
   after_qty: string;
   type: "IN" | "OUT" | "LOCK" | "UNLOCK" | "RETURN";
+  inbound_no?: string;
   ref_type: string;
   ref_id: number | null;
   operator_id: number | null;
@@ -319,7 +374,12 @@ export interface PurchaseOrderItem {
   id: number;
   purchase_id: number;
   sku_id: number;
+  sku_code?: string;
+  product_name?: string;
+  package_size?: string;
+  base_unit?: string;
   quote_id: number | null;
+  quote_no?: string;
   quantity: string;
   unit_price: string;
   total_price: string;
@@ -331,8 +391,11 @@ export interface PurchaseOrder {
   id: number;
   purchase_no: string;
   supplier_id: number;
+  supplier_name?: string;
   warehouse_id: number;
+  warehouse_name?: string;
   employee_id: number | null;
+  purchaser_name?: string;
   total_amount: string;
   shipping_fee: string;
   status: number; // 1待入库 2部分入库 3全部入库 4已取消
@@ -349,7 +412,13 @@ export interface OrderItem {
   id: number;
   order_id: number;
   sku_id: number;
+  sku_code?: string;
+  product_name?: string;
+  package_size?: string;
+  base_unit?: string;
   quantity: string;
+  shipped_qty?: string;
+  remaining_qty?: string;
   unit_price: string;
   cost_price_snapshot: string;
   cost_source: string;
@@ -361,21 +430,31 @@ export interface OrderItem {
 export interface OrderInfo {
   id: number;
   shop_id: number;
+  shop_name?: string;
+  entity_id?: number | null;
+  entity_name?: string;
+  taxpayer_type?: TaxpayerType | string;
+  order_channel?: "ONLINE" | "OFFLINE";
   platform_order_no: string;
   order_no: string;
   order_type: "NORMAL" | "BRUSH";
   customer_id: number | null;
+  customer_name?: string;
   employee_id: number | null;
+  employee_name?: string;
   consignee: string;
   consignee_phone: string;
   consignee_address: string;
   pay_amount: string;
   shipping_cost: string;
-  order_status: "PENDING" | "PAID" | "DELIVERED" | "FINISHED" | "CANCELLED";
+  order_status: "PAID" | "PARTIAL_DELIVERED" | "DELIVERED" | "FINISHED" | "CANCELLED";
   pay_status: number;
   is_exclude_stat: number;
   remark: string;
   created_at: string;
+  delivery_count?: number;
+  ship_progress?: "UNSHIPPED" | "PARTIAL" | "FULL";
+  warehouse_stock_map?: Record<string, Record<string, string>>;
   snapshot_cost_total?: string;
   snapshot_profit_est?: string;
   items?: OrderItem[];
@@ -384,45 +463,114 @@ export interface OrderInfo {
   refunds?: Refund[];
 }
 
-export interface DeliveryNote {
+export interface DeliveryBatchSlice {
+  batch_id: number | null;
+  batch_no: string;
+  expire_date: string | null;
+  quantity: string;
+  cost_price: string;
+}
+
+export interface DeliveryItemDetail {
   id: number;
   warehouse_id: number;
   shop_id: number;
+  delivery_id: number;
+  order_item_id: number;
+  sku_id?: number;
+  sku_code?: string;
+  product_name?: string;
+  package_size?: string;
+  base_unit?: string;
+  quantity: string;
+  remark?: string;
+  batches?: DeliveryBatchSlice[];
+  batch_nos?: string;
+  drop_ship_cost_price?: string | null;
+}
+
+export interface DeliveryNote {
+  id: number;
+  warehouse_id: number;
+  warehouse_name?: string;
+  shop_id: number;
+  shop_name?: string;
   delivery_no: string;
   order_id: number;
+  order_no?: string;
+  customer_id?: number | null;
+  customer_name?: string;
   logistics_company: string;
   tracking_no: string;
   shipping_cost: string;
   status: "PENDING" | "SHIPPED" | "SIGNED";
   delivery_type: "SELF" | "DROP_SHIP";
   supplier_id: number | null;
+  supplier_name?: string;
   remark: string;
   ship_time: string | null;
   sign_time: string | null;
+  batch_seq?: number;
+  item_count?: number;
+  items_summary?: string;
+  items?: DeliveryItemDetail[];
+}
+
+export interface SalesReturnItem {
+  id: number;
+  warehouse_id: number;
+  return_id: number;
+  order_item_id: number;
+  batch_id: number | null;
+  return_qty: string;
+  actual_qty: string;
+  return_type: number;
+  quality_status: number;
 }
 
 export interface SalesReturnNote {
   id: number;
   warehouse_id: number;
   shop_id: number;
+  shop_name?: string;
   return_no: string;
   order_id: number;
+  order_no?: string;
   customer_id: number;
+  customer_name?: string;
   status: "APPLY" | "RECEIVED" | "STORED" | "REFUNDED" | "REJECTED";
   logistics_company: string;
   tracking_no: string;
   return_reason: string;
   remark: string;
   created_at: string;
+  items?: SalesReturnItem[];
+}
+
+export interface SampleItem {
+  id: number;
+  shop_id: number;
+  sample_order_id: number;
+  sku_id: number;
+  sku_code?: string;
+  product_name?: string;
+  package_size?: string;
+  base_unit?: string;
+  batch_id: number | null;
+  quantity: string;
+  sample_fee?: string;
 }
 
 export interface SampleOrder {
   id: number;
   warehouse_id: number;
   shop_id: number;
+  shop_name?: string;
   sample_no: string;
   customer_id: number;
+  customer_name?: string;
   employee_id: number | null;
+  employee_name?: string;
   consignee: string;
   consignee_phone: string;
   consignee_address: string;
@@ -433,6 +581,8 @@ export interface SampleOrder {
   tracking_no: string;
   remark: string;
   created_at: string;
+  item_count?: number;
+  items?: SampleItem[];
 }
 
 export interface OrderPayment {
@@ -475,6 +625,20 @@ export interface BrushOrderCost {
 
 // --- Reports ---
 
+export interface EntityBreakdownRow {
+  entity_id: number | null;
+  entity_name: string;
+  taxpayer_type: TaxpayerType | string;
+  shop_count: number;
+  order_count: number;
+  gmv: string;
+  refund_amount: string;
+  net_sales: string;
+  cogs: string;
+  shipping_cost: string;
+  gross_profit: string;
+}
+
 export interface DashboardSummary {
   order_count: number;
   gmv: string;
@@ -492,6 +656,7 @@ export interface DashboardSummary {
   total_samples: number;
   converted_samples: number;
   sample_conversion_rate: number;
+  entity_breakdown?: EntityBreakdownRow[];
 }
 
 export interface SkuVelocityRow {

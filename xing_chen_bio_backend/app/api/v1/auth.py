@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from flask import Blueprint, current_app, g, request
-from flask_jwt_extended import get_jwt_identity, jwt_required
+from flask_jwt_extended import get_jwt, get_jwt_identity, jwt_required
 from sqlalchemy import func, select
 
 from app.core.constants import DELETED_AT_ZERO
@@ -16,6 +16,7 @@ from app.models.org import Company
 from app.schemas.auth import (
     AssignIdsSchema,
     AuditLogQuerySchema,
+    ChangePasswordSchema,
     LoginRequest,
     PermissionCreateSchema,
     RegisterCompanyAdminRequest,
@@ -66,7 +67,7 @@ def login():
 @jwt_required(refresh=True)
 def refresh_token():
     user_id = int(get_jwt_identity())
-    return ok(AuthService.refresh(user_id=user_id))
+    return ok(AuthService.refresh(user_id=user_id, token_claims=get_jwt()))
 
 
 @bp.get("/me")
@@ -86,6 +87,19 @@ def current_user():
             "is_super_admin": ctx.is_super_admin,
         }
     )
+
+
+@bp.post("/change-password")
+@require_auth
+@validate_body(ChangePasswordSchema)
+def change_password():
+    ctx = get_context()
+    data = AuthService.change_own_password(
+        company_id=get_company_id(),
+        user_id=ctx.user_id,
+        payload=g.body,
+    )
+    return ok(data, message="密码已修改")
 
 
 @bp.post("/users")
@@ -136,6 +150,13 @@ def assign_user_roles(user_id: int):
 def create_role():
     data = AuthService.create_role(company_id=get_company_id(), payload=g.body)
     return ok(data, status_code=201)
+
+
+@bp.post("/roles/seed-presets")
+@require_perm("auth:manage")
+def seed_preset_roles():
+    created = AuthService.seed_preset_roles(company_id=get_company_id())
+    return ok(created, message=f"已初始化 {len(created)} 个预设岗位角色")
 
 
 @bp.get("/roles")

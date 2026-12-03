@@ -9,6 +9,18 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def sanitize_excel_cell(value: Any) -> Any:
+    """Prevent CSV/Excel formula injection (DDE / spreadsheet macro execution) on untrusted strings."""
+    if value is None:
+        return ""
+    if isinstance(value, str) and value and value[0] in _FORMULA_PREFIXES:
+        return f"'{value}"
+    return value
+
+
 def export_rows_to_excel_bytes(
     headers: Sequence[str],
     rows: Sequence[Sequence[Any]],
@@ -24,14 +36,14 @@ def export_rows_to_excel_bytes(
     header_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
     center = Alignment(horizontal="center", vertical="center")
 
-    ws.append(list(headers))
+    ws.append([sanitize_excel_cell(h) for h in headers])
     for cell in ws[1]:
         cell.font = header_font
         cell.fill = header_fill
         cell.alignment = center
 
     for row in rows:
-        ws.append(["" if v is None else v for v in row])
+        ws.append([sanitize_excel_cell(v) for v in row])
 
     # Auto-fit column widths with sane bounds
     for column_cells in ws.columns:

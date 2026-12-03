@@ -5,9 +5,10 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, Date, Index, Numeric, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, Date, Index, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.constants import InboundType
 from app.models.base import (
     BaseModel,
     CreatedOnlyMixin,
@@ -48,10 +49,18 @@ class InventoryBatch(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
 
     warehouse_id: Mapped[int] = mapped_column(UBigInt, nullable=False, default=0)
     sku_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    inbound_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
+    inbound_type: Mapped[str | None] = mapped_column(
+        String(16), nullable=True, default=InboundType.CG.value
+    )
     batch_no: Mapped[str] = mapped_column(String(64), nullable=False)
     supplier_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
     purchase_order_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
     purchase_item_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    tracking_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
+    goods_name: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
+    spec: Mapped[str | None] = mapped_column(String(100), nullable=True, default="")
+    weight: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
     production_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     expire_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     purchase_price: Mapped[Decimal | None] = mapped_column(
@@ -96,7 +105,28 @@ class InventoryLog(BaseModel, TenantMixin, CreatedOnlyMixin):
         Numeric(14, 4), nullable=False, default=Decimal("0.0000")
     )
     type: Mapped[str] = mapped_column(String(20), nullable=False)  # IN/OUT/LOCK/UNLOCK/RETURN
+    inbound_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
     ref_type: Mapped[str | None] = mapped_column(String(20), nullable=True, default="")
     ref_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
     operator_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
     remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
+
+
+class InboundNoSeq(BaseModel, TenantMixin, TimestampMixin):
+    """入库单号每日分仓分类型流水号计数器 (`inbound_no_seq`)."""
+
+    __tablename__ = "inbound_no_seq"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "inbound_type",
+            "biz_date",
+            "warehouse_code",
+            name="uk_inbound_no_seq",
+        ),
+    )
+
+    inbound_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    biz_date: Mapped[str] = mapped_column(String(8), nullable=False)
+    warehouse_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    current_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

@@ -3,7 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>星辰生物 · B2B 原料贸易 ERP</title>
+    <title>山西星尘生物科技有限公司</title>
+    <script>
+      (() => {
+        try {
+          const mode = localStorage.getItem("xc_theme_mode") || "system";
+          const dark =
+            mode === "dark" ||
+            (mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.classList.toggle("dark", dark);
+          document.documentElement.style.colorScheme = dark ? "dark" : "light";
+        } catch {}
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>

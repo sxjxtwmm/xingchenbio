@@ -41,14 +41,38 @@ def sync_all_store_orders(lookback_minutes: int = 30) -> dict[str, Any]:
     ).all()
 
     pulled = 0
+    skipped_shops: list[str] = []
+    failed_shops: list[str] = []
     for shop in shops:
         if shop.platform == PlatformType.ALIBABA_1688.value:
-            orders = Platform1688Client().pull_orders(start_time=start_time, end_time=end_time)
+            client = Platform1688Client()
         elif shop.platform == PlatformType.TMALL.value:
-            orders = PlatformTmallClient().pull_orders(start_time=start_time, end_time=end_time)
+            client = PlatformTmallClient()
         else:
-            orders = PlatformDouyinClient().pull_orders(start_time=start_time, end_time=end_time)
+            client = PlatformDouyinClient()
+
+        # 未接入凭证的店铺必须显式跳过，不能上报"同步 0 单"制造同步正常的假象
+        if not getattr(client, "is_configured", False):
+            skipped_shops.append(f"{shop.shop_name}({shop.platform})")
+            logger.warning(
+                "Shop %s (%s) skipped: platform credentials not configured",
+                shop.shop_name,
+                shop.platform,
+            )
+            continue
+
+        try:
+            orders = client.pull_orders(start_time=start_time, end_time=end_time)
+        except NotImplementedError as exc:
+            failed_shops.append(f"{shop.shop_name}: {exc}")
+            logger.error("Shop %s sync unavailable: %s", shop.shop_name, exc)
+            continue
         pulled += len(orders)
         logger.info("Shop %s (%s) synced %d orders", shop.shop_name, shop.platform, len(orders))
 
-    return {"shops_checked": len(shops), "orders_pulled": pulled}
+    return {
+        "shops_checked": len(shops),
+        "orders_pulled": pulled,
+        "skipped_unconfigured": skipped_shops,
+        "failed": failed_shops,
+    }

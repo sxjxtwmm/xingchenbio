@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xing-chen-bio"
+version = "0.1.0"
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[project.scripts]
+dev = "app:run_local"
+
+[tool.setuptools]
+package-dir = {"" = "xing_chen_bio_backend"}
+
+[tool.setuptools.packages.find]
+where = ["xing_chen_bio_backend"]
+include = ["app", "app.*", "scripts", "scripts.*"]
+namespaces = false
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["xing_chen_bio_backend/requirements/base.txt"]}
+
+[tool.uv]
+cache-keys = [{file = "pyproject.toml"}, {file = "xing_chen_bio_backend/requirements/base.txt"}]

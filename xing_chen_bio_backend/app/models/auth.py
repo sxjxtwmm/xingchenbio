@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -32,6 +32,9 @@ class UserAccount(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     is_super_admin: Mapped[int] = mapped_column(UTinyInt, nullable=False, default=0)
     data_scope: Mapped[str] = mapped_column(String(20), nullable=False, default=DataScope.SELF.value)
     status: Mapped[int] = mapped_column(UTinyInt, nullable=False, default=1)
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    failed_login_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     def set_password(self, raw_password: str) -> None:

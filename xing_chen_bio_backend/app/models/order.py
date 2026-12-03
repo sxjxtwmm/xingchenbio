@@ -8,7 +8,7 @@ from decimal import Decimal
 from sqlalchemy import DateTime, Index, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.constants import OrderStatus, OrderType
+from app.core.constants import OrderChannel, OrderStatus, OrderType
 from app.models.base import (
     BaseModel,
     CreatedOnlyMixin,
@@ -34,8 +34,11 @@ class OrderInfo(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     )
 
     shop_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    order_channel: Mapped[str | None] = mapped_column(
+        String(20), nullable=True, default=OrderChannel.ONLINE.value
+    )
     platform_order_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
-    order_no: Mapped[str] = mapped_column(String(32), nullable=False)
+    order_no: Mapped[str] = mapped_column(String(64), nullable=False)
     order_type: Mapped[str | None] = mapped_column(
         String(20), nullable=True, default=OrderType.NORMAL.value
     )
@@ -48,9 +51,9 @@ class OrderInfo(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
         Numeric(14, 2), nullable=False, default=Decimal("0.00")
     )
     order_status: Mapped[str | None] = mapped_column(
-        String(20), nullable=True, default=OrderStatus.PENDING.value
+        String(20), nullable=True, default=OrderStatus.PAID.value
     )
-    pay_status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=0)
+    pay_status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)
     is_exclude_stat: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=0)
     remark: Mapped[str | None] = mapped_column(String(500), nullable=True, default="")
     pay_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

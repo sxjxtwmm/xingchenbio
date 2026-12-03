@@ -7,7 +7,13 @@ from datetime import date
 from flask import Blueprint, g, request
 
 from app.core.context import get_company_id, get_context, get_employee_id
-from app.core.decorators import require_auth, require_perm, validate_body, validate_query
+from app.core.decorators import (
+    require_any_perm,
+    require_auth,
+    require_perm,
+    validate_body,
+    validate_query,
+)
 from app.core.response import ok, paginate
 from app.schemas.order import (
     BrushCostCreateSchema,
@@ -89,6 +95,8 @@ def assign_sales(order_id: int):
         company_id=get_company_id(),
         order_id=order_id,
         employee_id=body.employee_id,
+        reason=body.reason,
+        ctx=get_context(),
     )
     return ok(data)
 
@@ -130,11 +138,16 @@ def sales_performance():
     start_raw = request.args.get("start_date")
     end_raw = request.args.get("end_date")
     shop_id = request.args.get("shop_id", type=int)
+    entity_id = request.args.get("entity_id", type=int)
+    taxpayer_type = request.args.get("taxpayer_type") or None
     data = _order_service.get_sales_performance(
         company_id=get_company_id(),
         start_date=date.fromisoformat(start_raw) if start_raw else None,
         end_date=date.fromisoformat(end_raw) if end_raw else None,
         shop_id=shop_id,
+        entity_id=entity_id,
+        taxpayer_type=taxpayer_type,
+        ctx=get_context(),
     )
     return ok(data)
 
@@ -151,7 +164,7 @@ def create_payment():
 
 
 @bp.get("/payments")
-@require_auth
+@require_any_perm("finance:read", "finance:write")
 @validate_query(PaymentQuerySchema)
 def list_payments():
     query: PaymentQuerySchema = g.query
@@ -171,7 +184,7 @@ def create_refund():
 
 
 @bp.get("/refunds")
-@require_auth
+@require_any_perm("finance:read", "finance:write")
 @validate_query(RefundQuerySchema)
 def list_refunds():
     query: RefundQuerySchema = g.query
@@ -191,7 +204,7 @@ def create_brush_cost():
 
 
 @bp.get("/brush-costs")
-@require_auth
+@require_any_perm("finance:read", "finance:write")
 @validate_query(BrushCostQuerySchema)
 def list_brush_costs():
     query: BrushCostQuerySchema = g.query

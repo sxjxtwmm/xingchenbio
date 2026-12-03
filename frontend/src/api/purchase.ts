@@ -9,5 +9,8 @@ export const purchaseApi = {
   cancel: (id: number) => http.patch<PurchaseOrder>(`/purchases/${id}/cancel`),
   delete: (id: number) => http.delete(`/purchases/${id}`),
   receive: (id: number, data: Record<string, unknown>) =>
-    http.post(`/purchases/${id}/receive`, data),
+    http.post<{ inbound_no: string; purchase_order: PurchaseOrder; received_batches: unknown[] }>(
+      `/purchases/${id}/receive`,
+      data,
+    ),
 };

@@ -7,6 +7,20 @@ name = "xing-chen-bio-backend"
 version = "0.1.0"
 description = "星辰生物 B2B 原料贸易 ERP 后端服务"
 requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[project.scripts]
+dev = "app:run_local"
+
+[tool.setuptools.packages.find]
+include = ["app", "app.*", "scripts", "scripts.*"]
+namespaces = false
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements/base.txt"]}
+
+[tool.uv]
+cache-keys = [{file = "pyproject.toml"}, {file = "requirements/base.txt"}]
 
 [tool.ruff]
 target-version = "py311"

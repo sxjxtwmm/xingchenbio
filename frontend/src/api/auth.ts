@@ -20,6 +20,8 @@ export const authApi = {
   login: (data: { company_code: string; username: string; password: string }) =>
     http.post<LoginResponse>("/auth/login", data),
   me: () => http.get<CurrentUser>("/auth/me"),
+  changePassword: (data: { old_password: string; new_password: string }) =>
+    http.post<{ access_token: string; refresh_token: string }>("/auth/change-password", data),
 
   listUsers: () => http.get<UserAccount[]>("/auth/users"),
   createUser: (data: Record<string, unknown>) => http.post<UserAccount>("/auth/users", data),
@@ -30,6 +32,7 @@ export const authApi = {
 
   listRoles: () => http.get<Role[]>("/auth/roles"),
   createRole: (data: Record<string, unknown>) => http.post<Role>("/auth/roles", data),
+  seedPresetRoles: () => http.post<Role[]>("/auth/roles/seed-presets"),
   updateRole: (id: number, data: Record<string, unknown>) => http.put<Role>(`/auth/roles/${id}`, data),
   deleteRole: (id: number) => http.delete(`/auth/roles/${id}`),
   assignRolePermissions: (id: number, ids: number[]) =>

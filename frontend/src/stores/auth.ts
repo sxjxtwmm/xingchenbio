@@ -33,12 +33,27 @@ export const useAuthStore = defineStore("auth", () => {
     return user.value.permissions.includes(perm);
   }
 
+  function hasAnyPerm(perms: string | string[]): boolean {
+    if (!perms || (Array.isArray(perms) && !perms.length)) return true;
+    const list = Array.isArray(perms) ? perms : [perms];
+    return list.some((p) => hasPerm(p));
+  }
+
   async function login(companyCode: string, username: string, password: string) {
     const res = await authApi.login({ company_code: companyCode, username, password });
     accessToken.value = res.access_token;
     user.value = res.user;
     tokenStorage.setTokens(res.access_token, res.refresh_token);
     localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(res.user));
+  }
+
+  async function changePassword(oldPassword: string, newPassword: string) {
+    const res = await authApi.changePassword({
+      old_password: oldPassword,
+      new_password: newPassword,
+    });
+    accessToken.value = res.access_token;
+    tokenStorage.setTokens(res.access_token, res.refresh_token);
   }
 
   async function fetchMe() {
@@ -55,5 +70,15 @@ export const useAuthStore = defineStore("auth", () => {
     localStorage.removeItem(USER_STORAGE_KEY);
   }
 
-  return { accessToken, user, isAuthenticated, hasPerm, login, fetchMe, logout };
+  return {
+    accessToken,
+    user,
+    isAuthenticated,
+    hasPerm,
+    hasAnyPerm,
+    login,
+    changePassword,
+    fetchMe,
+    logout,
+  };
 });

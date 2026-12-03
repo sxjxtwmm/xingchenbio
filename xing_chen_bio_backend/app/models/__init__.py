@@ -18,9 +18,17 @@ from app.models.fulfillment import (
     SampleItem,
     SampleOrder,
 )
-from app.models.inventory import InventoryBatch, InventoryLog
+from app.models.inventory import InboundNoSeq, InventoryBatch, InventoryLog
 from app.models.order import BrushOrderCost, OrderInfo, OrderItem, OrderItemBatch
-from app.models.org import Company, Employee, EmployeeShopCharge, Shop, SysDict, Warehouse
+from app.models.org import (
+    Company,
+    Employee,
+    EmployeeShopCharge,
+    LegalEntity,
+    Shop,
+    SysDict,
+    Warehouse,
+)
 from app.models.partner import (
     CompanyContact,
     Customer,
@@ -44,8 +52,10 @@ __all__ = [
     "DeliveryNote",
     "Employee",
     "EmployeeShopCharge",
+    "InboundNoSeq",
     "InventoryBatch",
     "InventoryLog",
+    "LegalEntity",
     "OrderInfo",
     "OrderItem",
     "OrderItemBatch",

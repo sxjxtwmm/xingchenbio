@@ -22,7 +22,7 @@ def test_sales_markup_and_immutable_cost_snapshot(client, auth_headers):
     supplier = client.post(
         "/api/v1/partners/suppliers",
         headers=auth_headers,
-        json={"supplier_name": "源头原料厂"},
+        json={"supplier_code": "SUP-COST-01", "supplier_name": "源头原料厂"},
     ).get_json()["data"]
     spu = client.post(
         "/api/v1/products/spus",
@@ -57,12 +57,19 @@ def test_sales_markup_and_immutable_cost_snapshot(client, auth_headers):
     assert entry["cost_source"] == "BATCH"
     assert entry["available_qty"] == "10.0000"
 
+    customer = client.post(
+        "/api/v1/partners/customers",
+        headers=auth_headers,
+        json={"customer_type": 2, "customer_name": "快照测试客户"},
+    ).get_json()["data"]
+
     # 4. Sales rep places order by specifying markup_amount (+¥120) -> auto unit_price = ¥420
     order_resp = client.post(
         "/api/v1/orders",
         headers=auth_headers,
         json={
             "shop_id": shop["id"],
+            "customer_id": customer["id"],
             "items": [{"sku_id": sku["id"], "quantity": "2", "markup_amount": "120.00"}],
         },
     )

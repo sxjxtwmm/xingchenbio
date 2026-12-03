@@ -5,15 +5,19 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.core.constants import (
     DeliveryType,
+    LogisticsCompany,
+    OrderChannel,
+    OrderStatus,
     OrderType,
     QualityStatus,
     ReturnStatus,
     ReturnType,
     SampleStatus,
+    TaxpayerType,
 )
 from app.schemas.base import AppSchema, PaginationQuery
 
@@ -44,14 +48,22 @@ class OrderItemInput(AppSchema):
 
 class OrderCreateSchema(AppSchema):
     shop_id: int
-    platform_order_no: str = ""
+    order_channel: OrderChannel | None = Field(
+        default=None,
+        description="订单渠道：ONLINE 线上订单（订单号=线上订单号） / OFFLINE 线下订单（自动生成订单号）",
+    )
+    platform_order_no: str = Field(default="", max_length=64)
     order_type: OrderType = OrderType.NORMAL
-    customer_id: int | None = None
+    customer_id: int = Field(..., ge=1, description="客户ID（必填）")
     employee_id: int | None = None
     consignee: str = ""
     consignee_phone: str = ""
     consignee_address: str = ""
     is_exclude_stat: int = Field(default=0, ge=0, le=1)
+    paid: bool = Field(
+        default=True,
+        description="是否下单即已收款：true 自动生成一条报单收款流水；false 记为挂账（未收款）",
+    )
     remark: str = ""
     items: list[OrderItemInput] = Field(..., min_length=1)
 
@@ -69,14 +81,32 @@ class SalesAssignSchema(AppSchema):
     reason: str = ""
 
 
+ORDER_DEFAULT_PAGE_SIZE = 10
+ORDER_PAGE_SIZE_OPTIONS = (10, 20, 50, 100)
+
+
 class OrderQuerySchema(PaginationQuery):
+    page_size: int = Field(
+        default=ORDER_DEFAULT_PAGE_SIZE,
+        description="每页显示条数，默认 10，可选 10 / 20 / 50 / 100",
+    )
     shop_id: int | None = None
+    order_channel: OrderChannel | None = None
+    entity_id: int | None = None
+    taxpayer_type: TaxpayerType | None = None
     customer_id: int | None = None
     employee_id: int | None = None
-    order_status: str | None = None
+    order_status: OrderStatus | None = None
     start_date: date | None = None
     end_date: date | None = None
     include_brush: bool = False
+
+    @field_validator("page_size")
+    @classmethod
+    def _validate_page_size(cls, value: int) -> int:
+        if value not in ORDER_PAGE_SIZE_OPTIONS:
+            raise ValueError("page_size 仅支持 10、20、50、100")
+        return value
 
 
 # --- Delivery ---
@@ -84,8 +114,9 @@ class OrderQuerySchema(PaginationQuery):
 
 class DeliveryItemInput(AppSchema):
     order_item_id: int
-    quantity: Decimal = Field(..., gt=0)
+    quantity: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
     drop_ship_cost_price: Decimal = Field(default=Decimal("0.0000"), ge=0)
+    remark: str = ""
 
 
 class DeliveryCreateSchema(AppSchema):
@@ -93,9 +124,9 @@ class DeliveryCreateSchema(AppSchema):
     warehouse_id: int = Field(default=0, ge=0)
     delivery_type: DeliveryType = DeliveryType.SELF
     supplier_id: int | None = None
-    logistics_company: str = ""
+    logistics_company: LogisticsCompany = Field(..., description="物流公司（必填）")
     tracking_no: str = ""
-    shipping_cost: Decimal = Field(default=Decimal("0.00"), ge=0)
+    shipping_cost: Decimal = Field(..., ge=0, description="物流成本（必填）")
     remark: str = ""
     items: list[DeliveryItemInput] = Field(default_factory=list)
 
@@ -103,7 +134,33 @@ class DeliveryCreateSchema(AppSchema):
     def _validate_drop_ship(self) -> DeliveryCreateSchema:
         if self.delivery_type == DeliveryType.DROP_SHIP and self.supplier_id is None:
             raise ValueError("供应商代发 (DROP_SHIP) 时必须填写 supplier_id")
+        if self.delivery_type == DeliveryType.SELF and self.warehouse_id <= 0:
+            raise ValueError("自仓发货 (SELF) 时必须选择出库仓库")
         return self
+
+
+class DeliveryPackageInput(AppSchema):
+    warehouse_id: int = Field(default=0, ge=0)
+    delivery_type: DeliveryType = DeliveryType.SELF
+    supplier_id: int | None = None
+    logistics_company: LogisticsCompany = Field(..., description="物流公司（必填）")
+    tracking_no: str = ""
+    shipping_cost: Decimal = Field(..., ge=0, description="物流成本（必填）")
+    remark: str = ""
+    items: list[DeliveryItemInput] = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_package(self) -> DeliveryPackageInput:
+        if self.delivery_type == DeliveryType.DROP_SHIP and self.supplier_id is None:
+            raise ValueError("供应商代发 (DROP_SHIP) 时必须填写 supplier_id")
+        if self.delivery_type == DeliveryType.SELF and self.warehouse_id <= 0:
+            raise ValueError("自仓发货 (SELF) 时必须选择出库仓库")
+        return self
+
+
+class DeliveryBatchCreateSchema(AppSchema):
+    order_id: int
+    packages: list[DeliveryPackageInput] = Field(..., min_length=1)
 
 
 class DeliveryQuerySchema(PaginationQuery):
@@ -120,7 +177,7 @@ class DeliveryQuerySchema(PaginationQuery):
 class SalesReturnItemInput(AppSchema):
     order_item_id: int
     batch_id: int | None = None
-    return_qty: Decimal = Field(..., gt=0)
+    return_qty: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
     return_type: ReturnType = ReturnType.RETURN_AND_REFUND
     quality_status: QualityStatus = QualityStatus.GOOD_RESTOCK
 
@@ -152,7 +209,15 @@ class SalesReturnQuerySchema(PaginationQuery):
 class SampleItemInput(AppSchema):
     sku_id: int
     quantity: Decimal = Field(..., gt=0)
+    sample_fee: Decimal = Field(default=Decimal("0.00"))
     batch_id: int | None = None
+
+    @field_validator("sample_fee")
+    @classmethod
+    def _validate_item_sample_fee(cls, value: Decimal) -> Decimal:
+        if value < Decimal("0"):
+            raise ValueError("每个 SKU 样品费最小只能为 0 元，不能为负数")
+        return value.quantize(Decimal("0.01"))
 
 
 class SampleOrderCreateSchema(AppSchema):
@@ -163,12 +228,19 @@ class SampleOrderCreateSchema(AppSchema):
     consignee: str = ""
     consignee_phone: str = ""
     consignee_address: str = ""
-    sample_fee: Decimal = Field(default=Decimal("0.00"), ge=0)
+    sample_fee: Decimal | None = Field(default=None)
     shipping_fee: Decimal = Field(default=Decimal("0.00"), ge=0)
     logistics_company: str = ""
     tracking_no: str = ""
     remark: str = ""
     items: list[SampleItemInput] = Field(..., min_length=1)
+
+    @field_validator("sample_fee")
+    @classmethod
+    def _validate_order_sample_fee(cls, value: Decimal | None) -> Decimal | None:
+        if value is not None and value < Decimal("0"):
+            raise ValueError("样品费最小只能为 0 元，不能为负数")
+        return value.quantize(Decimal("0.01")) if value is not None else None
 
 
 class SampleStatusUpdateSchema(AppSchema):

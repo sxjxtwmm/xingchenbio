@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import delete, func, select
@@ -12,10 +13,13 @@ from app.core.constants import (
     ContactRelType,
     DocPrefix,
     OrderStatus,
+    PaymentRecordStatus,
+    RefundStatus,
 )
 from app.core.context import get_context
 from app.core.exceptions import BusinessError, ConflictError, NotFoundError, PermissionDeniedError
 from app.extensions import db
+from app.models.finance import OrderPayment, Refund
 from app.models.order import OrderInfo
 from app.models.org import Shop
 from app.models.partner import (
@@ -25,6 +29,7 @@ from app.models.partner import (
     Supplier,
     SupplierQuote,
 )
+from app.models.product import ProductSku
 from app.repositories.customer_repo import CustomerRepository
 from app.repositories.order_repo import OrderRepository
 from app.schemas.customer import (
@@ -37,13 +42,15 @@ from app.schemas.customer import (
     CustomerUpdateSchema,
     SupplierCreateSchema,
     SupplierQuerySchema,
+    SupplierQuoteBatchCreateSchema,
     SupplierQuoteCreateSchema,
     SupplierQuoteQuerySchema,
     SupplierQuoteUpdateSchema,
     SupplierUpdateSchema,
 )
-from app.utils.codegen import generate_doc_no
-from app.utils.date_util import today_utc
+from app.services.auth_service import AuthService
+from app.utils.codegen import next_doc_no
+from app.utils.date_util import today_business
 
 
 class CustomerService:
@@ -175,9 +182,66 @@ class CustomerService:
         customer = self.customer_repo.get_by_id(customer_id, company_id=company_id)
         if customer is None:
             raise NotFoundError("客户不存在")
+        if self._customer_has_open_business(company_id=company_id, customer_id=customer_id):
+            raise BusinessError("该客户存在未完结订单或未结清应收，不能删除，请先结清或作废相关单据")
         customer.status = 0
         customer.soft_delete()
         db.session.commit()
+
+    @staticmethod
+    def _customer_has_open_business(*, company_id: int, customer_id: int) -> bool:
+        """Block deletion when the customer still carries unfinished orders or outstanding receivable."""
+        open_orders = int(
+            db.session.scalar(
+                select(func.count(OrderInfo.id)).where(
+                    OrderInfo.company_id == company_id,
+                    OrderInfo.customer_id == customer_id,
+                    OrderInfo.deleted_at == DELETED_AT_ZERO,
+                    OrderInfo.order_status.notin_(
+                        [OrderStatus.CANCELLED.value, OrderStatus.FINISHED.value]
+                    ),
+                )
+            )
+            or 0
+        )
+        if open_orders > 0:
+            return True
+
+        order_ids = select(OrderInfo.id).where(
+            OrderInfo.company_id == company_id,
+            OrderInfo.customer_id == customer_id,
+            OrderInfo.deleted_at == DELETED_AT_ZERO,
+            OrderInfo.order_status != OrderStatus.CANCELLED.value,
+        )
+        receivable = Decimal(
+            db.session.scalar(
+                select(func.coalesce(func.sum(OrderInfo.pay_amount), Decimal("0.00"))).where(
+                    OrderInfo.id.in_(order_ids)
+                )
+            )
+            or Decimal("0.00")
+        )
+        paid = Decimal(
+            db.session.scalar(
+                select(func.coalesce(func.sum(OrderPayment.pay_amount), Decimal("0.00"))).where(
+                    OrderPayment.company_id == company_id,
+                    OrderPayment.order_id.in_(order_ids),
+                    OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
+                )
+            )
+            or Decimal("0.00")
+        )
+        refunded = Decimal(
+            db.session.scalar(
+                select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
+                    Refund.company_id == company_id,
+                    Refund.order_id.in_(order_ids),
+                    Refund.status == RefundStatus.SUCCESS.value,
+                )
+            )
+            or Decimal("0.00")
+        )
+        return (receivable - paid + refunded) > Decimal("0.00")
 
     # --- Unified Contacts (`company_contact`) ---
 
@@ -224,12 +288,22 @@ class CustomerService:
         ).all()
         return [r.to_dict() for r in rows]
 
+    @staticmethod
+    def _assert_contact_write_perm(contact: CompanyContact, ctx: Any | None) -> None:
+        if ctx is None:
+            return
+        if contact.rel_type == ContactRelType.CUSTOMER.value and not ctx.has_permission("customer:write"):
+            raise PermissionDeniedError("缺少操作权限: customer:write")
+        if contact.rel_type == ContactRelType.SUPPLIER.value and not ctx.has_permission("supplier:write"):
+            raise PermissionDeniedError("缺少操作权限: supplier:write")
+
     def update_contact(
         self,
         *,
         company_id: int,
         contact_id: int,
         payload: CompanyContactUpdateSchema,
+        ctx: Any | None = None,
     ) -> dict[str, Any]:
         contact = db.session.scalars(
             select(CompanyContact).where(
@@ -239,12 +313,19 @@ class CustomerService:
         ).first()
         if contact is None:
             raise NotFoundError("联系人不存在")
+        self._assert_contact_write_perm(contact, ctx)
         for k, v in payload.model_dump(exclude_none=True).items():
             setattr(contact, k, v)
         db.session.commit()
         return contact.to_dict()
 
-    def delete_contact(self, *, company_id: int, contact_id: int) -> None:
+    def delete_contact(
+        self,
+        *,
+        company_id: int,
+        contact_id: int,
+        ctx: Any | None = None,
+    ) -> None:
         contact = db.session.scalars(
             select(CompanyContact).where(
                 CompanyContact.id == contact_id,
@@ -253,6 +334,7 @@ class CustomerService:
         ).first()
         if contact is None:
             raise NotFoundError("联系人不存在")
+        self._assert_contact_write_perm(contact, ctx)
         db.session.delete(contact)
         db.session.commit()
 
@@ -380,7 +462,17 @@ class CustomerService:
         if payload.is_global and not get_context().is_super_admin:
             raise PermissionDeniedError("仅管理员可创建全局共享供应商")
         target_company_id = GLOBAL_COMPANY_ID if payload.is_global else company_id
+        dup = db.session.scalars(
+            select(Supplier).where(
+                Supplier.company_id == target_company_id,
+                Supplier.supplier_code == payload.supplier_code,
+                Supplier.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if dup is not None:
+            raise ConflictError("该供应商编码已存在")
         data = payload.model_dump(exclude={"is_global"})
+        data["taxpayer_type"] = payload.taxpayer_type.value
         supplier = Supplier(company_id=target_company_id, status=1, **data)
         db.session.add(supplier)
         db.session.commit()
@@ -396,10 +488,13 @@ class CustomerService:
         if query.keyword:
             like = f"%{query.keyword}%"
             stmt = stmt.where(
-                Supplier.supplier_name.ilike(like)
+                Supplier.supplier_code.ilike(like)
+                | Supplier.supplier_name.ilike(like)
                 | Supplier.credit_code.ilike(like)
                 | Supplier.contact_phone.ilike(like)
             )
+        if query.taxpayer_type is not None:
+            stmt = stmt.where(Supplier.taxpayer_type == query.taxpayer_type.value)
         if query.status is not None:
             stmt = stmt.where(Supplier.status == query.status)
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
@@ -452,8 +547,22 @@ class CustomerService:
         ).first()
         if sup is None:
             raise NotFoundError("租户私有供应商不存在（全局共享供应商禁止跨租户修改）")
+        if payload.supplier_code is not None and payload.supplier_code != sup.supplier_code:
+            dup = db.session.scalars(
+                select(Supplier).where(
+                    Supplier.company_id == company_id,
+                    Supplier.supplier_code == payload.supplier_code,
+                    Supplier.id != sup.id,
+                    Supplier.deleted_at == DELETED_AT_ZERO,
+                )
+            ).first()
+            if dup is not None:
+                raise ConflictError("该供应商编码已存在")
         for k, v in payload.model_dump(exclude_none=True).items():
-            setattr(sup, k, v)
+            if k == "taxpayer_type":
+                setattr(sup, k, v.value)
+            else:
+                setattr(sup, k, v)
         db.session.commit()
         return sup.to_dict()
 
@@ -477,10 +586,10 @@ class CustomerService:
         if payload.is_global and not get_context().is_super_admin:
             raise PermissionDeniedError("仅管理员可创建全局通用报价")
         target_company_id = GLOBAL_COMPANY_ID if payload.is_global else company_id
-        today = today_utc()
+        today = today_business()
         quote = SupplierQuote(
             company_id=target_company_id,
-            quote_no=generate_doc_no(DocPrefix.QUOTE.value),
+            quote_no=next_doc_no(company_id=target_company_id, prefix=DocPrefix.QUOTE.value),
             supplier_id=payload.supplier_id,
             sku_id=payload.sku_id,
             quote_price=payload.quote_price,
@@ -496,6 +605,98 @@ class CustomerService:
         db.session.commit()
         return quote.to_dict()
 
+    def create_supplier_quotes_batch(
+        self, *, company_id: int, payload: SupplierQuoteBatchCreateSchema
+    ) -> dict[str, Any]:
+        """Batch-create multiple SKU quotes for a supplier under one shared quote sheet prefix."""
+        if payload.is_global and not get_context().is_super_admin:
+            raise PermissionDeniedError("仅管理员可创建全局通用报价")
+        supplier = db.session.scalars(
+            select(Supplier).where(
+                Supplier.id == payload.supplier_id,
+                Supplier.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
+                Supplier.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if supplier is None:
+            raise NotFoundError("所选供应商不存在")
+
+        sku_ids = [it.sku_id for it in payload.items]
+        existing_skus = set(
+            db.session.scalars(
+                select(ProductSku.id).where(
+                    ProductSku.id.in_(sku_ids),
+                    ProductSku.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
+                    ProductSku.deleted_at == DELETED_AT_ZERO,
+                )
+            ).all()
+        )
+        missing = [sid for sid in sku_ids if sid not in existing_skus]
+        if missing:
+            raise NotFoundError(f"部分 SKU 不存在: {missing}")
+
+        target_company_id = GLOBAL_COMPANY_ID if payload.is_global else company_id
+        today = today_business()
+        quote_date = payload.quote_date or today
+        valid_start = payload.valid_start_date or today
+        base_no = next_doc_no(company_id=target_company_id, prefix=DocPrefix.QUOTE.value)
+        total_items = len(payload.items)
+
+        created: list[SupplierQuote] = []
+        for idx, item in enumerate(payload.items, start=1):
+            quote_no = base_no if total_items == 1 else f"{base_no}-{idx:02d}"
+            item_remark = (item.remark or "").strip()
+            header_remark = (payload.remark or "").strip()
+            combined_remark = (
+                f"{header_remark}；{item_remark}"
+                if header_remark and item_remark
+                else (item_remark or header_remark)
+            )[:500]
+            q = SupplierQuote(
+                company_id=target_company_id,
+                quote_no=quote_no,
+                supplier_id=payload.supplier_id,
+                sku_id=item.sku_id,
+                quote_price=item.quote_price,
+                is_tax_included=(
+                    item.is_tax_included
+                    if item.is_tax_included is not None
+                    else payload.is_tax_included
+                ),
+                min_order_qty=item.min_order_qty,
+                quote_date=quote_date,
+                valid_start_date=valid_start,
+                valid_end_date=payload.valid_end_date,
+                status=1,
+                remark=combined_remark,
+            )
+            db.session.add(q)
+            created.append(q)
+
+        db.session.flush()
+        AuthService.record_audit(
+            company_id=company_id,
+            module="partner",
+            action="create_supplier_quotes",
+            biz_id=base_no,
+            detail={
+                "supplier_id": payload.supplier_id,
+                "supplier_name": supplier.supplier_name,
+                "batch_quote_no": base_no,
+                "sku_count": total_items,
+                "sku_ids": sku_ids,
+            },
+        )
+        db.session.commit()
+        return {
+            "batch_quote_no": base_no,
+            "count": len(created),
+            "items": [
+                {**q.to_dict(), "supplier_name": supplier.supplier_name}
+                for q in created
+            ],
+        }
+
     def list_supplier_quotes(
         self, *, company_id: int, query: SupplierQuoteQuerySchema
     ) -> tuple[list[dict[str, Any]], int]:
@@ -507,8 +708,14 @@ class CustomerService:
             stmt = stmt.where(SupplierQuote.supplier_id == query.supplier_id)
         if query.sku_id is not None:
             stmt = stmt.where(SupplierQuote.sku_id == query.sku_id)
+        if query.keyword:
+            like = f"%{query.keyword.strip()}%"
+            stmt = stmt.where(
+                SupplierQuote.quote_no.ilike(like)
+                | SupplierQuote.remark.ilike(like)
+            )
         if query.active_only:
-            today = today_utc()
+            today = today_business()
             stmt = stmt.where(
                 SupplierQuote.status == 1,
                 SupplierQuote.valid_start_date <= today,
@@ -517,10 +724,24 @@ class CustomerService:
             )
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
-        rows = db.session.scalars(
-            stmt.order_by(SupplierQuote.id.desc()).offset(offset).limit(query.page_size)
-        ).all()
-        return [r.to_dict() for r in rows], total
+        rows = list(
+            db.session.scalars(
+                stmt.order_by(SupplierQuote.id.desc()).offset(offset).limit(query.page_size)
+            ).all()
+        )
+        supplier_ids = {r.supplier_id for r in rows if r.supplier_id}
+        supplier_map: dict[int, str] = {}
+        if supplier_ids:
+            sup_rows = db.session.execute(
+                select(Supplier.id, Supplier.supplier_name).where(Supplier.id.in_(supplier_ids))
+            ).all()
+            supplier_map = {int(sid): str(name) for sid, name in sup_rows if name}
+        items = []
+        for r in rows:
+            d = r.to_dict()
+            d["supplier_name"] = supplier_map.get(r.supplier_id, "") if r.supplier_id else ""
+            items.append(d)
+        return items, total
 
     def update_supplier_quote(
         self,

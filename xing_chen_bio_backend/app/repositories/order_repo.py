@@ -124,8 +124,12 @@ class OrderRepository(BaseRepository[OrderInfo]):
         start_date: date | None = None,
         end_date: date | None = None,
         shop_id: int | None = None,
+        shop_ids: list[int] | None = None,
+        employee_id: int | None = None,
     ) -> list[dict[str, Any]]:
         """Compute net sales & gross profit per sales rep (actual batch COGS + snapshot cost)."""
+        if shop_ids is not None and not shop_ids:
+            return []
         refund_sq = self._refund_subquery(company_id)
         cogs_sq = self._cogs_subquery(company_id)
         snap_sq = self._snapshot_cost_subquery(company_id)
@@ -180,4 +184,8 @@ class OrderRepository(BaseRepository[OrderInfo]):
             stmt = stmt.where(OrderInfo.created_at <= datetime.combine(end_date, time.max))
         if shop_id is not None:
             stmt = stmt.where(OrderInfo.shop_id == shop_id)
+        if shop_ids is not None:
+            stmt = stmt.where(OrderInfo.shop_id.in_(shop_ids))
+        if employee_id is not None:
+            stmt = stmt.where(OrderInfo.employee_id == employee_id)
         return [dict(r) for r in db.session.execute(stmt).mappings().all()]

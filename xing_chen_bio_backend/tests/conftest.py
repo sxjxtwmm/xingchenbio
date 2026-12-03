@@ -30,7 +30,7 @@ def auth_headers(client):
         "/api/v1/auth/bootstrap",
         json={
             "company_code": "XC001",
-            "company_name": "星辰生物科技有限公司",
+            "company_name": "星尘生物",
             "username": "admin",
             "password": "Password123!",
             "employee_name": "张经理",

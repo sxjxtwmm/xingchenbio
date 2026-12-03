@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 from flask import Flask
 
 from app.api import register_blueprints
-from app.config import CONFIG_MAP, DevelopmentConfig
 from app.core.exceptions import register_error_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import register_middlewares
@@ -22,6 +22,8 @@ def create_app(
     config_overrides: dict[str, Any] | None = None,
 ) -> Flask:
     """Create and configure the Flask application instance."""
+    from app.config import CONFIG_MAP, DevelopmentConfig
+
     app = Flask(__name__)
 
     env_name = (config_name or os.getenv("FLASK_ENV", "development")).lower()
@@ -30,19 +32,35 @@ def create_app(
     if config_overrides:
         app.config.update(config_overrides)
 
+    if app.config.get("ENV") == "production":
+        validator = getattr(config_cls, "validate", None)
+        if callable(validator):
+            validator()
+
+    # Flask 2.3+/3.x JSONProvider ignores legacy JSON_AS_ASCII / JSON_SORT_KEYS config keys
+    app.json.ensure_ascii = bool(app.config.get("JSON_AS_ASCII", False))
+    app.json.sort_keys = bool(app.config.get("JSON_SORT_KEYS", False))
+
     # 1. Logging
     configure_logging(app)
 
     # 2. Extensions
     db.init_app(app)
     migrate.init_app(app, db)
-    cors.init_app(app, resources={r"/api/*": {"origins": app.config.get("CORS_ORIGINS", "*")}})
+    raw_origins = str(app.config.get("CORS_ORIGINS", "") or "").strip()
+    if raw_origins == "*":
+        if app.config.get("ENV") == "production":
+            app.logger.warning("生产环境 CORS_ORIGINS 为 '*'，建议收紧为正式前端域名列表")
+        cors_origins: str | list[str] = "*"
+    else:
+        cors_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+    cors.init_app(app, resources={r"/api/*": {"origins": cors_origins}})
     jwt.init_app(app)
     redis_client.init_app(app)
 
     # 3. Register ORM models so Alembic detects all tables
     with app.app_context():
-        import app.models  # noqa: F401
+        from app import models  # noqa: F401
 
     # 4. Middlewares & Error handlers
     register_middlewares(app)
@@ -56,6 +74,41 @@ def create_app(
     _register_cli(app)
 
     return app
+
+
+def create_local_app() -> Flask:
+    """Initialize the persistent SQLite database for the local Flask server."""
+    from scripts.init_dicts import seed_global_dicts
+
+    app = create_app(
+        "development",
+        config_overrides={
+            "SQLALCHEMY_DATABASE_URI": "sqlite:///xingchen_bio_dev.db",
+            "REDIS_URL": "",
+        },
+    )
+    with app.app_context():
+        from app.services.auth_service import AuthService
+
+        db.create_all()
+        seed_global_dicts()
+        AuthService.ensure_builtin_permissions()
+    return app
+
+
+def run_local() -> None:
+    """Run the local backend through Flask's development CLI."""
+    from flask.cli import ScriptInfo, load_dotenv, run_command
+    from flask.helpers import get_load_dotenv
+
+    os.chdir(Path(__file__).resolve().parents[1])
+    if get_load_dotenv():
+        load_dotenv()
+    run_command.main(
+        obj=ScriptInfo(create_app=create_local_app),
+        prog_name="uv run dev",
+        auto_envvar_prefix="FLASK_RUN",
+    )
 
 
 def _register_cli(app: Flask) -> None:

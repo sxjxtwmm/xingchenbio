@@ -116,8 +116,14 @@ def register_error_handlers(app: Flask) -> None:
             }
             for item in err.errors()
         ]
+        logger.warning("ValidationError: %s", details)
+        # 把首个字段级错误带进 message，前端 toast 能直接看到是哪个字段不合法
+        first = details[0] if details else None
+        message = "请求参数格式错误"
+        if first:
+            message = f"请求参数格式错误：{first['loc']} {first['msg']}"
         return fail(
-            message="请求参数格式错误",
+            message=message,
             code=ValidationError.code,
             status_code=422,
             details=details,

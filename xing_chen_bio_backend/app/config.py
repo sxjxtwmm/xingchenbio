@@ -55,8 +55,11 @@ class BaseConfig:
     CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://127.0.0.1:6379/1")
     CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", "redis://127.0.0.1:6379/2")
 
-    # CORS
-    CORS_ORIGINS = os.getenv("CORS_ORIGINS", "*")
+    # CORS（默认仅放行本地前端开发端口；生产环境请通过 CORS_ORIGINS 明确配置正式域名，多个以逗号分隔）
+    CORS_ORIGINS = os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:5175,http://127.0.0.1:5175",
+    )
 
     # Logging
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
@@ -80,7 +83,7 @@ class DevelopmentConfig(BaseConfig):
 
     DEBUG = True
     ENV = "development"
-    ALLOW_TENANT_BOOTSTRAP = _as_bool(os.getenv("ALLOW_TENANT_BOOTSTRAP"), True)
+    ALLOW_TENANT_BOOTSTRAP = _as_bool(os.getenv("ALLOW_TENANT_BOOTSTRAP"), False)
     SQLALCHEMY_DATABASE_URI = os.getenv(
         "DATABASE_URL",
         "sqlite:///xingchen_bio_dev.db",
@@ -114,6 +117,26 @@ class ProductionConfig(BaseConfig):
         "pool_size": 10,
         "max_overflow": 20,
     }
+
+    @classmethod
+    def validate(cls) -> None:
+        """Refuse to boot with development secrets / default credentials in production."""
+        problems: list[str] = []
+        if cls.SECRET_KEY in {"", "dev-secret-key-change-me"}:
+            problems.append("SECRET_KEY 仍是开发默认值")
+        if cls.JWT_SECRET_KEY in {
+            "",
+            "dev-jwt-secret-key-change-in-production-32bytes!",
+        }:
+            problems.append("JWT_SECRET_KEY 仍是开发默认值")
+        if len(cls.JWT_SECRET_KEY) < 32:
+            problems.append("JWT_SECRET_KEY 长度不足 32 位")
+        if "root:xingchen123@" in str(cls.SQLALCHEMY_DATABASE_URI):
+            problems.append("DATABASE_URL 仍是仓库内置的默认账号密码")
+        if cls.ALLOW_TENANT_BOOTSTRAP and not cls.BOOTSTRAP_SECRET:
+            problems.append("开启多租户自助开通时必须配置 BOOTSTRAP_SECRET")
+        if problems:
+            raise RuntimeError("生产配置校验失败: " + "；".join(problems))
 
 
 CONFIG_MAP: dict[str, type[BaseConfig]] = {

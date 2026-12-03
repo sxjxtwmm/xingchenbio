@@ -6,8 +6,8 @@ export const reportApi = {
     http.get<DashboardSummary>("/reports/dashboard", params),
   skuVelocity: (params?: Record<string, unknown>) =>
     http.get<SkuVelocityRow[]>("/reports/sku-velocity", params),
-  exportSalesPerformance: () =>
-    http.download("/reports/sales-performance/export", "sales_performance.xlsx"),
+  exportSalesPerformance: (params?: Record<string, unknown>) =>
+    http.download("/reports/sales-performance/export", "sales_performance.xlsx", params),
   exportCustomerStatement: (customerId: number, period?: string) =>
     http.download(
       `/reports/customers/${customerId}/statement/export`,
