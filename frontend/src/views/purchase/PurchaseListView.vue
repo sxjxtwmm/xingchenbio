@@ -756,6 +756,16 @@ async function submitReceive() {
     });
   }
 
+  if (receiveMode.value === "all") {
+    const totalQty = recForm.items.reduce((sum, it) => sum + Number(it.inbound_qty || 0), 0);
+    const whName = appStore.warehouseName(activePo.value.warehouse_id, activePo.value.warehouse_name);
+    const confirmed = await confirmAction(
+      `确认对采购单【${activePo.value.purchase_no}】执行全部入库？入库仓库：${whName}，物流单号：${trackingNo}，共 ${payloadItems.length} 个品项（合计入库量 ${totalQty}）。确认后将写入库存并置为「全部入库」。`,
+      "二次确认：全部入库",
+    );
+    if (!confirmed) return;
+  }
+
   receiving.value = true;
   try {
     const res = await purchaseApi.receive(activePo.value.id, {

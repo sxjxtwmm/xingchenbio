@@ -1,5 +1,5 @@
 -- =============================================================================
--- 星辰生物 B2B 增量扩展表脚本（MySQL 8.0 / 9.x）
+-- 星尘生物 B2B 增量扩展表脚本（MySQL 8.0 / 9.x）
 -- 在 00_schema_xing_chen_bio.sql 基础 28 张表之上，补充 RBAC 认证权限与审计表
 -- 严格遵循主库约定：deleted_at NOT NULL DEFAULT '1970-01-01 00:00:00'
 -- =============================================================================
@@ -182,5 +182,51 @@ ALTER TABLE `shop`
 ALTER TABLE `order_info`
   ADD COLUMN `order_channel` varchar(20) DEFAULT 'OFFLINE' COMMENT '订单渠道：ONLINE线上 / OFFLINE线下' AFTER `shop_id`,
   MODIFY COLUMN `order_no` varchar(64) NOT NULL COMMENT '订单号（线上=平台单号，线下=系统自动生成）';
+
+-- 客户归属店铺、公海池与客户关注商品
+ALTER TABLE `customer`
+  ADD COLUMN `owner_shop_id` bigint unsigned DEFAULT NULL COMMENT '归属店铺ID（默认建档人归属店铺，公海客户为NULL）' AFTER `level`,
+  ADD COLUMN `owner_employee_id` bigint unsigned DEFAULT NULL COMMENT '归属业务员ID（公海客户为NULL）' AFTER `owner_shop_id`,
+  ADD COLUMN `is_public_pool` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '是否公海客户：0私有/店铺客户，1公海客户' AFTER `owner_employee_id`,
+  ADD COLUMN `interested_products` varchar(1000) DEFAULT '' COMMENT '客户关注的商品列表（JSON数组）' AFTER `is_public_pool`,
+  ADD COLUMN `follow_stage` varchar(20) DEFAULT 'LEAD' COMMENT '当前跟进阶段' AFTER `interested_products`,
+  ADD COLUMN `last_follow_at` datetime DEFAULT NULL COMMENT '最近跟进时间' AFTER `follow_stage`,
+  ADD COLUMN `next_follow_at` datetime DEFAULT NULL COMMENT '下次计划跟进时间' AFTER `last_follow_at`,
+  ADD KEY `idx_customer_company_pool_shop` (`company_id`,`is_public_pool`,`owner_shop_id`);
+
+CREATE TABLE IF NOT EXISTS `customer_follow_up` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `company_id` bigint unsigned NOT NULL,
+  `customer_id` bigint unsigned NOT NULL COMMENT '客户ID',
+  `shop_id` bigint unsigned DEFAULT NULL COMMENT '跟进时客户归属店铺ID',
+  `employee_id` bigint unsigned DEFAULT NULL COMMENT '跟进业务员ID',
+  `follow_type` varchar(20) NOT NULL DEFAULT 'WECHAT' COMMENT '跟进方式：PHONE/WECHAT/QUOTE/SAMPLE/VISIT/PAYMENT/OTHER',
+  `stage` varchar(20) NOT NULL DEFAULT 'CONTACTING' COMMENT '跟进阶段：LEAD/CONTACTING/QUOTED/SAMPLING/NEGOTIATING/WON/LOST',
+  `content` varchar(2000) NOT NULL COMMENT '本次沟通纪要',
+  `next_follow_at` datetime DEFAULT NULL COMMENT '下次计划跟进时间',
+  `next_plan` varchar(500) DEFAULT '' COMMENT '下一步行动计划',
+  `deleted_at` datetime NOT NULL DEFAULT '1970-01-01 00:00:00',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_cfu_company_customer_time` (`company_id`,`customer_id`,`created_at`),
+  KEY `idx_cfu_company_emp_time` (`company_id`,`employee_id`,`created_at`),
+  KEY `idx_cfu_company_shop_time` (`company_id`,`shop_id`,`created_at`),
+  KEY `idx_cfu_company_next` (`company_id`,`next_follow_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='客户跟进记录表';
+
+-- 销售订单明细与打样单明细增加自由填写数量单位（如 g / ml / kg / L）
+ALTER TABLE `order_item`
+  ADD COLUMN `unit` varchar(20) DEFAULT '' COMMENT '数量单位（如 g/kg/ml/L，可自由填写）' AFTER `quantity`;
+
+ALTER TABLE `sample_item`
+  ADD COLUMN `unit` varchar(20) DEFAULT '' COMMENT '样品单位（如 g/ml/kg/L，可自由填写）' AFTER `quantity`;
+
+-- 发货明细支持仓库自由指定实发SKU/规格/单位及多对1关联订单品
+ALTER TABLE `delivery_item`
+  ADD COLUMN `sku_id` bigint unsigned DEFAULT NULL COMMENT '仓库实发SKU ID（空则默认同订单明细SKU）' AFTER `order_item_id`,
+  ADD COLUMN `unit` varchar(20) DEFAULT '' COMMENT '仓库实发单位（如 g/kg/ml/L/袋/瓶）' AFTER `quantity`,
+  ADD COLUMN `order_fulfill_qty` decimal(14,4) DEFAULT NULL COMMENT '折算抵扣订单明细数量（空则默认等于quantity）' AFTER `unit`;
+
 
 

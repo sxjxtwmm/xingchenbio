@@ -155,90 +155,6 @@
           />
         </div>
       </el-tab-pane>
-
-      <!-- Samples -->
-      <el-tab-pane label="客户打样管理" name="samples">
-        <div class="page-toolbar">
-          <div class="page-toolbar-left">
-            <el-input
-              v-model="sampleKeyword"
-              placeholder="搜索打样单号 / 快递单号"
-              clearable
-              style="width: 220px"
-              @keyup.enter="searchSamples"
-            />
-            <el-select
-              v-model="sampleStatusFilter"
-              placeholder="全部状态"
-              clearable
-              style="width: 130px"
-              @change="searchSamples"
-            >
-              <el-option label="待处理" value="INIT" />
-              <el-option label="制作中" value="PROCESSING" />
-              <el-option label="已寄出" value="SHIPPED" />
-              <el-option label="已完成" value="FINISHED" />
-              <el-option label="已取消" value="CANCELLED" />
-            </el-select>
-            <el-button type="primary" @click="searchSamples">查询</el-button>
-          </div>
-          <el-button v-perm="'fulfillment:sample'" type="primary" @click="openSampleDialog">新建打样申请</el-button>
-        </div>
-        <el-table :data="samples" v-loading="sampleLoading" stripe size="small" empty-text="暂无打样申请">
-          <el-table-column prop="sample_no" label="打样单号" min-width="155" class-name="mono" />
-          <el-table-column label="客户" min-width="130" show-overflow-tooltip>
-            <template #default="{ row }">{{ appStore.customerName(row.customer_id, row.customer_name) }}</template>
-          </el-table-column>
-          <el-table-column label="店铺" min-width="120" show-overflow-tooltip>
-            <template #default="{ row }">{{ appStore.shopName(row.shop_id, row.shop_name) }}</template>
-          </el-table-column>
-          <el-table-column label="打样品项" min-width="220" show-overflow-tooltip>
-            <template #default="{ row }">
-              <el-tag size="small" type="info" style="margin-right: 6px">
-                {{ row.items?.length || row.item_count || 0 }} 品
-              </el-tag>
-              <span>{{ formatSampleItemsSummary(row.items) }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="tracking_no" label="快递单号" width="140" class-name="mono" />
-          <el-table-column label="样品费" width="95" align="right">
-            <template #default="{ row }">{{ formatMoney(row.sample_fee) }}</template>
-          </el-table-column>
-          <el-table-column label="状态" width="95">
-            <template #default="{ row }">
-              <el-tag :type="SAMPLE_STATUS_MAP[row.status]?.type || 'info'" size="small">
-                {{ SAMPLE_STATUS_MAP[row.status]?.label || row.status }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="180" fixed="right">
-            <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openSampleDetail(row.id)">详情</el-button>
-              <el-button v-if="row.status === 'INIT'" v-perm="'fulfillment:sample'" link type="primary" size="small" @click="setSampleStatus(row.id, 'SHIPPED')">寄出</el-button>
-              <el-button v-if="row.status === 'SHIPPED'" v-perm="'fulfillment:sample'" link type="success" size="small" @click="setSampleStatus(row.id, 'FINISHED')">完成</el-button>
-              <el-button
-                v-if="['INIT', 'PROCESSING', 'SHIPPED'].includes(row.status)"
-                v-perm="'fulfillment:sample'"
-                link
-                type="danger"
-                size="small"
-                @click="cancelSample(row)"
-              >
-                取消
-              </el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-        <div class="page-pagination">
-          <el-pagination
-            v-model:current-page="samplePage"
-            :page-size="20"
-            :total="sampleTotal"
-            layout="total, prev, pager, next"
-            @current-change="loadSamples"
-          />
-        </div>
-      </el-tab-pane>
     </el-tabs>
 
     <!-- Return Dialog -->
@@ -307,131 +223,6 @@
       </template>
     </el-dialog>
 
-    <!-- Sample Dialog (Multi-Item) -->
-    <el-dialog v-model="sampleDialog" title="新建客户打样申请（支持多品打样）" width="780px">
-      <el-form :model="sampleForm" label-width="90px">
-        <el-row :gutter="12">
-          <el-col :span="12">
-            <el-form-item label="来源店铺" required>
-              <el-select v-model="sampleForm.shop_id" placeholder="请选择店铺" style="width: 100%">
-                <el-option v-for="s in appStore.shops" :key="s.id" :label="s.shop_name" :value="s.id" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="客户" required>
-              <el-select v-model="sampleForm.customer_id" placeholder="请选择客户" filterable style="width: 100%">
-                <el-option v-for="c in appStore.customers" :key="c.id" :label="c.customer_name" :value="c.id" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-        </el-row>
-
-        <el-row :gutter="12">
-          <el-col :span="12">
-            <el-form-item label="样品费合计">
-              <div style="display: flex; align-items: baseline; gap: 8px; line-height: 32px">
-                <strong style="font-size: 16px; color: var(--xc-primary)">{{ formatMoney(sampleTotalFee) }}</strong>
-                <span style="font-size: 12px; color: var(--xc-text-muted)">按各 SKU 样品费自动汇总，最小 0 元</span>
-              </div>
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="出库仓库">
-              <el-select v-model="sampleForm.warehouse_id" placeholder="寄出需选择仓库以扣减库存" clearable style="width: 100%">
-                <el-option v-for="w in appStore.warehouses" :key="w.id" :label="w.warehouse_name" :value="w.id" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-        </el-row>
-
-        <el-row :gutter="12">
-          <el-col :span="12">
-            <el-form-item label="快递单号">
-              <el-input v-model="sampleForm.tracking_no" placeholder="选填，填写后自动记为已寄出并扣减库存" />
-            </el-form-item>
-          </el-col>
-        </el-row>
-
-        <el-form-item label="备注">
-          <el-input v-model="sampleForm.remark" placeholder="选填，如包装要求、寄样说明" />
-        </el-form-item>
-
-        <el-table :data="sampleForm.items" size="small" border style="margin-bottom: 10px">
-          <el-table-column label="打样原料 (SKU)" min-width="260">
-            <template #default="{ row }">
-              <el-select
-                v-model="row.sku_id"
-                filterable
-                placeholder="搜索选择原料 SKU"
-                size="small"
-                style="width: 100%"
-              >
-                <el-option
-                  v-for="c in skuCatalog"
-                  :key="c.sku_id"
-                  :label="`${c.sku_code} · ${c.product_name} (${c.package_size})`"
-                  :value="c.sku_id"
-                />
-              </el-select>
-            </template>
-          </el-table-column>
-          <el-table-column label="样品数量" width="145">
-            <template #default="{ row }">
-              <el-input-number
-                v-model="row.quantity"
-                :min="0.0001"
-                :step="0.1"
-                :precision="4"
-                size="small"
-                controls-position="right"
-                style="width: 120px"
-              />
-            </template>
-          </el-table-column>
-          <el-table-column label="样品费 (¥)" width="145">
-            <template #default="{ row }">
-              <el-input-number
-                v-model="row.sample_fee"
-                :min="0"
-                :step="10"
-                :precision="2"
-                :value-on-clear="0"
-                size="small"
-                controls-position="right"
-                placeholder="≥ 0"
-                style="width: 120px"
-              />
-            </template>
-          </el-table-column>
-          <el-table-column width="55" align="center">
-            <template #default="{ $index }">
-              <el-button
-                v-if="sampleForm.items.length > 1"
-                link
-                type="danger"
-                size="small"
-                @click="sampleForm.items.splice($index, 1)"
-              >
-                删
-              </el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-
-        <div style="display: flex; justify-content: space-between; align-items: center">
-          <el-button size="small" @click="addSampleLine">+ 添加打样品</el-button>
-          <span style="font-size: 12px; color: var(--xc-text-muted)">
-            当前共 {{ sampleForm.items.length }} 个打样品项 · 样品费合计 {{ formatMoney(sampleTotalFee) }}
-          </span>
-        </div>
-      </el-form>
-      <template #footer>
-        <el-button @click="sampleDialog = false">取消</el-button>
-        <el-button type="primary" :loading="submittingSample" @click="submitSample">创建打样单</el-button>
-      </template>
-    </el-dialog>
-
     <!-- Delivery Detail Drawer -->
     <el-drawer v-model="deliveryDetailDrawer" :title="`发货单详情 - ${activeDelivery?.delivery_no || ''}`" size="720px">
       <div v-if="activeDelivery">
@@ -466,19 +257,29 @@
           <el-descriptions-item label="备注">{{ activeDelivery.remark || "-" }}</el-descriptions-item>
         </el-descriptions>
 
-        <h4>本批发货商品明细（共 {{ activeDelivery.items?.length || 0 }} 品）</h4>
+        <h4>本批发货商品明细（共 {{ activeDelivery.items?.length || 0 }} 行）</h4>
         <el-table :data="activeDelivery.items || []" size="small" stripe border>
-          <el-table-column label="原料 / SKU" min-width="180">
+          <el-table-column label="实发原料 / SKU" min-width="190">
             <template #default="{ row }">
-              <strong>{{ row.product_name || `SKU #${row.sku_id}` }}</strong>
-              <div style="font-size: 11px; color: var(--xc-text-muted)">{{ row.sku_code || "-" }}</div>
+              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+                <strong>{{ row.product_name || `SKU #${row.sku_id}` }}</strong>
+                <el-tag v-if="row.is_substituted" type="warning" size="small">换规/自定</el-tag>
+              </div>
+              <div style="font-size: 11px; color: var(--xc-text-muted)">
+                {{ row.sku_code || "-" }} · {{ row.package_size || "-" }}
+              </div>
             </template>
           </el-table-column>
-          <el-table-column prop="package_size" label="规格" width="95">
-            <template #default="{ row }">{{ row.package_size || "-" }}</template>
+          <el-table-column label="关联订单品" min-width="155" show-overflow-tooltip>
+            <template #default="{ row }">
+              <div>{{ row.order_product_name || `订单行 #${row.order_item_id}` }}</div>
+              <div style="font-size: 11px; color: var(--xc-text-muted)">
+                下单 {{ formatQty(row.order_item_quantity) }}{{ row.order_item_unit || "" }}
+              </div>
+            </template>
           </el-table-column>
-          <el-table-column label="本批数量" width="100" align="right">
-            <template #default="{ row }">{{ formatQty(row.quantity) }}{{ row.base_unit || "" }}</template>
+          <el-table-column label="实发数量" width="110" align="right">
+            <template #default="{ row }">{{ formatQty(row.quantity) }} {{ row.unit || row.base_unit || "" }}</template>
           </el-table-column>
           <el-table-column :label="activeDelivery.delivery_type === 'DROP_SHIP' ? '代发单价' : '扣减批次'" min-width="135">
             <template #default="{ row }">
@@ -488,47 +289,6 @@
           </el-table-column>
           <el-table-column prop="remark" label="明细说明" min-width="130">
             <template #default="{ row }">{{ row.remark || "-" }}</template>
-          </el-table-column>
-        </el-table>
-      </div>
-    </el-drawer>
-
-    <!-- Sample Detail Drawer -->
-    <el-drawer v-model="sampleDetailDrawer" :title="`打样单详情 - ${activeSample?.sample_no || ''}`" size="680px">
-      <div v-if="activeSample">
-        <el-descriptions :column="2" border size="small" style="margin-bottom: 16px">
-          <el-descriptions-item label="打样单号">{{ activeSample.sample_no }}</el-descriptions-item>
-          <el-descriptions-item label="状态">
-            {{ SAMPLE_STATUS_MAP[activeSample.status]?.label || activeSample.status }}
-          </el-descriptions-item>
-          <el-descriptions-item label="客户">
-            {{ appStore.customerName(activeSample.customer_id, activeSample.customer_name) }}
-          </el-descriptions-item>
-          <el-descriptions-item label="来源店铺">
-            {{ appStore.shopName(activeSample.shop_id, activeSample.shop_name) }}
-          </el-descriptions-item>
-          <el-descriptions-item label="样品费合计">{{ formatMoney(activeSample.sample_fee) }}</el-descriptions-item>
-          <el-descriptions-item label="快递单号">{{ activeSample.tracking_no || "-" }}</el-descriptions-item>
-          <el-descriptions-item label="创建时间">{{ formatDateTime(activeSample.created_at) }}</el-descriptions-item>
-          <el-descriptions-item label="备注">{{ activeSample.remark || "-" }}</el-descriptions-item>
-        </el-descriptions>
-
-        <h4>打样品明细（共 {{ activeSample.items?.length || 0 }} 品）</h4>
-        <el-table :data="activeSample.items || []" size="small" stripe>
-          <el-table-column prop="sku_code" label="SKU 编码" min-width="115" class-name="mono">
-            <template #default="{ row }">{{ row.sku_code || `SKU #${row.sku_id}` }}</template>
-          </el-table-column>
-          <el-table-column prop="product_name" label="原料名称" min-width="140" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.product_name || "-" }}</template>
-          </el-table-column>
-          <el-table-column prop="package_size" label="规格" width="95">
-            <template #default="{ row }">{{ row.package_size || "-" }}</template>
-          </el-table-column>
-          <el-table-column label="打样数量" width="105" align="right">
-            <template #default="{ row }">{{ formatQty(row.quantity) }} {{ row.base_unit || "" }}</template>
-          </el-table-column>
-          <el-table-column label="样品费" width="95" align="right">
-            <template #default="{ row }">{{ formatMoney(row.sample_fee) }}</template>
           </el-table-column>
         </el-table>
       </div>
@@ -578,17 +338,12 @@ import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { fulfillmentApi } from "@/api/fulfillment";
 import { orderApi } from "@/api/order";
-import { productApi } from "@/api/product";
 import { useAppStore } from "@/stores/app";
-import { confirmAction } from "@/utils/confirm";
 import type {
   DeliveryNote,
   OrderInfo,
   OrderItem,
   SalesReturnNote,
-  SampleItem,
-  SampleOrder,
-  SkuCostItem,
 } from "@/types/api";
 import {
   DELIVERY_STATUS_MAP,
@@ -596,14 +351,7 @@ import {
   formatMoney,
   QUALITY_STATUS_MAP,
   RETURN_STATUS_MAP,
-  SAMPLE_STATUS_MAP,
 } from "@/utils/format";
-
-interface SampleItemDraft {
-  sku_id: number | undefined;
-  quantity: number;
-  sample_fee: number;
-}
 
 const appStore = useAppStore();
 const activeTab = ref("deliveries");
@@ -633,14 +381,6 @@ const returnPage = ref(1);
 const returnTotal = ref(0);
 const returns = ref<SalesReturnNote[]>([]);
 
-const sampleLoading = ref(false);
-const sampleKeyword = ref("");
-const sampleStatusFilter = ref("");
-const samplePage = ref(1);
-const sampleTotal = ref(0);
-const samples = ref<SampleOrder[]>([]);
-const skuCatalog = ref<SkuCostItem[]>([]);
-
 const returnDialog = ref(false);
 const submittingReturn = ref(false);
 const loadingOrderItems = ref(false);
@@ -656,32 +396,8 @@ const returnForm = reactive({
   return_reason: "",
 });
 
-const sampleDialog = ref(false);
-const submittingSample = ref(false);
-const sampleDetailDrawer = ref(false);
-const activeSample = ref<SampleOrder | null>(null);
 const deliveryDetailDrawer = ref(false);
 const activeDelivery = ref<DeliveryNote | null>(null);
-
-function makeSampleLine(defaultSkuId?: number): SampleItemDraft {
-  return { sku_id: defaultSkuId, quantity: 0.1, sample_fee: 0 };
-}
-
-const sampleForm = reactive({
-  shop_id: undefined as number | undefined,
-  customer_id: undefined as number | undefined,
-  warehouse_id: undefined as number | undefined,
-  tracking_no: "",
-  remark: "",
-  items: [makeSampleLine()] as SampleItemDraft[],
-});
-
-const sampleTotalFee = computed(() =>
-  sampleForm.items.reduce((acc, it) => {
-    const fee = Number(it.sample_fee ?? 0);
-    return acc + (Number.isFinite(fee) && fee > 0 ? fee : 0);
-  }, 0)
-);
 
 function formatQty(val: string | number | null | undefined): string {
   const num = Number(val ?? 0);
@@ -689,50 +405,10 @@ function formatQty(val: string | number | null | undefined): string {
   return Number(num.toFixed(4)).toString();
 }
 
-function formatSampleItemsSummary(items?: SampleItem[]): string {
-  if (!items || !items.length) return "-";
-  return items
-    .map((it) => {
-      const label = it.product_name || it.sku_code || `SKU#${it.sku_id}`;
-      const fee = Number(it.sample_fee ?? 0);
-      const feeText = fee > 0 ? ` (${formatMoney(fee)})` : "";
-      return `${label} × ${formatQty(it.quantity)}${it.base_unit || ""}${feeText}`;
-    })
-    .join("、");
-}
-
-function addSampleLine() {
-  sampleForm.items.push(makeSampleLine());
-}
-
-async function openSampleDialog() {
-  try {
-    skuCatalog.value = await productApi.listSkuCostCatalog();
-  } catch {
-    return;
-  }
-  sampleForm.shop_id = appStore.shops[0]?.id;
-  sampleForm.customer_id = undefined;
-  sampleForm.warehouse_id = appStore.warehouses[0]?.id;
-  sampleForm.tracking_no = "";
-  sampleForm.remark = "";
-  sampleForm.items = [makeSampleLine(skuCatalog.value[0]?.sku_id)];
-  sampleDialog.value = true;
-}
-
 async function openDeliveryDetail(id: number) {
   try {
     activeDelivery.value = await fulfillmentApi.getDelivery(id);
     deliveryDetailDrawer.value = true;
-  } catch {
-    // 统一错误提示已由 axios 响应拦截器弹出
-  }
-}
-
-async function openSampleDetail(id: number) {
-  try {
-    activeSample.value = await fulfillmentApi.getSample(id);
-    sampleDetailDrawer.value = true;
   } catch {
     // 统一错误提示已由 axios 响应拦截器弹出
   }
@@ -820,22 +496,6 @@ async function loadReturns() {
   }
 }
 
-async function loadSamples() {
-  sampleLoading.value = true;
-  try {
-    const s = await fulfillmentApi.listSamples({
-      page: samplePage.value,
-      page_size: 20,
-      keyword: sampleKeyword.value.trim() || undefined,
-      status: sampleStatusFilter.value || undefined,
-    });
-    samples.value = s.items;
-    sampleTotal.value = s.pagination.total;
-  } finally {
-    sampleLoading.value = false;
-  }
-}
-
 function searchDeliveries() {
   deliveryPage.value = 1;
   loadDeliveries();
@@ -844,13 +504,9 @@ function searchReturns() {
   returnPage.value = 1;
   loadReturns();
 }
-function searchSamples() {
-  samplePage.value = 1;
-  loadSamples();
-}
 
 async function loadAll() {
-  await Promise.all([loadOrderOptions(), loadDeliveries(), loadReturns(), loadSamples()]);
+  await Promise.all([loadOrderOptions(), loadDeliveries(), loadReturns()]);
 }
 
 async function signDelivery(id: number) {
@@ -898,74 +554,6 @@ async function submitReturn() {
     // 统一错误提示已由 axios 响应拦截器弹出
   } finally {
     submittingReturn.value = false;
-  }
-}
-
-async function submitSample() {
-  if (!sampleForm.shop_id) {
-    ElMessage.warning("请选择来源店铺");
-    return;
-  }
-  if (!sampleForm.customer_id) {
-    ElMessage.warning("请选择客户");
-    return;
-  }
-  const validDrafts = sampleForm.items.filter((it) => it.sku_id && Number(it.quantity) > 0);
-  if (!validDrafts.length) {
-    ElMessage.warning("请至少添加一个有效的打样品项");
-    return;
-  }
-  if (validDrafts.some((it) => Number(it.sample_fee ?? 0) < 0)) {
-    ElMessage.warning("每个 SKU 样品费最小只能为 0 元，不能为负数");
-    return;
-  }
-  if (sampleForm.tracking_no && !sampleForm.warehouse_id) {
-    ElMessage.warning("填写快递单号即视为已寄出，请选择出库仓库以扣减库存");
-    return;
-  }
-  const validItems = validDrafts.map((it) => ({
-    sku_id: it.sku_id,
-    quantity: it.quantity,
-    sample_fee: Number(Number(it.sample_fee ?? 0).toFixed(2)),
-  }));
-  const totalFee = validItems.reduce((sum, it) => sum + it.sample_fee, 0);
-  submittingSample.value = true;
-  try {
-    await fulfillmentApi.createSample({
-      shop_id: sampleForm.shop_id,
-      customer_id: sampleForm.customer_id,
-      warehouse_id: sampleForm.warehouse_id,
-      sample_fee: Number(totalFee.toFixed(2)),
-      tracking_no: sampleForm.tracking_no,
-      remark: sampleForm.remark,
-      items: validItems,
-    });
-    sampleDialog.value = false;
-    ElMessage.success(`打样单已创建（共 ${validItems.length} 个品）`);
-    await loadAll();
-  } catch {
-    // 统一错误提示已由 axios 响应拦截器弹出
-  } finally {
-    submittingSample.value = false;
-  }
-}
-
-async function cancelSample(row: SampleOrder) {
-  const tip =
-    row.status === "SHIPPED"
-      ? "该打样单已寄出并扣减库存，取消后会把已扣库存退回原批次。确认取消？"
-      : "确认取消该打样单？";
-  if (!(await confirmAction(tip, "取消打样单"))) return;
-  await setSampleStatus(row.id, "CANCELLED");
-}
-
-async function setSampleStatus(id: number, status: string) {
-  try {
-    await fulfillmentApi.updateSampleStatus(id, { status });
-    ElMessage.success("打样状态已更新");
-    await loadAll();
-  } catch {
-    // 统一错误提示已由 axios 响应拦截器弹出
   }
 }
 

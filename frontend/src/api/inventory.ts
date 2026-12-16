@@ -15,6 +15,14 @@ export const inventoryApi = {
   listBatches: (params?: Record<string, unknown>) =>
     http.get<InventoryBatch[]>("/inventory/batches", params),
   inbound: (data: Record<string, unknown>) => http.post<InventoryBatch>("/inventory/inbound", data),
+  inboundBatch: (data: Record<string, unknown>) =>
+    http.post<{
+      inbound_no: string;
+      inbound_type: InboundType;
+      warehouse_id: number;
+      count: number;
+      batches: InventoryBatch[];
+    }>("/inventory/inbound/batch", data),
   fefoDeduct: (data: Record<string, unknown>) => http.post("/inventory/fefo-deduct", data),
   scrap: (data: { batch_id: number; qty: number; reason?: string }) =>
     http.post<InventoryBatch>("/inventory/scrap", data),

@@ -28,6 +28,7 @@ from app.core.constants import (
     ReturnStatus,
     ReturnType,
     SampleStatus,
+    SettlementType,
 )
 from app.core.context import RequestContext
 from app.core.exceptions import BusinessError, ConflictError, NotFoundError, ValidationError
@@ -64,8 +65,8 @@ from app.schemas.order import (
 from app.services.auth_service import AuthService
 from app.services.cost_service import resolve_sku_current_cost
 from app.services.inventory_service import InventoryService
-from app.utils.codegen import next_doc_no
-from app.utils.date_util import today_business
+from app.utils.codegen import next_doc_no, today_cn
+from app.utils.date_util import calc_monthly_due_date, today_business
 
 
 @dataclass
@@ -334,11 +335,11 @@ class OrderService:
             ).all()
         )
         order_item_ids = {it.order_item_id for it in dn_items}
-        order_item_sku_map = (
+        order_item_info_map: dict[int, tuple[int, Decimal, str]] = (
             {
-                int(oi_id): int(sku_id)
-                for oi_id, sku_id in db.session.execute(
-                    select(OrderItem.id, OrderItem.sku_id).where(
+                int(oi_id): (int(sku_id), Decimal(qty or Decimal("0")), str(u or ""))
+                for oi_id, sku_id, qty, u in db.session.execute(
+                    select(OrderItem.id, OrderItem.sku_id, OrderItem.quantity, OrderItem.unit).where(
                         OrderItem.company_id == company_id,
                         OrderItem.id.in_(order_item_ids),
                     )
@@ -347,9 +348,11 @@ class OrderService:
             if order_item_ids
             else {}
         )
-        sku_meta = self._load_sku_meta(
-            company_id=company_id, sku_ids=set(order_item_sku_map.values())
-        )
+        all_sku_ids: set[int] = {info[0] for info in order_item_info_map.values()}
+        for it in dn_items:
+            if it.sku_id is not None:
+                all_sku_ids.add(int(it.sku_id))
+        sku_meta = self._load_sku_meta(company_id=company_id, sku_ids=all_sku_ids)
 
         dn_item_ids = [it.id for it in dn_items]
         alloc_by_di: dict[int, list[dict[str, Any]]] = defaultdict(list)
@@ -385,15 +388,28 @@ class OrderService:
 
         items_by_dn: dict[int, list[dict[str, Any]]] = defaultdict(list)
         for it in dn_items:
-            sku_id = order_item_sku_map.get(it.order_item_id)
-            meta = sku_meta.get(sku_id or -1, {})
+            oi_info = order_item_info_map.get(it.order_item_id)
+            order_sku_id = oi_info[0] if oi_info else None
+            actual_sku_id = int(it.sku_id) if it.sku_id is not None else order_sku_id
+            meta = sku_meta.get(actual_sku_id or -1, {})
+            order_meta = sku_meta.get(order_sku_id or -1, {})
             batches = alloc_by_di.get(it.id, [])
             item_dict = it.to_dict()
-            item_dict["sku_id"] = sku_id
+            item_dict["sku_id"] = actual_sku_id
             item_dict["sku_code"] = meta.get("sku_code", "")
             item_dict["product_name"] = meta.get("product_name", "")
             item_dict["package_size"] = meta.get("package_size", "")
             item_dict["base_unit"] = meta.get("base_unit", "")
+            item_dict["unit"] = (it.unit or "").strip() or meta.get("base_unit", "")
+            item_dict["order_sku_id"] = order_sku_id
+            item_dict["order_sku_code"] = order_meta.get("sku_code", "")
+            item_dict["order_product_name"] = order_meta.get("product_name", "")
+            item_dict["order_package_size"] = order_meta.get("package_size", "")
+            item_dict["order_item_quantity"] = str(oi_info[1]) if oi_info else None
+            item_dict["order_item_unit"] = (oi_info[2] if oi_info else "") or order_meta.get("base_unit", "")
+            item_dict["is_substituted"] = bool(
+                actual_sku_id is not None and order_sku_id is not None and actual_sku_id != order_sku_id
+            )
             item_dict["batches"] = batches
             item_dict["batch_nos"] = ", ".join(b["batch_no"] for b in batches if b["batch_no"])
             item_dict["drop_ship_cost_price"] = (
@@ -422,7 +438,7 @@ class OrderService:
             for item_d in enriched_items:
                 label = item_d["product_name"] or item_d["sku_code"] or f"SKU#{item_d['sku_id']}"
                 spec = f"({item_d['package_size']})" if item_d["package_size"] else ""
-                unit = item_d["base_unit"] or ""
+                unit = item_d["unit"] or item_d["base_unit"] or ""
                 summary_parts.append(f"{label}{spec} × {self._fmt_qty(item_d['quantity'])}{unit}")
             d["items_summary"] = "、".join(summary_parts)
             result.append(d)
@@ -453,7 +469,10 @@ class OrderService:
         shipped_by_order: dict[int, Decimal] = {
             int(oid): Decimal(qty or Decimal("0"))
             for oid, qty in db.session.execute(
-                select(DeliveryNote.order_id, func.sum(DeliveryItem.quantity))
+                select(
+                    DeliveryNote.order_id,
+                    func.sum(func.coalesce(DeliveryItem.order_fulfill_qty, DeliveryItem.quantity)),
+                )
                 .join(DeliveryItem, DeliveryItem.delivery_id == DeliveryNote.id)
                 .where(
                     DeliveryNote.company_id == company_id,
@@ -500,6 +519,7 @@ class OrderService:
         company_id: int,
         payload: OrderCreateSchema,
         operator_employee_id: int | None = None,
+        ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         shop = db.session.scalars(
             select(Shop).where(
@@ -582,6 +602,25 @@ class OrderService:
         if missing:
             raise NotFoundError(f"商品 SKU 不存在或已删除: {', '.join(str(s) for s in missing)}")
 
+        # 解析本单结算方式（现结 / 月结）及应收款到期日
+        cust_settlement = customer.settlement_type or SettlementType.PREPAID.value
+        if payload.settlement_type is not None:
+            resolved_settlement = payload.settlement_type.value
+        elif not payload.paid and cust_settlement == SettlementType.MONTHLY.value:
+            resolved_settlement = SettlementType.MONTHLY.value
+        else:
+            resolved_settlement = SettlementType.PREPAID.value
+
+        if resolved_settlement == SettlementType.MONTHLY.value and cust_settlement != SettlementType.MONTHLY.value:
+            raise BusinessError("该客户未开通月结结算，请先在客户档案中开启月结并设置结清日")
+
+        effective_paid = False if resolved_settlement == SettlementType.MONTHLY.value else bool(payload.paid)
+        order_due_date = (
+            calc_monthly_due_date(today_cn(), int(customer.monthly_due_day or 15))
+            if resolved_settlement == SettlementType.MONTHLY.value
+            else None
+        )
+
         order = OrderInfo(
             company_id=company_id,
             shop_id=payload.shop_id,
@@ -595,8 +634,10 @@ class OrderService:
             consignee_phone=payload.consignee_phone or customer.phone,
             consignee_address=payload.consignee_address,
             order_status=OrderStatus.PAID.value,
-            pay_status=OrderPayStatus.PAID.value if payload.paid else OrderPayStatus.UNPAID.value,
-            pay_time=now if payload.paid else None,
+            pay_status=OrderPayStatus.PAID.value if effective_paid else OrderPayStatus.UNPAID.value,
+            settlement_type=resolved_settlement,
+            due_date=order_due_date,
+            pay_time=now if effective_paid else None,
             is_exclude_stat=1 if is_brush else 0,
             remark=payload.remark,
             shipping_cost=Decimal("0.00"),
@@ -635,6 +676,7 @@ class OrderService:
                 order_id=order.id,
                 sku_id=item_in.sku_id,
                 quantity=item_in.quantity,
+                unit=(item_in.unit or "").strip()[:20],
                 unit_price=unit_price,
                 cost_price_snapshot=cost_snapshot,
                 cost_source=cost_source,
@@ -645,8 +687,38 @@ class OrderService:
 
         order.pay_amount = total
 
+        # 月结风控强拦截：超授信额度或存在逾期未结款项时，普通业务员禁止下单，仅管理员或财务可放行
+        if resolved_settlement == SettlementType.MONTHLY.value and not is_brush:
+            from app.services.customer_service import CustomerService
+
+            credit = CustomerService.compute_credit_summaries(
+                company_id=company_id,
+                customers=[customer],
+                exclude_order_id=order.id,
+            )[customer.id]
+            can_override = (
+                ctx is None
+                or ctx.is_super_admin
+                or ctx.has_permission("finance:write")
+            )
+            if not can_override:
+                if credit["has_overdue"]:
+                    db.session.rollback()
+                    raise BusinessError(
+                        f"客户「{customer.customer_name}」存在 {credit['overdue_count']} 笔逾期未结款项"
+                        f"（共 ¥{credit['overdue_amount']:.2f}），已拦截下单，请联系管理员或财务放行"
+                    )
+                limit = Decimal(credit["credit_limit"])
+                projected = Decimal(credit["unpaid_amount"]) + total
+                if limit > Decimal("0.00") and projected > limit:
+                    db.session.rollback()
+                    raise BusinessError(
+                        f"本次下单后客户累计欠款将达 ¥{projected:.2f}，超出授信额度 ¥{limit:.2f}，"
+                        "已拦截下单，请联系管理员或财务放行/调额"
+                    )
+
         # 报单即收款时补一条收款流水，保证订单 pay_status 与客户对账单口径一致
-        if payload.paid:
+        if effective_paid:
             db.session.add(
                 OrderPayment(
                     company_id=company_id,
@@ -836,7 +908,10 @@ class OrderService:
             {
                 int(oi_id): Decimal(qty or Decimal("0"))
                 for oi_id, qty in db.session.execute(
-                    select(DeliveryItem.order_item_id, func.sum(DeliveryItem.quantity))
+                    select(
+                        DeliveryItem.order_item_id,
+                        func.sum(func.coalesce(DeliveryItem.order_fulfill_qty, DeliveryItem.quantity)),
+                    )
                     .join(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
                     .where(
                         DeliveryItem.company_id == company_id,
@@ -1163,6 +1238,90 @@ class OrderService:
 
     # --- Deliveries (`delivery_note`, `delivery_item`, `order_item_batch`) ---
 
+    @staticmethod
+    def _convert_unit_qty(qty: Decimal, from_unit: str | None, to_unit: str | None) -> Decimal:
+        """Convert quantity between standard metric weight/volume units (g/kg/mg/t, ml/L).
+
+        Returns `qty` unchanged if units match, either is empty, or units are non-convertible packaging.
+        """
+        f_u = (from_unit or "").strip().lower()
+        t_u = (to_unit or "").strip().lower()
+        if not f_u or not t_u or f_u == t_u:
+            return qty
+        weight_to_g = {"mg": Decimal("0.001"), "g": Decimal("1"), "kg": Decimal("1000"), "t": Decimal("1000000"), "吨": Decimal("1000000")}
+        vol_to_ml = {"ml": Decimal("1"), "l": Decimal("1000")}
+        if f_u in weight_to_g and t_u in weight_to_g:
+            converted = (qty * weight_to_g[f_u] / weight_to_g[t_u]).quantize(Decimal("0.0001"))
+            return converted if converted > 0 else Decimal("0.0001")
+        if f_u in vol_to_ml and t_u in vol_to_ml:
+            converted = (qty * vol_to_ml[f_u] / vol_to_ml[t_u]).quantize(Decimal("0.0001"))
+            return converted if converted > 0 else Decimal("0.0001")
+        return qty
+
+    @staticmethod
+    def _calc_delivery_fulfill_qty(
+        *,
+        req_qty: Decimal,
+        req_unit: str,
+        effective_sku_id: int,
+        o_item: OrderItem,
+        explicit_fulfill: Decimal | None,
+        remaining: Decimal,
+        label_prefix: str = "",
+    ) -> Decimal:
+        """Resolve how much of `o_item.quantity` a delivery line fulfills.
+
+        - Standard same-SKU same-unit delivery enforces strict `req_qty <= remaining`.
+        - When warehouse chooses a different SKU or unit (e.g. shipping 500g + 500g for a 1kg order),
+          auto-converts g<->kg and ml<->L when possible, or allows flexible non-blocking fulfillment.
+        """
+        if explicit_fulfill is not None:
+            if explicit_fulfill > remaining:
+                raise BusinessError(f"{label_prefix}订单明细 {o_item.id} 折算抵扣量超过未发数量({remaining})")
+            return explicit_fulfill
+
+        o_unit = (o_item.unit or "").strip().lower()
+        r_unit = (req_unit or "").strip().lower()
+        same_sku = effective_sku_id == int(o_item.sku_id)
+        same_unit = (not r_unit) or (not o_unit) or (r_unit == o_unit)
+
+        if same_sku and same_unit:
+            if req_qty > remaining:
+                raise BusinessError(f"{label_prefix}订单明细 {o_item.id} 发货数量超过未发数量({remaining})")
+            return req_qty
+
+        # Auto-convert standard metric weight/volume pairs when units differ
+        converted: Decimal | None = None
+        if r_unit == "g" and o_unit == "kg":
+            converted = (req_qty / Decimal("1000")).quantize(Decimal("0.0001"))
+        elif r_unit == "kg" and o_unit == "g":
+            converted = (req_qty * Decimal("1000")).quantize(Decimal("0.0001"))
+        elif r_unit == "ml" and o_unit == "l":
+            converted = (req_qty / Decimal("1000")).quantize(Decimal("0.0001"))
+        elif r_unit == "l" and o_unit == "ml":
+            converted = (req_qty * Decimal("1000")).quantize(Decimal("0.0001"))
+
+        if converted is not None:
+            return min(converted, remaining) if remaining > 0 else Decimal("0.0000")
+        # Warehouse substituted product or non-convertible packaging unit: do not block shipment
+        return Decimal("0.0000")
+
+    def _validate_delivery_skus(self, *, company_id: int, sku_ids: set[int]) -> None:
+        if not sku_ids:
+            return
+        found = set(
+            db.session.scalars(
+                select(ProductSku.id).where(
+                    ProductSku.id.in_(sku_ids),
+                    ProductSku.company_id.in_([0, company_id]),
+                    ProductSku.deleted_at == DELETED_AT_ZERO,
+                )
+            ).all()
+        )
+        missing = sku_ids - {int(x) for x in found}
+        if missing:
+            raise NotFoundError(f"实发商品 SKU 不存在: {sorted(missing)}")
+
     def ship_order(
         self,
         *,
@@ -1193,7 +1352,10 @@ class OrderService:
         shipped_map = {
             row[0]: Decimal(row[1] or Decimal("0"))
             for row in db.session.execute(
-                select(DeliveryItem.order_item_id, func.sum(DeliveryItem.quantity))
+                select(
+                    DeliveryItem.order_item_id,
+                    func.sum(func.coalesce(DeliveryItem.order_fulfill_qty, DeliveryItem.quantity)),
+                )
                 .join(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
                 .where(
                     DeliveryItem.company_id == company_id,
@@ -1204,25 +1366,56 @@ class OrderService:
             ).all()
         }
 
-        ship_plan: list[tuple[OrderItem, Decimal, Decimal, str]] = []
+        # (order_item, actual_sku_id, ship_qty, ship_unit, fulfill_qty, drop_cost, remark)
+        ship_plan: list[tuple[OrderItem, int, Decimal, str, Decimal, Decimal, str]] = []
+        custom_sku_ids: set[int] = set()
         if payload.items:
             for req_it in payload.items:
                 o_item = item_map.get(req_it.order_item_id)
                 if o_item is None:
                     raise NotFoundError(f"订单明细 {req_it.order_item_id} 不存在")
+                effective_sku_id = int(req_it.sku_id) if req_it.sku_id is not None else int(o_item.sku_id)
+                if req_it.sku_id is not None and effective_sku_id != int(o_item.sku_id):
+                    custom_sku_ids.add(effective_sku_id)
                 shipped_qty = shipped_map.get(o_item.id, Decimal("0"))
-                remaining = Decimal(o_item.quantity) - shipped_qty
-                if req_it.quantity > remaining:
-                    raise BusinessError(f"订单明细 {o_item.id} 发货数量超过未发数量({remaining})")
-                shipped_map[o_item.id] = shipped_qty + req_it.quantity
-                ship_plan.append(
-                    (o_item, req_it.quantity, req_it.drop_ship_cost_price, (req_it.remark or "").strip())
+                remaining = max(Decimal(o_item.quantity) - shipped_qty, Decimal("0"))
+                req_unit = (req_it.unit or "").strip()[:20]
+                fulfill_qty = self._calc_delivery_fulfill_qty(
+                    req_qty=req_it.quantity,
+                    req_unit=req_unit,
+                    effective_sku_id=effective_sku_id,
+                    o_item=o_item,
+                    explicit_fulfill=req_it.order_fulfill_qty,
+                    remaining=remaining,
                 )
+                shipped_map[o_item.id] = shipped_qty + fulfill_qty
+                ship_plan.append(
+                    (
+                        o_item,
+                        effective_sku_id,
+                        req_it.quantity,
+                        req_unit,
+                        fulfill_qty,
+                        req_it.drop_ship_cost_price,
+                        (req_it.remark or "").strip(),
+                    )
+                )
+            self._validate_delivery_skus(company_id=company_id, sku_ids=custom_sku_ids)
         else:
             for o_item in order_items:
                 remaining = Decimal(o_item.quantity) - shipped_map.get(o_item.id, Decimal("0"))
                 if remaining > 0:
-                    ship_plan.append((o_item, remaining, Decimal("0.0000"), ""))
+                    ship_plan.append(
+                        (
+                            o_item,
+                            int(o_item.sku_id),
+                            remaining,
+                            (o_item.unit or "").strip()[:20],
+                            remaining,
+                            Decimal("0.0000"),
+                            "",
+                        )
+                    )
 
         if not ship_plan:
             raise BusinessError("该订单已全部发货，无可发数量")
@@ -1253,15 +1446,24 @@ class OrderService:
             dn_items: list[DeliveryItem] = []
             batch_allocs: list[OrderItemBatch] = []
             total_cost = Decimal("0.00")
+            ship_sku_meta = self._load_sku_meta(
+                company_id=company_id,
+                sku_ids={actual_sku_id for _, actual_sku_id, *_ in ship_plan},
+            )
 
-            for o_item, ship_qty, drop_cost, item_remark in ship_plan:
+            for o_item, actual_sku_id, ship_qty, ship_unit, fulfill_qty, drop_cost, item_remark in ship_plan:
+                sku_base_unit = ship_sku_meta.get(actual_sku_id, {}).get("base_unit", "")
+                deduct_qty = self._convert_unit_qty(ship_qty, ship_unit, sku_base_unit)
                 dn_item = DeliveryItem(
                     company_id=company_id,
                     warehouse_id=effective_wh_id,
                     shop_id=order.shop_id,
                     delivery_id=delivery.id,
                     order_item_id=o_item.id,
+                    sku_id=actual_sku_id,
                     quantity=ship_qty,
+                    unit=ship_unit,
+                    order_fulfill_qty=fulfill_qty,
                     remark=item_remark,
                 )
                 db.session.add(dn_item)
@@ -1276,18 +1478,18 @@ class OrderService:
                         order_item_id=o_item.id,
                         delivery_item_id=dn_item.id,
                         batch_id=None,
-                        quantity=ship_qty,
+                        quantity=deduct_qty,
                         cost_price=drop_cost,
                     )
                     db.session.add(alloc)
                     batch_allocs.append(alloc)
-                    total_cost += (ship_qty * drop_cost).quantize(Decimal("0.01"))
+                    total_cost += (deduct_qty * drop_cost).quantize(Decimal("0.01"))
                 else:
                     slices = self.inventory_service.deduct_fefo(
                         company_id=company_id,
                         warehouse_id=effective_wh_id,
-                        sku_id=o_item.sku_id,
-                        qty=ship_qty,
+                        sku_id=actual_sku_id,
+                        qty=deduct_qty,
                         ref_type=InventoryRefType.ORDER.value,
                         ref_id=order.id,
                         operator_id=operator_id,
@@ -1312,11 +1514,14 @@ class OrderService:
             order.shipping_cost = Decimal(order.shipping_cost or Decimal("0.00")) + payload.shipping_cost
             order.delivery_time = now
 
-            # Only transition order_status -> DELIVERED when ALL order items are fully shipped
+            # Only transition order_status -> DELIVERED when ALL order items are fully shipped or warehouse marks completed
             new_shipped_map = {
                 row[0]: Decimal(row[1] or Decimal("0"))
                 for row in db.session.execute(
-                    select(DeliveryItem.order_item_id, func.sum(DeliveryItem.quantity))
+                    select(
+                        DeliveryItem.order_item_id,
+                        func.sum(func.coalesce(DeliveryItem.order_fulfill_qty, DeliveryItem.quantity)),
+                    )
                     .join(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
                     .where(
                         DeliveryItem.company_id == company_id,
@@ -1326,7 +1531,7 @@ class OrderService:
                     .group_by(DeliveryItem.order_item_id)
                 ).all()
             }
-            all_shipped = all(
+            all_shipped = bool(payload.mark_completed) or all(
                 new_shipped_map.get(o_item.id, Decimal("0")) >= Decimal(o_item.quantity)
                 for o_item in order_items
             )
@@ -1393,7 +1598,10 @@ class OrderService:
         shipped_map = {
             row[0]: Decimal(row[1] or Decimal("0"))
             for row in db.session.execute(
-                select(DeliveryItem.order_item_id, func.sum(DeliveryItem.quantity))
+                select(
+                    DeliveryItem.order_item_id,
+                    func.sum(func.coalesce(DeliveryItem.order_fulfill_qty, DeliveryItem.quantity)),
+                )
                 .join(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
                 .where(
                     DeliveryItem.company_id == company_id,
@@ -1405,35 +1613,59 @@ class OrderService:
         }
 
         # Pre-validate cumulative quantities across all packages in this batch
-        package_plans: list[tuple[Any, list[tuple[OrderItem, Decimal, Decimal, str]]]] = []
+        package_plans: list[
+            tuple[Any, list[tuple[OrderItem, int, Decimal, str, Decimal, Decimal, str]]]
+        ] = []
+        custom_sku_ids: set[int] = set()
         for pkg_idx, pkg in enumerate(payload.packages, start=1):
-            pkg_items: list[tuple[OrderItem, Decimal, Decimal, str]] = []
+            pkg_items: list[tuple[OrderItem, int, Decimal, str, Decimal, Decimal, str]] = []
             for req_it in pkg.items:
                 o_item = item_map.get(req_it.order_item_id)
                 if o_item is None:
                     raise NotFoundError(f"包裹 {pkg_idx} 中的订单明细 {req_it.order_item_id} 不存在")
+                effective_sku_id = int(req_it.sku_id) if req_it.sku_id is not None else int(o_item.sku_id)
+                if req_it.sku_id is not None and effective_sku_id != int(o_item.sku_id):
+                    custom_sku_ids.add(effective_sku_id)
                 shipped_qty = shipped_map.get(o_item.id, Decimal("0"))
-                remaining = Decimal(o_item.quantity) - shipped_qty
-                if req_it.quantity > remaining:
-                    raise BusinessError(
-                        f"包裹 {pkg_idx} 订单明细 {o_item.id} 发货数量超过剩余未发数量({remaining})"
-                    )
-                shipped_map[o_item.id] = shipped_qty + req_it.quantity
+                remaining = max(Decimal(o_item.quantity) - shipped_qty, Decimal("0"))
+                req_unit = (req_it.unit or "").strip()[:20]
+                fulfill_qty = self._calc_delivery_fulfill_qty(
+                    req_qty=req_it.quantity,
+                    req_unit=req_unit,
+                    effective_sku_id=effective_sku_id,
+                    o_item=o_item,
+                    explicit_fulfill=req_it.order_fulfill_qty,
+                    remaining=remaining,
+                    label_prefix=f"包裹 {pkg_idx} ",
+                )
+                shipped_map[o_item.id] = shipped_qty + fulfill_qty
                 pkg_items.append(
                     (
                         o_item,
+                        effective_sku_id,
                         req_it.quantity,
+                        req_unit,
+                        fulfill_qty,
                         req_it.drop_ship_cost_price,
                         (req_it.remark or "").strip(),
                     )
                 )
             package_plans.append((pkg, pkg_items))
+        self._validate_delivery_skus(company_id=company_id, sku_ids=custom_sku_ids)
 
         now = datetime.now().replace(microsecond=0)
         created_deliveries: list[DeliveryNote] = []
 
         try:
             total_shipping_cost = Decimal("0.00")
+            batch_sku_meta = self._load_sku_meta(
+                company_id=company_id,
+                sku_ids={
+                    actual_sku_id
+                    for _, pkg_items in package_plans
+                    for _, actual_sku_id, *_ in pkg_items
+                },
+            )
             for pkg, pkg_items in package_plans:
                 is_drop_ship = pkg.delivery_type == DeliveryType.DROP_SHIP
                 effective_wh_id = 0 if is_drop_ship else pkg.warehouse_id
@@ -1458,14 +1690,19 @@ class OrderService:
                 created_deliveries.append(delivery)
                 total_shipping_cost += Decimal(pkg.shipping_cost)
 
-                for o_item, ship_qty, drop_cost, item_remark in pkg_items:
+                for o_item, actual_sku_id, ship_qty, ship_unit, fulfill_qty, drop_cost, item_remark in pkg_items:
+                    sku_base_unit = batch_sku_meta.get(actual_sku_id, {}).get("base_unit", "")
+                    deduct_qty = self._convert_unit_qty(ship_qty, ship_unit, sku_base_unit)
                     dn_item = DeliveryItem(
                         company_id=company_id,
                         warehouse_id=effective_wh_id,
                         shop_id=order.shop_id,
                         delivery_id=delivery.id,
                         order_item_id=o_item.id,
+                        sku_id=actual_sku_id,
                         quantity=ship_qty,
+                        unit=ship_unit,
+                        order_fulfill_qty=fulfill_qty,
                         remark=item_remark,
                     )
                     db.session.add(dn_item)
@@ -1480,7 +1717,7 @@ class OrderService:
                                 order_item_id=o_item.id,
                                 delivery_item_id=dn_item.id,
                                 batch_id=None,
-                                quantity=ship_qty,
+                                quantity=deduct_qty,
                                 cost_price=drop_cost,
                             )
                         )
@@ -1488,8 +1725,8 @@ class OrderService:
                         slices = self.inventory_service.deduct_fefo(
                             company_id=company_id,
                             warehouse_id=effective_wh_id,
-                            sku_id=o_item.sku_id,
-                            qty=ship_qty,
+                            sku_id=actual_sku_id,
+                            qty=deduct_qty,
                             ref_type=InventoryRefType.ORDER.value,
                             ref_id=order.id,
                             operator_id=operator_id,
@@ -1516,7 +1753,10 @@ class OrderService:
             new_shipped_map = {
                 row[0]: Decimal(row[1] or Decimal("0"))
                 for row in db.session.execute(
-                    select(DeliveryItem.order_item_id, func.sum(DeliveryItem.quantity))
+                    select(
+                        DeliveryItem.order_item_id,
+                        func.sum(func.coalesce(DeliveryItem.order_fulfill_qty, DeliveryItem.quantity)),
+                    )
                     .join(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
                     .where(
                         DeliveryItem.company_id == company_id,
@@ -1526,7 +1766,7 @@ class OrderService:
                     .group_by(DeliveryItem.order_item_id)
                 ).all()
             }
-            all_shipped = all(
+            all_shipped = bool(payload.mark_completed) or all(
                 new_shipped_map.get(o_item.id, Decimal("0")) >= Decimal(o_item.quantity)
                 for o_item in order_items
             )
@@ -2224,6 +2464,7 @@ class OrderService:
                 sku_id=it.sku_id,
                 batch_id=it.batch_id,
                 quantity=it.quantity,
+                unit=(it.unit or "").strip()[:20],
                 sample_fee=Decimal(it.sample_fee or Decimal("0.00")).quantize(Decimal("0.01")),
             )
             db.session.add(s_item)
@@ -2254,12 +2495,17 @@ class OrderService:
         """Deduct sample goods from stock so 打样单与实物库存保持一致。"""
         if sample.warehouse_id <= 0:
             raise BusinessError("打样单寄出必须选择出库仓库，否则无法扣减库存")
+        smp_sku_meta = self._load_sku_meta(
+            company_id=company_id, sku_ids={int(it.sku_id) for it in payload.items}
+        )
         for it in payload.items:
+            base_u = smp_sku_meta.get(int(it.sku_id), {}).get("base_unit", "")
+            deduct_qty = self._convert_unit_qty(Decimal(it.quantity), it.unit, base_u)
             self.inventory_service.deduct_fefo(
                 company_id=company_id,
                 warehouse_id=sample.warehouse_id,
                 sku_id=it.sku_id,
-                qty=Decimal(it.quantity),
+                qty=deduct_qty,
                 ref_type=InventoryRefType.SAMPLE.value,
                 ref_id=sample.id,
                 operator_id=operator_id,
@@ -2371,12 +2617,17 @@ class OrderService:
                 ).all()
                 if sample.warehouse_id <= 0:
                     raise BusinessError("打样单寄出必须选择出库仓库，否则无法扣减库存")
+                smp_sku_meta = self._load_sku_meta(
+                    company_id=company_id, sku_ids={int(it.sku_id) for it in items}
+                )
                 for it in items:
+                    base_u = smp_sku_meta.get(int(it.sku_id), {}).get("base_unit", "")
+                    deduct_qty = self._convert_unit_qty(Decimal(it.quantity), it.unit, base_u)
                     self.inventory_service.deduct_fefo(
                         company_id=company_id,
                         warehouse_id=sample.warehouse_id,
                         sku_id=it.sku_id,
-                        qty=Decimal(it.quantity),
+                        qty=deduct_qty,
                         ref_type=InventoryRefType.SAMPLE.value,
                         ref_id=sample.id,
                         operator_id=ctx.employee_id if ctx else None,

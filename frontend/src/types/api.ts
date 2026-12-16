@@ -196,18 +196,184 @@ export interface CompanyContact {
 export interface Customer {
   id: number;
   company_id: number;
-  customer_type: number; // 1工厂 2个人
+  customer_type: number; // 1工厂 2个人 3公海客户
   customer_name: string;
   license_name: string;
   credit_code: string;
   contact_person: string;
   phone: string;
   level: "NORMAL" | "VIP" | "SVIP";
+  owner_shop_id?: number | null;
+  owner_shop_name?: string;
+  owner_employee_id?: number | null;
+  owner_employee_name?: string;
+  is_public_pool?: number;
+  interested_products?: string[];
+  follow_stage?: CustomerFollowStage;
+  last_follow_at?: string | null;
+  next_follow_at?: string | null;
+  is_follow_overdue?: boolean;
+  follow_overdue_days?: number;
+  settlement_type?: "PREPAID" | "MONTHLY";
+  monthly_due_day?: number;
+  credit_limit?: string;
+  unpaid_amount?: string;
+  available_credit?: string | null;
+  overdue_amount?: string;
+  overdue_count?: number;
+  has_overdue?: boolean;
+  is_over_limit?: boolean;
   order_count: number;
   status: number;
   created_at?: string;
   contacts?: CompanyContact[];
   shops?: Array<{ shop_id: number; shop_name: string; platform: string }>;
+}
+
+export type FollowUpType = "PHONE" | "WECHAT" | "QUOTE" | "SAMPLE" | "VISIT" | "PAYMENT" | "OTHER";
+export type CustomerFollowStage =
+  | "LEAD"
+  | "CONTACTING"
+  | "QUOTED"
+  | "SAMPLING"
+  | "NEGOTIATING"
+  | "WON"
+  | "LOST";
+
+export interface CustomerFollowUp {
+  id: number;
+  company_id: number;
+  customer_id: number;
+  customer_name?: string;
+  customer_is_public_pool?: number;
+  shop_id?: number | null;
+  shop_name?: string;
+  employee_id?: number | null;
+  employee_name?: string;
+  follow_type: FollowUpType;
+  stage: CustomerFollowStage;
+  content: string;
+  next_follow_at?: string | null;
+  next_plan?: string;
+  is_next_overdue?: boolean;
+  created_at?: string;
+}
+
+export interface CustomerTimelineEvent {
+  event_type: "FOLLOW_UP" | "SAMPLE" | "ORDER" | "POOL";
+  id: string;
+  follow_up_id?: number;
+  timestamp: string;
+  operator_name?: string;
+  follow_type?: FollowUpType;
+  stage?: CustomerFollowStage;
+  title?: string;
+  status?: string;
+  content: string;
+  next_follow_at?: string | null;
+  next_plan?: string;
+}
+
+export interface CustomerTimelineResponse {
+  customer: Customer;
+  events: CustomerTimelineEvent[];
+}
+
+export interface FollowUpEmployeeStat {
+  employee_id: number;
+  employee_name: string;
+  follow_up_count: number;
+  touched_customer_count: number;
+  new_customer_count: number;
+  quoted_or_sampling_count: number;
+  won_count: number;
+  release_count: number;
+  claim_count: number;
+  overdue_customer_count: number;
+  last_follow_at?: string | null;
+}
+
+export interface FollowUpSummaryResponse {
+  can_view_all: boolean;
+  start_date: string;
+  end_date: string;
+  overview: {
+    total_follow_ups: number;
+    touched_customers: number;
+    due_today_count: number;
+    overdue_count: number;
+    stale_7d_count: number;
+    new_customers_count: number;
+  };
+  employees: FollowUpEmployeeStat[];
+}
+
+export interface CustomerCreditSummary {
+  customer_id: number;
+  customer_name: string;
+  settlement_type: "PREPAID" | "MONTHLY";
+  monthly_due_day: number;
+  credit_limit: string;
+  unpaid_amount: string;
+  available_credit: string | null;
+  overdue_amount: string;
+  overdue_count: number;
+  has_overdue: boolean;
+  is_over_limit: boolean;
+}
+
+export interface MonthlyStatementOrderRow {
+  order_id: number;
+  order_no: string;
+  order_date: string;
+  order_status: string;
+  pay_status: number;
+  pay_amount: string;
+  refund_amount: string;
+  receivable_amount: string;
+  paid_amount: string;
+  unpaid_amount: string;
+  remark: string;
+}
+
+export interface MonthlyStatement {
+  id: number;
+  statement_no: string;
+  customer_id: number;
+  customer_name?: string;
+  monthly_due_day?: number;
+  credit_limit?: string;
+  period: string;
+  order_count: number;
+  total_amount: string;
+  refund_amount: string;
+  receivable_amount: string;
+  paid_amount: string;
+  unpaid_amount: string;
+  due_date: string;
+  status: "DRAFT" | "CONFIRMED" | "PARTIAL" | "SETTLED";
+  is_overdue?: boolean;
+  overdue_days?: number;
+  remark: string;
+  confirmed_at?: string | null;
+  settled_at?: string | null;
+  created_at?: string;
+  orders?: MonthlyStatementOrderRow[];
+}
+
+export interface MonthlyStatementListResponse {
+  items: MonthlyStatement[];
+  summary: {
+    total_unpaid: string;
+    total_overdue: string;
+    open_count: number;
+    overdue_count: number;
+  };
+  pagination: {
+    page: number;
+    page_size: number;
+    total: number;
+  };
 }
 
 export interface CrossShopStat {
@@ -417,6 +583,7 @@ export interface OrderItem {
   package_size?: string;
   base_unit?: string;
   quantity: string;
+  unit?: string;
   shipped_qty?: string;
   remaining_qty?: string;
   unit_price: string;
@@ -449,6 +616,9 @@ export interface OrderInfo {
   shipping_cost: string;
   order_status: "PAID" | "PARTIAL_DELIVERED" | "DELIVERED" | "FINISHED" | "CANCELLED";
   pay_status: number;
+  settlement_type?: "PREPAID" | "MONTHLY";
+  due_date?: string | null;
+  statement_id?: number | null;
   is_exclude_stat: number;
   remark: string;
   created_at: string;
@@ -483,6 +653,15 @@ export interface DeliveryItemDetail {
   package_size?: string;
   base_unit?: string;
   quantity: string;
+  unit?: string;
+  order_fulfill_qty?: string | null;
+  order_sku_id?: number | null;
+  order_sku_code?: string;
+  order_product_name?: string;
+  order_package_size?: string;
+  order_item_quantity?: string | null;
+  order_item_unit?: string;
+  is_substituted?: boolean;
   remark?: string;
   batches?: DeliveryBatchSlice[];
   batch_nos?: string;
@@ -558,6 +737,7 @@ export interface SampleItem {
   base_unit?: string;
   batch_id: number | null;
   quantity: string;
+  unit?: string;
   sample_fee?: string;
 }
 

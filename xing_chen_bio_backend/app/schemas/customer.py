@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from pydantic import Field, field_validator, model_validator
 
-from app.core.constants import ContactRelType, CustomerLevel, CustomerType, TaxpayerType
+from app.core.constants import (
+    ContactRelType,
+    CustomerFollowStage,
+    CustomerLevel,
+    CustomerType,
+    FollowUpType,
+    SettlementType,
+    TaxpayerType,
+)
 from app.schemas.base import AppSchema, PaginationQuery
 
 
@@ -32,6 +40,30 @@ class CompanyContactCreateSchema(CompanyContactInput):
     rel_id: int
 
 
+def _normalize_interested_products(value: object) -> list[str]:
+    if value is None or value == "":
+        return []
+    raw_items: list[str]
+    if isinstance(value, str):
+        raw_items = [part.strip() for part in value.replace("，", ",").split(",")]
+    elif isinstance(value, list):
+        raw_items = [str(item).strip() for item in value]
+    else:
+        raise ValueError("客户关注的商品必须为字符串列表")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        if not item:
+            continue
+        item = item[:80]
+        if item not in seen:
+            seen.add(item)
+            cleaned.append(item)
+        if len(cleaned) >= 50:
+            break
+    return cleaned
+
+
 class CustomerCreateSchema(AppSchema):
     customer_type: CustomerType = CustomerType.FACTORY
     customer_name: str = Field(..., min_length=1, max_length=255)
@@ -40,7 +72,25 @@ class CustomerCreateSchema(AppSchema):
     contact_person: str = ""
     phone: str = ""
     level: CustomerLevel = CustomerLevel.NORMAL
+    owner_shop_id: int | None = Field(default=None, ge=1, description="归属店铺ID，留空默认当前账号所属店铺")
+    is_public_pool: int | None = Field(default=None, ge=0, le=1, description="是否公海客户（0否/1是）")
+    interested_products: list[str] = Field(default_factory=list, description="客户关注的商品列表")
+    settlement_type: SettlementType = SettlementType.PREPAID
+    monthly_due_day: int = Field(default=15, ge=1, le=31, description="月结次月结清日（1-31，31表示次月底）")
+    credit_limit: Decimal = Field(default=Decimal("0.00"), ge=0, description="信用额度，0表示不限")
     contacts: list[CompanyContactInput] = Field(default_factory=list)
+
+    @field_validator("owner_shop_id", mode="before")
+    @classmethod
+    def _normalize_create_owner_shop_id(cls, value):
+        if value in ("", None, 0, "0"):
+            return None
+        return value
+
+    @field_validator("interested_products", mode="before")
+    @classmethod
+    def _validate_create_interested_products(cls, value):
+        return _normalize_interested_products(value)
 
     @model_validator(mode="after")
     def _validate_factory_required_fields(self) -> CustomerCreateSchema:
@@ -67,7 +117,39 @@ class CustomerUpdateSchema(AppSchema):
     contact_person: str | None = None
     phone: str | None = None
     level: CustomerLevel | None = None
+    owner_shop_id: int | None = Field(default=None, ge=0)
+    is_public_pool: int | None = Field(default=None, ge=0, le=1)
+    interested_products: list[str] | None = None
+    settlement_type: SettlementType | None = None
+    monthly_due_day: int | None = Field(default=None, ge=1, le=31)
+    credit_limit: Decimal | None = Field(default=None, ge=0)
     status: int | None = Field(default=None, ge=0, le=1)
+
+    @field_validator("owner_shop_id", mode="before")
+    @classmethod
+    def _normalize_update_owner_shop_id(cls, value):
+        if value == "":
+            return 0
+        return value
+
+    @field_validator("interested_products", mode="before")
+    @classmethod
+    def _validate_update_interested_products(cls, value):
+        if value is None:
+            return None
+        return _normalize_interested_products(value)
+
+
+class CustomerClaimSchema(AppSchema):
+    shop_id: int | None = Field(default=None, ge=1, description="认领归属店铺ID，留空默认当前账号所属店铺")
+    customer_type: CustomerType | None = Field(default=None, description="认领后客户类型（默认个人客户或保留原类型）")
+
+    @field_validator("shop_id", mode="before")
+    @classmethod
+    def _normalize_claim_shop_id(cls, value):
+        if value in ("", None, 0, "0"):
+            return None
+        return value
 
 
 class CustomerShopBindSchema(AppSchema):
@@ -81,8 +163,54 @@ class CustomerMergeSchema(AppSchema):
 
 class CustomerQuerySchema(PaginationQuery):
     customer_type: int | None = None
+    pool_scope: str | None = None  # ALL / PRIVATE / PUBLIC
+    owner_shop_id: int | None = None
     level: str | None = None
+    follow_stage: str | None = None
+    follow_status: str | None = None  # DUE_TODAY / OVERDUE / STALE_7D / NO_FOLLOW
+    settlement_type: str | None = None
     status: int | None = None
+
+
+class CustomerFollowUpCreateSchema(AppSchema):
+    follow_type: FollowUpType = FollowUpType.WECHAT
+    stage: CustomerFollowStage = CustomerFollowStage.CONTACTING
+    content: str = Field(..., min_length=1, max_length=2000, description="本次沟通纪要")
+    next_follow_at: datetime | None = Field(default=None, description="下次计划跟进时间")
+    next_plan: str = Field(default="", max_length=500, description="下一步行动计划")
+    interested_products: list[str] | None = Field(default=None, description="顺带更新客户关注商品（可选）")
+
+    @field_validator("content")
+    @classmethod
+    def _validate_content(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("请填写本次跟进沟通内容")
+        return cleaned
+
+    @field_validator("next_follow_at", mode="before")
+    @classmethod
+    def _normalize_next_follow_at(cls, value):
+        if value in ("", None):
+            return None
+        return value
+
+    @field_validator("interested_products", mode="before")
+    @classmethod
+    def _validate_followup_products(cls, value):
+        if value is None:
+            return None
+        return _normalize_interested_products(value)
+
+
+class FollowUpQuerySchema(PaginationQuery):
+    customer_id: int | None = None
+    employee_id: int | None = None
+    shop_id: int | None = None
+    follow_type: str | None = None
+    stage: str | None = None
+    start_date: date | None = None
+    end_date: date | None = None
 
 
 class SupplierCreateSchema(AppSchema):

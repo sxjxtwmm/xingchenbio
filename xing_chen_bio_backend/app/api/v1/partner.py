@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from flask import Blueprint, g, request
 
 from app.core.constants import ContactRelType
@@ -18,11 +20,14 @@ from app.core.response import ok, paginate
 from app.schemas.customer import (
     CompanyContactInput,
     CompanyContactUpdateSchema,
+    CustomerClaimSchema,
     CustomerCreateSchema,
+    CustomerFollowUpCreateSchema,
     CustomerMergeSchema,
     CustomerQuerySchema,
     CustomerShopBindSchema,
     CustomerUpdateSchema,
+    FollowUpQuerySchema,
     SupplierCreateSchema,
     SupplierQuerySchema,
     SupplierQuoteBatchCreateSchema,
@@ -44,7 +49,9 @@ _service = CustomerService()
 @require_perm("customer:write")
 @validate_body(CustomerCreateSchema)
 def create_customer():
-    data = _service.create_customer(company_id=get_company_id(), payload=g.body)
+    data = _service.create_customer(
+        company_id=get_company_id(), payload=g.body, ctx=get_context()
+    )
     return ok(data, status_code=201)
 
 
@@ -53,14 +60,20 @@ def create_customer():
 @validate_query(CustomerQuerySchema)
 def list_customers():
     query: CustomerQuerySchema = g.query
-    items, total = _service.list_customers(company_id=get_company_id(), query=query)
+    items, total = _service.list_customers(
+        company_id=get_company_id(), query=query, ctx=get_context()
+    )
     return paginate(items, total=total, page=query.page, page_size=query.page_size)
 
 
 @bp.get("/customers/<int:customer_id>")
 @require_auth
 def get_customer(customer_id: int):
-    return ok(_service.get_customer_detail(company_id=get_company_id(), customer_id=customer_id))
+    return ok(
+        _service.get_customer_detail(
+            company_id=get_company_id(), customer_id=customer_id, ctx=get_context()
+        )
+    )
 
 
 @bp.put("/customers/<int:customer_id>")
@@ -68,16 +81,112 @@ def get_customer(customer_id: int):
 @validate_body(CustomerUpdateSchema)
 def update_customer(customer_id: int):
     data = _service.update_customer(
-        company_id=get_company_id(), customer_id=customer_id, payload=g.body
+        company_id=get_company_id(),
+        customer_id=customer_id,
+        payload=g.body,
+        ctx=get_context(),
     )
     return ok(data)
+
+
+@bp.post("/customers/<int:customer_id>/release")
+@require_perm("customer:write")
+def release_customer_to_pool(customer_id: int):
+    data = _service.release_customer_to_pool(
+        company_id=get_company_id(), customer_id=customer_id, ctx=get_context()
+    )
+    return ok(data, message="客户已释放至公海")
+
+
+@bp.post("/customers/<int:customer_id>/claim")
+@require_perm("customer:write")
+@validate_body(CustomerClaimSchema)
+def claim_customer_from_pool(customer_id: int):
+    data = _service.claim_customer_from_pool(
+        company_id=get_company_id(),
+        customer_id=customer_id,
+        payload=g.body,
+        ctx=get_context(),
+    )
+    return ok(data, message="已认领公海客户")
 
 
 @bp.delete("/customers/<int:customer_id>")
 @require_perm("customer:write")
 def delete_customer(customer_id: int):
-    _service.delete_customer(company_id=get_company_id(), customer_id=customer_id)
+    _service.delete_customer(
+        company_id=get_company_id(), customer_id=customer_id, ctx=get_context()
+    )
     return ok(message="客户已删除")
+
+
+# --- Customer Follow-Ups, Timeline & Supervision ---
+
+
+@bp.post("/customers/<int:customer_id>/follow-ups")
+@require_perm("customer:write")
+@validate_body(CustomerFollowUpCreateSchema)
+def create_customer_follow_up(customer_id: int):
+    data = _service.create_follow_up(
+        company_id=get_company_id(),
+        customer_id=customer_id,
+        payload=g.body,
+        ctx=get_context(),
+    )
+    return ok(data, status_code=201)
+
+
+@bp.get("/customers/<int:customer_id>/timeline")
+@require_auth
+def get_customer_timeline(customer_id: int):
+    data = _service.get_customer_timeline(
+        company_id=get_company_id(),
+        customer_id=customer_id,
+        ctx=get_context(),
+    )
+    return ok(data)
+
+
+@bp.get("/follow-ups")
+@require_auth
+@validate_query(FollowUpQuerySchema)
+def list_follow_ups():
+    query: FollowUpQuerySchema = g.query
+    items, total = _service.list_follow_ups(
+        company_id=get_company_id(),
+        query=query,
+        ctx=get_context(),
+    )
+    return paginate(items, total=total, page=query.page, page_size=query.page_size)
+
+
+@bp.get("/follow-ups/summary")
+@require_auth
+def get_follow_up_summary():
+    start_raw = request.args.get("start_date")
+    end_raw = request.args.get("end_date")
+    shop_id = request.args.get("shop_id", type=int)
+    start_d = date.fromisoformat(start_raw) if start_raw else None
+    end_d = date.fromisoformat(end_raw) if end_raw else None
+    data = _service.get_follow_up_summary(
+        company_id=get_company_id(),
+        start_date=start_d,
+        end_date=end_d,
+        shop_id=shop_id,
+        ctx=get_context(),
+    )
+    return ok(data)
+
+
+@bp.delete("/follow-ups/<int:follow_up_id>")
+@require_perm("customer:write")
+def delete_follow_up(follow_up_id: int):
+    _service.delete_follow_up(
+        company_id=get_company_id(),
+        follow_up_id=follow_up_id,
+        ctx=get_context(),
+    )
+    return ok(message="跟进记录已删除")
 
 
 # --- Contacts (`company_contact`) ---
@@ -165,6 +274,14 @@ def customer_cross_shop_stats(customer_id: int):
         include_brush=include_brush,
     )
     return ok(data)
+
+
+@bp.get("/customers/<int:customer_id>/credit-summary")
+@require_auth
+def customer_credit_summary(customer_id: int):
+    return ok(
+        _service.get_customer_credit_summary(company_id=get_company_id(), customer_id=customer_id)
+    )
 
 
 @bp.post("/customers/merge")

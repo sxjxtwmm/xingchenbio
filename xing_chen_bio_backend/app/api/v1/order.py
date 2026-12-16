@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from datetime import date
 
-from flask import Blueprint, g, request
+from io import BytesIO
+
+from flask import Blueprint, g, request, send_file
 
 from app.core.context import get_company_id, get_context, get_employee_id
 from app.core.decorators import (
@@ -18,6 +20,9 @@ from app.core.response import ok, paginate
 from app.schemas.order import (
     BrushCostCreateSchema,
     BrushCostQuerySchema,
+    MonthlyStatementGenerateSchema,
+    MonthlyStatementQuerySchema,
+    MonthlyStatementSettleSchema,
     OrderCreateSchema,
     OrderQuerySchema,
     OrderUpdateSchema,
@@ -29,6 +34,7 @@ from app.schemas.order import (
 )
 from app.services.finance_service import FinanceService
 from app.services.order_service import OrderService
+from app.utils.excel_util import render_statement_excel
 
 bp = Blueprint("order", __name__, url_prefix="/orders")
 _order_service = OrderService()
@@ -46,6 +52,7 @@ def create_order():
         company_id=get_company_id(),
         payload=g.body,
         operator_employee_id=get_employee_id(),
+        ctx=get_context(),
     )
     return ok(data, status_code=201)
 
@@ -218,4 +225,99 @@ def settle_brush_cost(cost_id: int):
     return ok(
         _finance_service.settle_brush_cost(company_id=get_company_id(), cost_id=cost_id),
         message="刷单费用已结算",
+    )
+
+
+# --- Monthly Statements (月结对账单与批量核销) ---
+
+
+@bp.post("/statements/generate")
+@require_perm("finance:write")
+@validate_body(MonthlyStatementGenerateSchema)
+def generate_monthly_statements():
+    data = _finance_service.generate_monthly_statements(
+        company_id=get_company_id(), payload=g.body
+    )
+    return ok(data, message=f"已生成 {data['count']} 张月结对账单", status_code=201)
+
+
+@bp.get("/statements")
+@require_any_perm("finance:read", "finance:write")
+@validate_query(MonthlyStatementQuerySchema)
+def list_monthly_statements():
+    query: MonthlyStatementQuerySchema = g.query
+    items, total, summary = _finance_service.list_monthly_statements(
+        company_id=get_company_id(), query=query
+    )
+    return ok(
+        {
+            "items": items,
+            "summary": summary,
+            "pagination": {
+                "page": query.page,
+                "page_size": query.page_size,
+                "total": total,
+            },
+        }
+    )
+
+
+@bp.get("/statements/<int:statement_id>")
+@require_any_perm("finance:read", "finance:write")
+def get_monthly_statement(statement_id: int):
+    return ok(
+        _finance_service.get_monthly_statement_detail(
+            company_id=get_company_id(), statement_id=statement_id
+        )
+    )
+
+
+@bp.patch("/statements/<int:statement_id>/confirm")
+@require_perm("finance:write")
+def confirm_monthly_statement(statement_id: int):
+    return ok(
+        _finance_service.confirm_monthly_statement(
+            company_id=get_company_id(), statement_id=statement_id
+        ),
+        message="月结账单已确认",
+    )
+
+
+@bp.post("/statements/<int:statement_id>/settle")
+@require_perm("finance:write")
+@validate_body(MonthlyStatementSettleSchema)
+def settle_monthly_statement(statement_id: int):
+    data = _finance_service.settle_monthly_statement(
+        company_id=get_company_id(), statement_id=statement_id, payload=g.body
+    )
+    return ok(data, message="月结收款已核销")
+
+
+@bp.get("/statements/<int:statement_id>/export")
+@require_any_perm("finance:read", "finance:write", "report:read")
+def export_monthly_statement(statement_id: int):
+    detail = _finance_service.get_monthly_statement_detail(
+        company_id=get_company_id(), statement_id=statement_id
+    )
+    records = [
+        {
+            "order_no": r["order_no"],
+            "order_date": r["order_date"],
+            "receivable_amount": float(r["receivable_amount"]),
+            "paid_amount": float(r["paid_amount"]),
+            "unpaid_amount": float(r["unpaid_amount"]),
+            "remark": r["remark"],
+        }
+        for r in detail["orders"]
+    ]
+    excel_bytes = render_statement_excel(
+        detail.get("customer_name") or f"客户#{detail['customer_id']}",
+        detail["period"],
+        records,
+    )
+    return send_file(
+        BytesIO(excel_bytes),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name=f"{detail['statement_no']}_{detail['period']}.xlsx",
     )

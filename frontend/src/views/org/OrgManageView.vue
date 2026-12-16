@@ -69,6 +69,7 @@
               v-model="shopEntityFilter"
               placeholder="所属公司主体"
               clearable
+              :value-on-clear="undefined"
               filterable
               style="width: 220px"
               @change="loadShops"
@@ -333,6 +334,7 @@
             v-model="shopForm.entity_id"
             placeholder="请选择归属公司主体（可搜索）"
             clearable
+            :value-on-clear="undefined"
             filterable
             style="width: 100%"
           >
@@ -579,7 +581,7 @@ async function loadEntities() {
 
 async function loadShops() {
   shops.value = await orgApi.listShops({
-    entity_id: shopEntityFilter.value,
+    entity_id: shopEntityFilter.value || undefined,
     taxpayer_type: shopTaxpayerFilter.value || undefined,
   });
 }
@@ -710,7 +712,7 @@ async function submitShop() {
   try {
     if (editingShopId.value) {
       await orgApi.updateShop(editingShopId.value, {
-        entity_id: shopForm.entity_id ?? 0,
+        entity_id: shopForm.entity_id ? Number(shopForm.entity_id) : 0,
         shop_name: shopForm.shop_name.trim(),
         platform: shopForm.platform,
         shop_url: shopForm.shop_url.trim(),
@@ -718,7 +720,7 @@ async function submitShop() {
       ElMessage.success("店铺已更新");
     } else {
       await orgApi.createShop({
-        entity_id: shopForm.entity_id,
+        entity_id: shopForm.entity_id ? Number(shopForm.entity_id) : undefined,
         shop_name: shopForm.shop_name.trim(),
         platform: shopForm.platform,
         shop_url: shopForm.shop_url.trim(),

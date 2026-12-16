@@ -97,7 +97,7 @@ RNG = random.Random(20261201)
 # ---------------------------------------------------------------------------
 
 EMPLOYEES: list[tuple[str, str]] = [
-    ("陈星辰", "13800138000"),
+    ("陈星尘", "13800138000"),
     ("李思远", "13800138001"),
     ("王梦琪", "13800138002"),
     ("赵文博", "13800138003"),
@@ -109,7 +109,7 @@ EMPLOYEES: list[tuple[str, str]] = [
 
 # (username, password, employee_name, is_super_admin, data_scope, role_code)
 USERS: list[tuple[str, str, str, int, str, str]] = [
-    ("admin", ADMIN_PASSWORD, "陈星辰", 1, DataScope.COMPANY.value, "ADMIN"),
+    ("admin", ADMIN_PASSWORD, "陈星尘", 1, DataScope.COMPANY.value, "ADMIN"),
     ("lisiyuan", "sales123", "李思远", 0, DataScope.SHOP.value, "SALES"),
     ("wangmengqi", "sales123", "王梦琪", 0, DataScope.SHOP.value, "SALES"),
     ("wujiahao", "sales123", "吴嘉豪", 0, DataScope.SHOP.value, "SALES"),
@@ -537,9 +537,9 @@ def seed_demo(reset: bool = False) -> None:
         company_code=COMPANY_CODE,
         company_name=COMPANY_NAME,
         short_name="星晨生物",
-        contact_person="陈星辰",
+        contact_person="陈星尘",
         contact_phone="13800138000",
-        legal_person="陈星辰",
+        legal_person="陈星尘",
         address="上海市浦东新区张江高科技园区碧波路 690 号",
         tax_no="91310115MA1K4X8X2Y",
         status=1,

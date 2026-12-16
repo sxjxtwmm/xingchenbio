@@ -11,7 +11,6 @@
         <span class="brand-mark" aria-hidden="true">✦</span>
         <span class="brand-copy">
           <span class="brand-name" title="山西星尘生物科技有限公司">山西星尘生物科技有限公司</span>
-          <span class="brand-caption">原料贸易 ERP</span>
         </span>
       </RouterLink>
       <button class="nav-toggle mobile-close" type="button" aria-label="关闭导航" @click="closeMobileNav">
@@ -157,8 +156,9 @@ const allMenuGroups: Array<{ title: string; items: NavMenuItem[] }> = [
   {
     title: "交易与履约",
     items: [
-      { path: "/orders", title: "销售订单", icon: "Tickets" },
-      { path: "/fulfillment", title: "发退货与打样", icon: "Van" },
+      { path: "/orders", title: "订单与打样", icon: "Tickets" },
+      { path: "/samples", title: "客户打样", icon: "DocumentChecked" },
+      { path: "/fulfillment", title: "发退货管理", icon: "Van" },
       { path: "/inventory", title: "批次库存与效期", icon: "Box" },
       {
         path: "/purchases",
@@ -172,6 +172,7 @@ const allMenuGroups: Array<{ title: string; items: NavMenuItem[] }> = [
     title: "基础资料",
     items: [
       { path: "/customers", title: "客户管理", icon: "UserFilled" },
+      { path: "/follow-ups", title: "客户跟进", icon: "ChatDotRound" },
       { path: "/suppliers", title: "供应商与报价", icon: "OfficeBuilding" },
       { path: "/products", title: "原料商品库", icon: "Goods" },
     ],

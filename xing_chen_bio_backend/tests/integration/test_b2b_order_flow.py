@@ -13,12 +13,12 @@ def test_end_to_end_b2b_erp_flow(client, auth_headers):
     shop_1688 = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "星辰1688旗舰店", "platform": "1688"},
+        json={"shop_name": "星尘1688旗舰店", "platform": "1688"},
     ).get_json()["data"]
     shop_tmall = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "星辰天猫原料店", "platform": "TMALL"},
+        json={"shop_name": "星尘天猫原料店", "platform": "TMALL"},
     ).get_json()["data"]
     wh = client.post(
         "/api/v1/org/warehouses",

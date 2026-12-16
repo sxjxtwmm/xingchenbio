@@ -60,7 +60,7 @@
       </el-tab-pane>
 
       <!-- Sales Cost Catalog Tab -->
-      <el-tab-pane label="销售成本底价表（看成本自主加价）" name="cost">
+      <el-tab-pane label="销售成本底价表" name="cost">
         <div class="page-toolbar">
           <div class="page-toolbar-left">
             <el-input

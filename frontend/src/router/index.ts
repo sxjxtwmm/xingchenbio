@@ -24,13 +24,19 @@ const routes: RouteRecordRaw[] = [
         path: "orders",
         name: "Orders",
         component: () => import("@/views/order/OrderListView.vue"),
-        meta: { title: "销售订单", icon: "Tickets" },
+        meta: { title: "订单与打样", icon: "Tickets" },
+      },
+      {
+        path: "samples",
+        name: "Samples",
+        component: () => import("@/views/order/SampleListView.vue"),
+        meta: { title: "客户打样", icon: "DocumentChecked" },
       },
       {
         path: "fulfillment",
         name: "Fulfillment",
         component: () => import("@/views/fulfillment/FulfillmentView.vue"),
-        meta: { title: "发退货与打样", icon: "Van" },
+        meta: { title: "发退货管理", icon: "Van" },
       },
       {
         path: "inventory",
@@ -53,6 +59,12 @@ const routes: RouteRecordRaw[] = [
         name: "Customers",
         component: () => import("@/views/partner/CustomerListView.vue"),
         meta: { title: "客户管理", icon: "UserFilled" },
+      },
+      {
+        path: "follow-ups",
+        name: "CustomerFollowUps",
+        component: () => import("@/views/partner/CustomerFollowUpView.vue"),
+        meta: { title: "客户跟进", icon: "ChatDotRound" },
       },
       {
         path: "suppliers",

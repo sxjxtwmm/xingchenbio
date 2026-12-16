@@ -55,6 +55,13 @@ class ShopCreateSchema(AppSchema):
     platform: PlatformType = PlatformType.OFFLINE
     shop_url: str = ""
 
+    @field_validator("entity_id", mode="before")
+    @classmethod
+    def _normalize_create_entity_id(cls, value):
+        if value in ("", None, 0, "0"):
+            return None
+        return value
+
 
 class ShopUpdateSchema(AppSchema):
     entity_id: int | None = Field(default=None, ge=0)
@@ -62,6 +69,13 @@ class ShopUpdateSchema(AppSchema):
     platform: PlatformType | None = None
     shop_url: str | None = None
     status: int | None = Field(default=None, ge=0, le=1)
+
+    @field_validator("entity_id", mode="before")
+    @classmethod
+    def _normalize_update_entity_id(cls, value):
+        if value == "":
+            return 0
+        return value
 
 
 class WarehouseCreateSchema(AppSchema):

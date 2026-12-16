@@ -1,6 +1,8 @@
 import { http } from "@/utils/request";
 import type {
   BrushOrderCost,
+  MonthlyStatement,
+  MonthlyStatementListResponse,
   OrderInfo,
   OrderPayment,
   PaginatedData,
@@ -37,4 +39,16 @@ export const orderApi = {
     http.post<BrushOrderCost>("/orders/brush-costs", data),
   settleBrushCost: (id: number) =>
     http.patch<BrushOrderCost>(`/orders/brush-costs/${id}/settle`),
+
+  generateStatements: (data: { period: string; customer_id?: number; remark?: string }) =>
+    http.post<{ count: number; statements: MonthlyStatement[] }>("/orders/statements/generate", data),
+  listStatements: (params?: Record<string, unknown>) =>
+    http.get<MonthlyStatementListResponse>("/orders/statements", params),
+  getStatement: (id: number) => http.get<MonthlyStatement>(`/orders/statements/${id}`),
+  confirmStatement: (id: number) =>
+    http.patch<MonthlyStatement>(`/orders/statements/${id}/confirm`),
+  settleStatement: (id: number, data: Record<string, unknown>) =>
+    http.post<MonthlyStatement>(`/orders/statements/${id}/settle`, data),
+  exportStatement: (id: number, filename: string) =>
+    http.download(`/orders/statements/${id}/export`, filename),
 };

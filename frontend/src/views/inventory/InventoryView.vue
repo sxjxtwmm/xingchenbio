@@ -121,70 +121,227 @@
       </el-tab-pane>
     </el-tabs>
 
-    <!-- Inbound Dialog -->
-    <el-dialog v-model="inboundDialog" title="手动批次入库" width="520px">
-      <el-form :model="inboundForm" label-width="105px">
-        <el-form-item label="入库类型" required>
-          <el-select v-model="inboundForm.inbound_type" style="width: 100%" @change="refreshInboundPreview">
-            <el-option label="CG - 采购入库" value="CG" />
-            <el-option label="XT - 调拨入库" value="XT" />
-            <el-option label="TH - 退货入库" value="TH" />
-            <el-option label="SC - 生产投料回库" value="SC" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="仓库" required>
-          <el-select v-model="inboundForm.warehouse_id" placeholder="请选择仓库" style="width: 100%" @change="refreshInboundPreview">
-            <el-option
-              v-for="w in appStore.warehouses"
-              :key="w.id"
-              :label="`${w.warehouse_code} · ${w.warehouse_name}`"
-              :value="w.id"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="预计入库单号">
-          <el-tag type="primary" class="mono" style="font-size: 13px">
-            {{ inboundNoPreview || "选择仓库后自动预览" }}
-          </el-tag>
-          <div style="font-size: 11px; color: var(--xc-text-muted); margin-top: 2px">
-            格式：入库类型码 + 日期(8位) - 仓库编码 - 当日4位流水（次日重置从 0001 开始）
-          </div>
-        </el-form-item>
-        <el-form-item label="原料 SKU" required>
-          <el-select v-model="inboundForm.sku_id" filterable placeholder="搜索选择原料 SKU" style="width: 100%">
-            <el-option
-              v-for="s in skuOptions"
-              :key="s.sku_id"
-              :label="`${s.sku_code} · ${s.product_name}${s.package_size ? ` (${s.package_size})` : ''}`"
-              :value="s.sku_id"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="供应商" required>
-          <el-select v-model="inboundForm.supplier_id" placeholder="请选择供应商" filterable style="width: 100%">
-            <el-option
-              v-for="s in appStore.suppliers"
-              :key="s.id"
-              :label="s.supplier_code ? `${s.supplier_code} · ${s.supplier_name}` : s.supplier_name"
-              :value="s.id"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="原料批次号">
-          <el-input v-model="inboundForm.batch_no" placeholder="选填，可填厂家批号；留空自动生成 LOT20261202-0001" />
-        </el-form-item>
-        <el-form-item label="入库数量" required><el-input-number v-model="inboundForm.qty" :min="0.0001" style="width: 100%" /></el-form-item>
-        <el-form-item label="入库单价"><el-input-number v-model="inboundForm.purchase_price" :min="0" :precision="4" style="width: 100%" /></el-form-item>
-        <el-form-item label="生产日期">
-          <el-date-picker v-model="inboundForm.production_date" type="date" value-format="YYYY-MM-DD" placeholder="选填，批次生产日期" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="有效期至">
-          <el-date-picker v-model="inboundForm.expire_date" type="date" value-format="YYYY-MM-DD" placeholder="选填，保质期到期日" style="width: 100%" />
-        </el-form-item>
+    <!-- Inbound Dialog (Multi-SKU & Multi-Supplier) -->
+    <el-dialog v-model="inboundDialog" title="手动批次入库（支持多 SKU / 多供应商）" width="1060px" top="5vh">
+      <el-form :model="inboundForm" label-width="95px">
+        <el-row :gutter="12">
+          <el-col :span="8">
+            <el-form-item label="入库类型" required>
+              <el-select v-model="inboundForm.inbound_type" style="width: 100%" @change="refreshInboundPreview">
+                <el-option label="CG - 采购入库" value="CG" />
+                <el-option label="XT - 调拨入库" value="XT" />
+                <el-option label="TH - 退货入库" value="TH" />
+                <el-option label="SC - 生产投料回库" value="SC" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+            <el-form-item label="目标仓库" required>
+              <el-select v-model="inboundForm.warehouse_id" placeholder="请选择仓库" style="width: 100%" @change="refreshInboundPreview">
+                <el-option
+                  v-for="w in appStore.warehouses"
+                  :key="w.id"
+                  :label="`${w.warehouse_code} · ${w.warehouse_name}`"
+                  :value="w.id"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+            <el-form-item label="预计入库单号">
+              <el-tag type="primary" class="mono" style="font-size: 13px">
+                {{ inboundNoPreview || "选择仓库后自动预览" }}
+              </el-tag>
+            </el-form-item>
+          </el-col>
+        </el-row>
+
+        <el-row :gutter="12">
+          <el-col :span="8">
+            <el-form-item label="默认供应商">
+              <el-select
+                v-model="inboundForm.default_supplier_id"
+                placeholder="选填，新增行自动带入"
+                filterable
+                clearable
+                style="width: 100%"
+              >
+                <el-option
+                  v-for="s in appStore.suppliers"
+                  :key="s.id"
+                  :label="s.supplier_code ? `${s.supplier_code} · ${s.supplier_name}` : s.supplier_name"
+                  :value="s.id"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="16">
+            <el-form-item label="整单备注">
+              <el-input v-model="inboundForm.remark" placeholder="选填，同一入库单下每条明细均可独立选择不同供应商与批次号" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+
+        <div class="inbound-items-header">
+          <span class="inbound-items-title">
+            入库原料明细
+            <el-tag size="small" type="info" effect="plain" style="margin-left: 6px">
+              共 {{ inboundForm.items.length }} 条
+            </el-tag>
+            <el-tag v-if="inboundSupplierCount > 0" size="small" type="success" effect="plain" style="margin-left: 6px">
+              {{ inboundSupplierCount }} 家供应商
+            </el-tag>
+          </span>
+          <el-button type="primary" plain size="small" icon="Plus" @click="openInboundSkuPickerMultiple">
+            从原料库选择 / 批量添加 SKU
+          </el-button>
+        </div>
+
+        <el-table :data="inboundForm.items" size="small" border style="margin-bottom: 10px" max-height="360">
+          <template #empty>
+            <div class="inbound-items-empty">
+              <span>暂未选择入库原料，支持按品名分组批量勾选多个 SKU，并为每行指定不同供应商</span>
+              <el-button type="primary" size="small" icon="Plus" @click="openInboundSkuPickerMultiple">
+                选择原料 SKU
+              </el-button>
+            </div>
+          </template>
+
+          <el-table-column label="已选原料 / SKU *" min-width="210">
+            <template #default="{ row, $index }">
+              <div v-if="row.sku_id" class="selected-sku-cell">
+                <div class="selected-sku-top">
+                  <strong class="selected-sku-name">
+                    {{ inboundSkuById(row.sku_id)?.product_name || appStore.skuLabel(row.sku_id) }}
+                  </strong>
+                  <el-tag size="small" effect="plain">
+                    {{ inboundSkuById(row.sku_id)?.package_size || "-" }}
+                  </el-tag>
+                </div>
+                <div class="selected-sku-sub">
+                  <span class="mono">{{ inboundSkuById(row.sku_id)?.sku_code || `SKU#${row.sku_id}` }}</span>
+                  <el-button link type="primary" size="small" @click="openInboundSkuPickerSingle($index)">
+                    更换
+                  </el-button>
+                </div>
+              </div>
+              <el-button v-else link type="primary" size="small" @click="openInboundSkuPickerSingle($index)">
+                + 选择原料 SKU
+              </el-button>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="供应商 *" min-width="170">
+            <template #default="{ row }">
+              <el-select
+                v-model="row.supplier_id"
+                placeholder="选择供应商"
+                filterable
+                size="small"
+                style="width: 100%"
+              >
+                <el-option
+                  v-for="s in appStore.suppliers"
+                  :key="s.id"
+                  :label="s.supplier_code ? `${s.supplier_code} · ${s.supplier_name}` : s.supplier_name"
+                  :value="s.id"
+                />
+              </el-select>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="原料批次号" width="140">
+            <template #default="{ row }">
+              <el-input v-model="row.batch_no" size="small" placeholder="留空自动生成 LOT" />
+            </template>
+          </el-table-column>
+
+          <el-table-column label="入库数量 *" width="110">
+            <template #default="{ row }">
+              <el-input-number
+                v-model="row.qty"
+                :min="0.0001"
+                :precision="4"
+                size="small"
+                controls-position="right"
+                style="width: 90px"
+              />
+            </template>
+          </el-table-column>
+
+          <el-table-column label="入库单价 (¥)" width="120">
+            <template #default="{ row }">
+              <el-input-number
+                v-model="row.purchase_price"
+                :min="0"
+                :precision="4"
+                size="small"
+                controls-position="right"
+                style="width: 100px"
+              />
+            </template>
+          </el-table-column>
+
+          <el-table-column label="生产 / 有效期" width="150">
+            <template #default="{ row }">
+              <div style="display: flex; flex-direction: column; gap: 4px">
+                <el-date-picker
+                  v-model="row.production_date"
+                  type="date"
+                  size="small"
+                  value-format="YYYY-MM-DD"
+                  placeholder="生产日期"
+                  style="width: 128px"
+                />
+                <el-date-picker
+                  v-model="row.expire_date"
+                  type="date"
+                  size="small"
+                  value-format="YYYY-MM-DD"
+                  placeholder="有效期至"
+                  style="width: 128px"
+                />
+              </div>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="操作" width="84" align="center" fixed="right">
+            <template #default="{ $index }">
+              <el-button
+                link
+                type="primary"
+                size="small"
+                title="复制一行（同一 SKU 不同供应商/批次时可一键复制）"
+                @click="duplicateInboundLine($index)"
+              >
+                复制
+              </el-button>
+              <el-button link type="danger" size="small" @click="inboundForm.items.splice($index, 1)">
+                删
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <div style="display: flex; justify-content: space-between; align-items: center">
+          <el-button size="small" @click="openInboundSkuPickerMultiple">+ 继续添加原料</el-button>
+          <span style="font-size: 13px; color: var(--xc-text-secondary)">
+            共 <strong>{{ inboundForm.items.length }}</strong> 条明细 · 涉及
+            <strong>{{ inboundSupplierCount }}</strong> 家供应商 · 合计金额
+            <strong style="color: var(--xc-primary)">{{ formatMoney(inboundTotalAmount) }}</strong>
+          </span>
+        </div>
       </el-form>
       <template #footer>
         <el-button @click="inboundDialog = false">取消</el-button>
-        <el-button type="primary" :loading="submittingInbound" @click="submitInbound">确认入库</el-button>
+        <el-button
+          type="primary"
+          :loading="submittingInbound"
+          :disabled="inboundForm.items.length === 0"
+          @click="submitInbound"
+        >
+          确认入库（{{ inboundForm.items.length }} 条）
+        </el-button>
       </template>
     </el-dialog>
 
@@ -227,17 +384,37 @@
         <el-button type="primary" :loading="submittingLock" @click="submitLock">确认</el-button>
       </template>
     </el-dialog>
+
+    <SkuPickerDialog
+      v-model="inboundSkuPickerVisible"
+      :catalog="skuOptions"
+      :mode="inboundSkuPickerMode"
+      :existing-sku-ids="inboundExistingSkuIds"
+      :current-sku-id="inboundSkuPickerCurrentId"
+      @confirm="onInboundSkuPickerConfirm"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { inventoryApi } from "@/api/inventory";
 import { productApi } from "@/api/product";
 import { useAppStore } from "@/stores/app";
+import SkuPickerDialog from "@/components/SkuPickerDialog.vue";
 import type { InboundType, InventoryBatch, InventoryLog, SkuCostItem, StockSummaryRow } from "@/types/api";
-import { formatDateTime, INBOUND_TYPE_MAP } from "@/utils/format";
+import { formatDateTime, formatMoney, INBOUND_TYPE_MAP } from "@/utils/format";
+
+interface InboundLineDraft {
+  sku_id: number | undefined;
+  supplier_id: number | undefined;
+  batch_no: string;
+  qty: number;
+  purchase_price: number;
+  production_date: string | undefined;
+  expire_date: string | undefined;
+}
 
 const appStore = useAppStore();
 const loading = ref(false);
@@ -257,14 +434,94 @@ const inboundNoPreview = ref("");
 const inboundForm = reactive({
   inbound_type: "CG" as InboundType,
   warehouse_id: undefined as number | undefined,
-  sku_id: undefined as number | undefined,
-  supplier_id: undefined as number | undefined,
-  batch_no: "",
-  qty: 10,
-  purchase_price: 0,
-  production_date: undefined as string | undefined,
-  expire_date: undefined as string | undefined,
+  default_supplier_id: undefined as number | undefined,
+  remark: "",
+  items: [] as InboundLineDraft[],
 });
+
+const inboundSkuMap = computed(() => {
+  const m = new Map<number, SkuCostItem>();
+  skuOptions.value.forEach((s) => m.set(s.sku_id, s));
+  return m;
+});
+
+function inboundSkuById(skuId?: number): SkuCostItem | undefined {
+  return skuId ? inboundSkuMap.value.get(skuId) : undefined;
+}
+
+const inboundSkuPickerVisible = ref(false);
+const inboundSkuPickerMode = ref<"multiple" | "single">("multiple");
+const inboundSkuPickerRowIndex = ref<number | null>(null);
+const inboundSkuPickerCurrentId = computed(() => {
+  if (inboundSkuPickerMode.value !== "single" || inboundSkuPickerRowIndex.value === null) return undefined;
+  return inboundForm.items[inboundSkuPickerRowIndex.value]?.sku_id;
+});
+const inboundExistingSkuIds = computed(() =>
+  inboundForm.items.map((it) => it.sku_id).filter((id): id is number => Boolean(id)),
+);
+
+const inboundSupplierCount = computed(
+  () => new Set(inboundForm.items.map((it) => it.supplier_id).filter(Boolean)).size,
+);
+
+const inboundTotalAmount = computed(() =>
+  inboundForm.items.reduce(
+    (sum, it) => sum + Number(it.qty || 0) * Number(it.purchase_price || 0),
+    0,
+  ),
+);
+
+function makeInboundLine(sku?: SkuCostItem): InboundLineDraft {
+  const refCost = sku ? Number(sku.cost_price || 0) : 0;
+  return {
+    sku_id: sku?.sku_id,
+    supplier_id: inboundForm.default_supplier_id ?? appStore.suppliers[0]?.id,
+    batch_no: "",
+    qty: 10,
+    purchase_price: refCost > 0 ? refCost : 0,
+    production_date: undefined,
+    expire_date: undefined,
+  };
+}
+
+function openInboundSkuPickerMultiple() {
+  inboundSkuPickerMode.value = "multiple";
+  inboundSkuPickerRowIndex.value = null;
+  inboundSkuPickerVisible.value = true;
+}
+
+function openInboundSkuPickerSingle(rowIndex: number) {
+  inboundSkuPickerMode.value = "single";
+  inboundSkuPickerRowIndex.value = rowIndex;
+  inboundSkuPickerVisible.value = true;
+}
+
+function onInboundSkuPickerConfirm(picked: SkuCostItem[]) {
+  if (!picked.length) return;
+  if (inboundSkuPickerMode.value === "single" && inboundSkuPickerRowIndex.value !== null) {
+    const row = inboundForm.items[inboundSkuPickerRowIndex.value];
+    if (row) {
+      row.sku_id = picked[0].sku_id;
+      const refCost = Number(picked[0].cost_price || 0);
+      if (refCost > 0 && row.purchase_price === 0) row.purchase_price = refCost;
+    }
+    return;
+  }
+  inboundForm.items = inboundForm.items.filter((it) => Boolean(it.sku_id));
+  for (const sku of picked) {
+    inboundForm.items.push(makeInboundLine(sku));
+  }
+  ElMessage.success(`已加入 ${picked.length} 条入库原料`);
+}
+
+function duplicateInboundLine(index: number) {
+  const src = inboundForm.items[index];
+  if (!src) return;
+  inboundForm.items.splice(index + 1, 0, {
+    ...src,
+    batch_no: "",
+  });
+}
 
 async function refreshInboundPreview() {
   if (inboundForm.warehouse_id === undefined) {
@@ -290,13 +547,9 @@ async function openInboundDialog() {
   }
   inboundForm.inbound_type = "CG";
   inboundForm.warehouse_id = appStore.warehouses[0]?.id;
-  inboundForm.sku_id = skuOptions.value[0]?.sku_id;
-  inboundForm.supplier_id = appStore.suppliers[0]?.id;
-  inboundForm.batch_no = "";
-  inboundForm.qty = 10;
-  inboundForm.purchase_price = 0;
-  inboundForm.production_date = undefined;
-  inboundForm.expire_date = undefined;
+  inboundForm.default_supplier_id = appStore.suppliers[0]?.id;
+  inboundForm.remark = "";
+  inboundForm.items = [];
   inboundDialog.value = true;
   refreshInboundPreview();
 }
@@ -362,25 +615,48 @@ async function loadAll() {
 
 async function submitInbound() {
   if (inboundForm.warehouse_id === undefined) {
-    ElMessage.warning("请选择仓库");
+    ElMessage.warning("请选择目标仓库");
     return;
   }
-  if (!inboundForm.sku_id) {
-    ElMessage.warning("请选择原料 SKU");
+  if (!inboundForm.items.length) {
+    ElMessage.warning("请至少添加一条入库原料明细");
     return;
   }
-  if (!inboundForm.supplier_id) {
-    ElMessage.warning("请选择供应商");
-    return;
+  const itemsPayload: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < inboundForm.items.length; i += 1) {
+    const line = inboundForm.items[i];
+    if (!line.sku_id) {
+      ElMessage.warning(`第 ${i + 1} 行请选择原料 SKU`);
+      return;
+    }
+    if (!line.supplier_id) {
+      ElMessage.warning(`第 ${i + 1} 行请选择供应商`);
+      return;
+    }
+    if (!line.qty || line.qty <= 0) {
+      ElMessage.warning(`第 ${i + 1} 行入库数量必须大于 0`);
+      return;
+    }
+    itemsPayload.push({
+      sku_id: line.sku_id,
+      supplier_id: line.supplier_id,
+      batch_no: line.batch_no.trim(),
+      qty: line.qty,
+      purchase_price: line.purchase_price || 0,
+      ...(line.production_date ? { production_date: line.production_date } : {}),
+      ...(line.expire_date ? { expire_date: line.expire_date } : {}),
+    });
   }
   submittingInbound.value = true;
   try {
-    const created = await inventoryApi.inbound({
-      ...inboundForm,
-      batch_no: inboundForm.batch_no.trim(),
+    const res = await inventoryApi.inboundBatch({
+      inbound_type: inboundForm.inbound_type,
+      warehouse_id: inboundForm.warehouse_id,
+      remark: inboundForm.remark.trim(),
+      items: itemsPayload,
     });
     inboundDialog.value = false;
-    ElMessage.success(created?.inbound_no ? `入库成功，入库单号：${created.inbound_no}` : "入库成功");
+    ElMessage.success(`批量入库成功（共 ${res.count} 条，入库单号：${res.inbound_no}）`);
     await loadAll();
   } catch {
     // 统一错误提示已由 axios 响应拦截器弹出
@@ -415,3 +691,55 @@ async function submitLock() {
 
 onMounted(loadAll);
 </script>
+
+<style scoped>
+.inbound-items-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 4px 0 8px;
+}
+
+.inbound-items-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--xc-text);
+}
+
+.inbound-items-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 12px;
+  font-size: 12.5px;
+  color: var(--xc-text-muted);
+}
+
+.selected-sku-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  line-height: 1.35;
+}
+
+.selected-sku-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.selected-sku-name {
+  font-size: 13px;
+  color: var(--xc-text);
+}
+
+.selected-sku-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--xc-text-muted);
+}
+</style>

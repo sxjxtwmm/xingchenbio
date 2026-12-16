@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "xing-chen-bio-backend"
 version = "0.1.0"
-description = "星辰生物 B2B 原料贸易 ERP 后端服务"
+description = "星尘生物 B2B 原料贸易 ERP 后端服务"
 requires-python = ">=3.11"
 dynamic = ["dependencies"]
 

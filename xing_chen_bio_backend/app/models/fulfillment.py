@@ -67,7 +67,10 @@ class DeliveryItem(BaseModel, TenantMixin, CreatedOnlyMixin):
     shop_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
     delivery_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
     order_item_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    sku_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
     quantity: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    unit: Mapped[str | None] = mapped_column(String(20), nullable=True, default="")
+    order_fulfill_qty: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
     remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
 
 
@@ -169,6 +172,7 @@ class SampleItem(BaseModel, TenantMixin, CreatedOnlyMixin):
     sku_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
     batch_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
     quantity: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    unit: Mapped[str | None] = mapped_column(String(20), nullable=True, default="")
     sample_fee: Mapped[Decimal] = mapped_column(
         Numeric(14, 2), nullable=False, default=Decimal("0.00")
     )

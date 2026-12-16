@@ -46,6 +46,27 @@ class BatchInboundSchema(AppSchema):
     remark: str = ""
 
 
+class BatchInboundLineInput(AppSchema):
+    sku_id: int
+    supplier_id: int
+    batch_no: str = Field(default="", max_length=64)
+    qty: Decimal = Field(..., gt=0)
+    purchase_price: Decimal = Field(default=Decimal("0.0000"), ge=0)
+    production_date: date | None = None
+    expire_date: date | None = None
+    remark: str = Field(default="", max_length=255)
+
+
+class BatchInboundBatchSchema(AppSchema):
+    warehouse_id: int = Field(..., ge=0)
+    inbound_type: InboundType = InboundType.CG
+    inbound_no: str = Field(default="", max_length=64)
+    biz_date: date | None = None
+    ref_type: str = InventoryRefType.PURCHASE.value
+    remark: str = Field(default="", max_length=500)
+    items: list[BatchInboundLineInput] = Field(..., min_length=1)
+
+
 class FefoDeductSchema(AppSchema):
     warehouse_id: int = Field(..., ge=0)
     sku_id: int

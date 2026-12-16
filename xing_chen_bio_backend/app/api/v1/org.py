@@ -342,21 +342,29 @@ def update_shop(shop_id: int):
     if shop is None:
         raise NotFoundError("店铺不存在")
     updates = body.model_dump(exclude_none=True)
-    if "entity_id" in updates:
-        if updates["entity_id"] == 0:
+    if "entity_id" in body.model_fields_set:
+        if body.entity_id in (None, 0):
             updates["entity_id"] = None
         else:
             ent = db.session.scalars(
                 select(LegalEntity).where(
-                    LegalEntity.id == updates["entity_id"],
+                    LegalEntity.id == body.entity_id,
                     LegalEntity.company_id == company_id,
                     LegalEntity.deleted_at == DELETED_AT_ZERO,
                 )
             ).first()
             if ent is None:
                 raise NotFoundError("所选归属经营主体不存在")
+            updates["entity_id"] = ent.id
     for k, v in updates.items():
         setattr(shop, k, v.value if k == "platform" else v)
+    AuthService.record_audit(
+        company_id=company_id,
+        module="org",
+        action="update_shop",
+        biz_id=shop.id,
+        detail={"shop_name": shop.shop_name, "entity_id": shop.entity_id},
+    )
     db.session.commit()
     return ok(_enrich_shops(company_id, [shop])[0])
 

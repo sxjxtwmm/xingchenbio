@@ -9,7 +9,7 @@ from app.models.base import (
     TenantMixin,
     TimestampMixin,
 )
-from app.models.finance import OrderPayment, Refund
+from app.models.finance import MonthlyStatement, OrderPayment, Refund
 from app.models.fulfillment import (
     DeliveryItem,
     DeliveryNote,
@@ -32,6 +32,7 @@ from app.models.org import (
 from app.models.partner import (
     CompanyContact,
     Customer,
+    CustomerFollowUp,
     CustomerShopRel,
     Supplier,
     SupplierQuote,
@@ -47,6 +48,7 @@ __all__ = [
     "CompanyContact",
     "CreatedOnlyMixin",
     "Customer",
+    "CustomerFollowUp",
     "CustomerShopRel",
     "DeliveryItem",
     "DeliveryNote",
@@ -56,6 +58,7 @@ __all__ = [
     "InventoryBatch",
     "InventoryLog",
     "LegalEntity",
+    "MonthlyStatement",
     "OrderInfo",
     "OrderItem",
     "OrderItemBatch",

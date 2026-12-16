@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 from datetime import date, datetime, timedelta, timezone
 
 # 业务统一使用北京时间（UTC+8），避免 00:00-08:00 期间 UTC 日期落后一天
@@ -36,6 +37,34 @@ def calc_due_date(base_date: date, payment_terms_days: int = 0) -> date:
     if payment_terms_days < 0:
         raise ValueError("payment_terms_days must be non-negative")
     return base_date + timedelta(days=payment_terms_days)
+
+
+def calc_monthly_due_date(ref_date: date, due_day: int = 15) -> date:
+    """Compute next-month settlement due date for natural-month billing.
+
+    Orders in month M (1st..last day) are due on day `due_day` of month M+1.
+    If `due_day` exceeds the number of days in M+1 (e.g. due_day=31 for February),
+    it clamps to the last day of M+1 (so 31 means 'end of next month').
+    """
+    clamped_req = max(1, min(int(due_day or 15), 31))
+    if ref_date.month == 12:
+        next_year, next_month = ref_date.year + 1, 1
+    else:
+        next_year, next_month = ref_date.year, ref_date.month + 1
+    last_day = calendar.monthrange(next_year, next_month)[1]
+    return date(next_year, next_month, min(clamped_req, last_day))
+
+
+def natural_month_bounds(period: str) -> tuple[date, date]:
+    """Parse 'YYYY-MM' into (first_day, last_day) of that calendar month."""
+    parts = period.strip().split("-")
+    if len(parts) != 2:
+        raise ValueError("账期格式必须为 YYYY-MM")
+    year, month = int(parts[0]), int(parts[1])
+    if month < 1 or month > 12:
+        raise ValueError("账期月份必须在 01-12 之间")
+    last_day = calendar.monthrange(year, month)[1]
+    return date(year, month, 1), date(year, month, last_day)
 
 
 def days_until_expiry(expiry_date: date, ref_date: date | None = None) -> int:

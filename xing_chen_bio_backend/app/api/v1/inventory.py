@@ -14,6 +14,7 @@ from app.extensions import db
 from app.models.inventory import InventoryBatch, InventoryLog
 from app.repositories.inventory_repo import InventoryRepository
 from app.schemas.inventory import (
+    BatchInboundBatchSchema,
     BatchInboundSchema,
     BatchLockSchema,
     BatchScrapSchema,
@@ -68,6 +69,18 @@ def batch_inbound():
         operator_id=get_employee_id(),
     )
     return ok(data, status_code=201)
+
+
+@bp.post("/inbound/batch")
+@require_perm("inventory:write")
+@validate_body(BatchInboundBatchSchema)
+def batch_inbound_bulk():
+    data = _service.inbound_batches_bulk(
+        company_id=get_company_id(),
+        payload=g.body,
+        operator_id=get_employee_id(),
+    )
+    return ok(data, message="批量入库成功", status_code=201)
 
 
 @bp.post("/fefo-deduct")

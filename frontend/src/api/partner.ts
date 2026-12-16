@@ -3,6 +3,10 @@ import type {
   CompanyContact,
   CrossShopStat,
   Customer,
+  CustomerCreditSummary,
+  CustomerFollowUp,
+  CustomerTimelineResponse,
+  FollowUpSummaryResponse,
   PaginatedData,
   Supplier,
   SupplierQuote,
@@ -15,11 +19,25 @@ export const partnerApi = {
   createCustomer: (data: Record<string, unknown>) => http.post<Customer>("/partners/customers", data),
   updateCustomer: (id: number, data: Record<string, unknown>) =>
     http.put<Customer>(`/partners/customers/${id}`, data),
+  releaseCustomer: (id: number) => http.post<Customer>(`/partners/customers/${id}/release`, {}),
+  claimCustomer: (id: number, data?: { shop_id?: number; customer_type?: number }) =>
+    http.post<Customer>(`/partners/customers/${id}/claim`, data || {}),
   deleteCustomer: (id: number) => http.delete(`/partners/customers/${id}`),
+  createFollowUp: (customerId: number, data: Record<string, unknown>) =>
+    http.post<CustomerFollowUp>(`/partners/customers/${customerId}/follow-ups`, data),
+  getCustomerTimeline: (customerId: number) =>
+    http.get<CustomerTimelineResponse>(`/partners/customers/${customerId}/timeline`),
+  listFollowUps: (params?: Record<string, unknown>) =>
+    http.get<PaginatedData<CustomerFollowUp>>("/partners/follow-ups", params),
+  getFollowUpSummary: (params?: Record<string, unknown>) =>
+    http.get<FollowUpSummaryResponse>("/partners/follow-ups/summary", params),
+  deleteFollowUp: (followUpId: number) => http.delete(`/partners/follow-ups/${followUpId}`),
   getCrossShopStats: (id: number, includeBrush = false) =>
     http.get<CrossShopStat>(`/partners/customers/${id}/cross-shop-stats`, {
       include_brush: includeBrush,
     }),
+  getCreditSummary: (id: number) =>
+    http.get<CustomerCreditSummary>(`/partners/customers/${id}/credit-summary`),
   mergeCustomers: (sourceIds: number[], targetId: number) =>
     http.post("/partners/customers/merge", {
       source_customer_ids: sourceIds,

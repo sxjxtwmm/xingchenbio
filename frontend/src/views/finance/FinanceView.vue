@@ -168,6 +168,11 @@
           />
         </div>
       </el-tab-pane>
+
+      <!-- Monthly Statements -->
+      <el-tab-pane label="月结对账与核销" name="statements" lazy>
+        <MonthlyStatementPane @settled="loadPayments" />
+      </el-tab-pane>
     </el-tabs>
 
     <!-- Record Payment Dialog -->
@@ -315,6 +320,7 @@ import { ElMessage } from "element-plus";
 import { fulfillmentApi } from "@/api/fulfillment";
 import { orderApi } from "@/api/order";
 import { useAppStore } from "@/stores/app";
+import MonthlyStatementPane from "@/views/finance/MonthlyStatementPane.vue";
 import type { BrushOrderCost, OrderInfo, OrderPayment, Refund, SalesReturnNote } from "@/types/api";
 import {
   formatDateTime,

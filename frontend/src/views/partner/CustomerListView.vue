@@ -1,18 +1,62 @@
 <template>
   <div class="page-card">
+    <el-tabs v-model="poolScope" style="margin-bottom: 10px" @tab-change="handleSearch">
+      <el-tab-pane label="全部可见客户" name="ALL" />
+      <el-tab-pane label="本店 / 我的客户" name="PRIVATE" />
+      <el-tab-pane label="公海客户池" name="PUBLIC" />
+    </el-tabs>
+
     <div class="page-toolbar">
       <div class="page-toolbar-left">
         <el-input
           v-model="keyword"
-          placeholder="客户名称 / 信用代码 / 手机"
+          placeholder="客户名称 / 信用代码 / 手机 / 关注商品"
           clearable
-          style="width: 240px"
+          style="width: 250px"
           @keyup.enter="handleSearch"
         />
-        <el-select v-model="levelFilter" placeholder="客户等级" clearable style="width: 135px" @change="handleSearch">
+        <el-select
+          v-model="customerTypeFilter"
+          placeholder="客户类型"
+          clearable
+          :value-on-clear="undefined"
+          style="width: 125px"
+          @change="handleSearch"
+        >
+          <el-option label="工厂客户" :value="1" />
+          <el-option label="个人客户" :value="2" />
+          <el-option label="公海客户" :value="3" />
+        </el-select>
+        <el-select
+          v-if="canViewAllCustomers"
+          v-model="ownerShopFilter"
+          placeholder="归属店铺"
+          clearable
+          :value-on-clear="undefined"
+          filterable
+          style="width: 185px"
+          @change="handleSearch"
+        >
+          <el-option v-for="s in appStore.shops" :key="s.id" :label="s.shop_name" :value="s.id" />
+        </el-select>
+        <el-select v-model="levelFilter" placeholder="客户等级" clearable style="width: 115px" @change="handleSearch">
           <el-option label="普通客户" value="NORMAL" />
           <el-option label="VIP 客户" value="VIP" />
           <el-option label="SVIP 大客户" value="SVIP" />
+        </el-select>
+        <el-select v-model="followStageFilter" placeholder="跟进阶段" clearable style="width: 120px" @change="handleSearch">
+          <el-option
+            v-for="(meta, val) in FOLLOW_STAGE_MAP"
+            :key="val"
+            :label="meta.label"
+            :value="val"
+          />
+        </el-select>
+        <el-select v-model="followStatusFilter" placeholder="跟进提醒" clearable style="width: 135px" @change="handleSearch">
+          <el-option label="已逾期未跟进" value="OVERDUE" />
+          <el-option label="今日待跟进" value="DUE_TODAY" />
+          <el-option label="超7天未跟进" value="STALE_7D" />
+          <el-option label="从未跟进" value="NO_FOLLOW" />
         </el-select>
         <el-button type="primary" @click="handleSearch">查询</el-button>
       </div>
@@ -23,32 +67,150 @@
     </div>
 
     <el-table :data="customers" v-loading="loading" stripe size="small" empty-text="暂无客户档案">
-      <el-table-column prop="id" label="ID" width="70" />
-      <el-table-column prop="customer_name" label="客户名称" min-width="180" show-overflow-tooltip />
-      <el-table-column label="类型" width="90">
-        <template #default="{ row }">{{ row.customer_type === 1 ? "工厂客户" : "个人客户" }}</template>
+      <el-table-column prop="id" label="ID" width="65" />
+      <el-table-column prop="customer_name" label="客户名称" min-width="175" show-overflow-tooltip />
+      <el-table-column label="类型 / 公海" width="120">
+        <template #default="{ row }">
+          <el-tag v-if="isPublicRow(row)" type="success" size="small">公海客户</el-tag>
+          <span v-else>{{ row.customer_type === 1 ? "工厂客户" : "个人客户" }}</span>
+          <span
+            v-if="isPublicRow(row) && (row.customer_type === 1 || row.customer_type === 2)"
+            style="font-size: 11px; color: var(--xc-text-muted); margin-left: 4px"
+          >
+            {{ row.customer_type === 1 ? "工厂" : "个人" }}
+          </span>
+        </template>
       </el-table-column>
-      <el-table-column label="等级" width="110">
+      <el-table-column label="归属店铺" min-width="150" show-overflow-tooltip>
+        <template #default="{ row }">
+          <el-tag v-if="isPublicRow(row)" type="info" size="small" effect="plain">公海池（全员可见）</el-tag>
+          <span v-else>{{ row.owner_shop_name || (row.owner_shop_id ? appStore.shopName(row.owner_shop_id) : "未指定") }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="关注商品" min-width="180">
+        <template #default="{ row }">
+          <template v-if="row.interested_products && row.interested_products.length">
+            <div style="display: flex; flex-wrap: wrap; gap: 4px">
+              <el-tag
+                v-for="prod in row.interested_products.slice(0, 3)"
+                :key="prod"
+                size="small"
+                type="info"
+                effect="plain"
+              >
+                {{ prod }}
+              </el-tag>
+              <el-tooltip
+                v-if="row.interested_products.length > 3"
+                :content="row.interested_products.join('、')"
+                placement="top"
+              >
+                <el-tag size="small" type="info">+{{ row.interested_products.length - 3 }}</el-tag>
+              </el-tooltip>
+            </div>
+          </template>
+          <span v-else style="color: var(--xc-text-muted)">-</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="等级" width="95">
         <template #default="{ row }">
           <el-tag :type="CUSTOMER_LEVEL_MAP[row.level]?.type || 'info'" size="small">
             {{ CUSTOMER_LEVEL_MAP[row.level]?.label || row.level }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="contact_person" label="主联系人" width="100">
+      <el-table-column label="跟进阶段 / 提醒" min-width="165">
+        <template #default="{ row }">
+          <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap">
+            <el-tag :type="FOLLOW_STAGE_MAP[row.follow_stage || 'LEAD']?.type || 'info'" size="small">
+              {{ FOLLOW_STAGE_MAP[row.follow_stage || "LEAD"]?.label || "新线索" }}
+            </el-tag>
+            <el-tag v-if="row.is_follow_overdue" type="danger" size="small" effect="dark">
+              逾期 {{ row.follow_overdue_days || 1 }} 天
+            </el-tag>
+          </div>
+          <div
+            v-if="row.next_follow_at"
+            style="font-size: 11px; margin-top: 2px"
+            :style="{ color: row.is_follow_overdue ? 'var(--xc-negative, #dc2626)' : 'var(--xc-text-muted)', fontWeight: row.is_follow_overdue ? 600 : 400 }"
+          >
+            下次：{{ formatDateTime(row.next_follow_at) }}
+          </div>
+          <div v-else-if="row.last_follow_at" style="font-size: 11px; color: var(--xc-text-muted); margin-top: 2px">
+            最近：{{ formatDateTime(row.last_follow_at) }}
+          </div>
+          <div v-else style="font-size: 11px; color: var(--xc-text-muted); margin-top: 2px">暂无跟进</div>
+        </template>
+      </el-table-column>
+      <el-table-column prop="contact_person" label="主联系人" width="95">
         <template #default="{ row }">{{ row.contact_person || "-" }}</template>
       </el-table-column>
-      <el-table-column prop="phone" label="联系电话" width="125">
+      <el-table-column prop="phone" label="联系电话" width="120">
         <template #default="{ row }">{{ row.phone || "-" }}</template>
       </el-table-column>
-      <el-table-column prop="order_count" label="成交单数" width="85" align="right" />
-      <el-table-column label="操作" width="300" fixed="right">
+      <el-table-column label="结算 / 账期" min-width="140">
         <template #default="{ row }">
+          <el-tag v-if="row.settlement_type === 'MONTHLY'" type="warning" size="small">
+            月结 · 次月{{ row.monthly_due_day === 31 ? "底" : `${row.monthly_due_day || 15}日` }}
+          </el-tag>
+          <el-tag v-else type="info" size="small" effect="plain">现结</el-tag>
+          <div v-if="row.settlement_type === 'MONTHLY'" style="font-size: 11px; color: var(--xc-text-muted); margin-top: 2px">
+            额度 {{ Number(row.credit_limit || 0) > 0 ? formatMoney(row.credit_limit) : "不限" }}
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="当前欠款" width="115" align="right">
+        <template #default="{ row }">
+          <span
+            v-if="Number(row.unpaid_amount || 0) > 0"
+            :style="{ color: row.has_overdue || row.is_over_limit ? 'var(--xc-negative)' : 'var(--xc-text)', fontWeight: 600 }"
+          >
+            {{ formatMoney(row.unpaid_amount) }}
+          </span>
+          <span v-else style="color: var(--xc-text-muted)">¥0.00</span>
+          <div v-if="row.has_overdue" style="font-size: 11px; color: var(--xc-negative)">
+            含逾期 {{ formatMoney(row.overdue_amount) }}
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column prop="order_count" label="成交单数" width="80" align="right" />
+      <el-table-column label="操作" width="380" fixed="right">
+        <template #default="{ row }">
+          <el-button link type="primary" size="small" @click="openFollowUp(row)">跟进</el-button>
           <el-button v-perm="'customer:write'" link type="primary" size="small" @click="openEditCustomer(row)">编辑</el-button>
+          <el-button
+            v-if="!isPublicRow(row)"
+            v-perm="'customer:write'"
+            link
+            type="warning"
+            size="small"
+            @click="releaseToPool(row)"
+          >
+            释放公海
+          </el-button>
+          <el-button
+            v-else
+            v-perm="'customer:write'"
+            link
+            type="success"
+            size="small"
+            @click="openClaimDialog(row)"
+          >
+            认领
+          </el-button>
           <el-button link type="primary" size="small" @click="openContacts(row)">多联系人</el-button>
           <el-button link type="primary" size="small" @click="openCrossShop(row)">跨店统计</el-button>
           <el-button v-perm="['report:read', 'finance:read', 'customer:write']" link type="success" size="small" @click="exportStatement(row.id)">对账单</el-button>
-          <el-button v-perm="'customer:write'" link type="danger" size="small" @click="removeCustomer(row.id)">删除</el-button>
+          <el-button
+            v-if="!isPublicRow(row) || canViewAllCustomers"
+            v-perm="'customer:write'"
+            link
+            type="danger"
+            size="small"
+            @click="removeCustomer(row.id)"
+          >
+            删除
+          </el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -72,13 +234,34 @@
     >
       <el-form ref="createFormRef" :model="form" :rules="createRules" label-width="110px">
         <el-form-item label="客户类型">
-          <el-radio-group v-model="form.customer_type" @change="createFormRef?.clearValidate()">
+          <el-radio-group v-model="form.customer_type" @change="onCustomerTypeChange">
             <el-radio :value="1">工厂客户</el-radio>
             <el-radio :value="2">个人客户</el-radio>
+            <el-radio :value="3">公海客户</el-radio>
           </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="form.customer_type !== 3" label="归属店铺">
+          <el-select
+            v-model="form.owner_shop_id"
+            placeholder="默认当前账号所属店铺"
+            :clearable="canViewAllCustomers"
+            :value-on-clear="undefined"
+            filterable
+            style="width: 100%"
+          >
+            <el-option
+              v-for="s in availableShopsForAssign"
+              :key="s.id"
+              :label="s.shop_name"
+              :value="s.id"
+            />
+          </el-select>
         </el-form-item>
         <el-form-item label="客户名称" prop="customer_name">
           <el-input v-model="form.customer_name" placeholder="请输入客户名称" />
+        </el-form-item>
+        <el-form-item label="客户关注商品">
+          <InterestedProductPicker v-model="form.interested_products" />
         </el-form-item>
         <el-form-item label="营业执照全称" prop="license_name">
           <el-input v-model="form.license_name" :placeholder="form.customer_type === 1 ? '请输入营业执照全称' : '选填'" />
@@ -99,6 +282,28 @@
             <el-option label="SVIP 大客户" value="SVIP" />
           </el-select>
         </el-form-item>
+        <el-form-item label="结算方式">
+          <el-radio-group v-model="form.settlement_type">
+            <el-radio value="PREPAID">现结</el-radio>
+            <el-radio value="MONTHLY">月结（按自然月对账）</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <template v-if="form.settlement_type === 'MONTHLY'">
+          <el-form-item label="次月结清日">
+            <div style="display: flex; align-items: center; gap: 8px; width: 100%">
+              <el-input-number v-model="form.monthly_due_day" :min="1" :max="31" style="width: 140px" />
+              <span style="font-size: 12px; color: var(--xc-text-muted)">
+                {{ form.monthly_due_day === 31 ? "填 31 表示次月最后一天（次月底）" : `每月订单于次月 ${form.monthly_due_day} 日前结清` }}
+              </span>
+            </div>
+          </el-form-item>
+          <el-form-item label="信用额度 (¥)">
+            <div style="display: flex; align-items: center; gap: 8px; width: 100%">
+              <el-input-number v-model="form.credit_limit" :min="0" :step="5000" :precision="2" style="width: 180px" />
+              <span style="font-size: 12px; color: var(--xc-text-muted)">0 表示不限额；超额或逾期将拦截业务员下单</span>
+            </div>
+          </el-form-item>
+        </template>
       </el-form>
       <template #footer>
         <el-button @click="createDialog = false">取消</el-button>
@@ -191,26 +396,120 @@
         <el-button type="danger" :loading="merging" @click="submitMerge">确认合并</el-button>
       </template>
     </el-dialog>
+
+    <!-- Claim Public Pool Customer Dialog -->
+    <el-dialog v-model="claimDialog" title="认领公海客户" width="440px">
+      <el-form :model="claimForm" label-width="100px">
+        <el-form-item label="客户名称">
+          <span>{{ claimingCustomer?.customer_name || "-" }}</span>
+        </el-form-item>
+        <el-form-item label="认领归属店铺">
+          <el-select
+            v-model="claimForm.shop_id"
+            placeholder="默认当前账号所属店铺"
+            clearable
+            :value-on-clear="undefined"
+            filterable
+            style="width: 100%"
+          >
+            <el-option
+              v-for="s in availableShopsForAssign"
+              :key="s.id"
+              :label="s.shop_name"
+              :value="s.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="claimingCustomer?.customer_type === 3" label="认领后类型">
+          <el-radio-group v-model="claimForm.customer_type">
+            <el-radio :value="2">个人客户</el-radio>
+            <el-radio :value="1">工厂客户</el-radio>
+          </el-radio-group>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="claimDialog = false">取消</el-button>
+        <el-button type="primary" :loading="claiming" @click="submitClaim">确认认领</el-button>
+      </template>
+    </el-dialog>
+
+    <CustomerFollowUpDrawer
+      v-model="followUpDrawer"
+      :customer-id="followUpCustomerId"
+      :customer-name="followUpCustomerName"
+      @updated="loadList"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
+import { useRoute } from "vue-router";
 import { ElMessage, type FormInstance, type FormRules } from "element-plus";
+import CustomerFollowUpDrawer from "@/components/CustomerFollowUpDrawer.vue";
+import InterestedProductPicker from "@/components/InterestedProductPicker.vue";
 import { partnerApi } from "@/api/partner";
 import { reportApi } from "@/api/report";
 import { useAppStore } from "@/stores/app";
+import { useAuthStore } from "@/stores/auth";
 import type { CompanyContact, CrossShopStat, Customer } from "@/types/api";
-import { CUSTOMER_LEVEL_MAP, formatMoney } from "@/utils/format";
+import { CUSTOMER_LEVEL_MAP, FOLLOW_STAGE_MAP, formatDateTime, formatMoney } from "@/utils/format";
 import { confirmAction } from "@/utils/confirm";
 
+const route = useRoute();
 const appStore = useAppStore();
+const authStore = useAuthStore();
 const loading = ref(false);
+const poolScope = ref<"ALL" | "PRIVATE" | "PUBLIC">("ALL");
 const keyword = ref("");
+const customerTypeFilter = ref<number | undefined>(undefined);
+const ownerShopFilter = ref<number | undefined>(undefined);
 const levelFilter = ref("");
+const followStageFilter = ref("");
+const followStatusFilter = ref("");
 const page = ref(1);
 const total = ref(0);
 const customers = ref<Customer[]>([]);
+
+const followUpDrawer = ref(false);
+const followUpCustomerId = ref<number | null>(null);
+const followUpCustomerName = ref("");
+
+function openFollowUp(row: Customer) {
+  followUpCustomerId.value = row.id;
+  followUpCustomerName.value = row.customer_name;
+  followUpDrawer.value = true;
+}
+
+const canViewAllCustomers = computed(() => {
+  const u = authStore.user;
+  if (!u) return false;
+  if (u.is_super_admin || u.data_scope === "COMPANY") return true;
+  return (u.roles || []).some((r) => {
+    const low = String(r).toLowerCase();
+    return (
+      ["admin", "manager", "general_manager", "sales_manager"].includes(low) ||
+      String(r).includes("经理") ||
+      String(r).includes("管理员")
+    );
+  });
+});
+
+const defaultUserShopId = computed<number | undefined>(() => {
+  const ids = authStore.user?.shop_ids || [];
+  return ids.length ? ids[0] : undefined;
+});
+
+const availableShopsForAssign = computed(() => {
+  if (canViewAllCustomers.value) return appStore.shops;
+  const ids = new Set(authStore.user?.shop_ids || []);
+  if (!ids.size) return appStore.shops;
+  return appStore.shops.filter((s) => ids.has(s.id));
+});
+
+function isPublicRow(row: Customer): boolean {
+  return row.is_public_pool === 1 || row.customer_type === 3;
+}
 
 const createDialog = ref(false);
 const creating = ref(false);
@@ -218,12 +517,34 @@ const editingCustomerId = ref<number | null>(null);
 const createFormRef = ref<FormInstance>();
 const form = reactive({
   customer_type: 1,
+  owner_shop_id: undefined as number | undefined,
+  interested_products: [] as string[],
   customer_name: "",
   license_name: "",
   credit_code: "",
   contact_person: "",
   phone: "",
   level: "NORMAL",
+  settlement_type: "PREPAID" as "PREPAID" | "MONTHLY",
+  monthly_due_day: 15,
+  credit_limit: 0,
+});
+
+function onCustomerTypeChange() {
+  createFormRef.value?.clearValidate();
+  if (form.customer_type === 3) {
+    form.owner_shop_id = undefined;
+  } else if (!form.owner_shop_id && defaultUserShopId.value) {
+    form.owner_shop_id = defaultUserShopId.value;
+  }
+}
+
+const claimDialog = ref(false);
+const claiming = ref(false);
+const claimingCustomer = ref<Customer | null>(null);
+const claimForm = reactive<{ shop_id?: number; customer_type: number }>({
+  shop_id: undefined,
+  customer_type: 2,
 });
 const createRules = computed<FormRules>(() => {
   const isFactory = form.customer_type === 1;
@@ -270,8 +591,13 @@ async function loadList() {
     const res = await partnerApi.listCustomers({
       page: page.value,
       page_size: 20,
+      pool_scope: poolScope.value === "ALL" ? undefined : poolScope.value,
+      customer_type: customerTypeFilter.value || undefined,
+      owner_shop_id: ownerShopFilter.value || undefined,
       keyword: keyword.value.trim() || undefined,
       level: levelFilter.value || undefined,
+      follow_stage: followStageFilter.value || undefined,
+      follow_status: followStatusFilter.value || undefined,
     });
     customers.value = res.items;
     total.value = res.pagination.total;
@@ -289,12 +615,17 @@ function openCreateCustomer() {
   editingCustomerId.value = null;
   Object.assign(form, {
     customer_type: 1,
+    owner_shop_id: defaultUserShopId.value,
+    interested_products: [],
     customer_name: "",
     license_name: "",
     credit_code: "",
     contact_person: "",
     phone: "",
     level: "NORMAL",
+    settlement_type: "PREPAID",
+    monthly_due_day: 15,
+    credit_limit: 0,
   });
   createDialog.value = true;
 }
@@ -303,12 +634,17 @@ function openEditCustomer(row: Customer) {
   editingCustomerId.value = row.id;
   Object.assign(form, {
     customer_type: row.customer_type || 1,
+    owner_shop_id: row.owner_shop_id ?? undefined,
+    interested_products: Array.isArray(row.interested_products) ? [...row.interested_products] : [],
     customer_name: row.customer_name || "",
     license_name: row.license_name || "",
     credit_code: row.credit_code || "",
     contact_person: row.contact_person || "",
     phone: row.phone || "",
     level: row.level || "NORMAL",
+    settlement_type: row.settlement_type || "PREPAID",
+    monthly_due_day: row.monthly_due_day || 15,
+    credit_limit: Number(row.credit_limit || 0),
   });
   createDialog.value = true;
 }
@@ -319,8 +655,12 @@ async function submitCreate() {
 
   creating.value = true;
   try {
-    const payload = {
+    const isPublic = form.customer_type === 3;
+    const payload: Record<string, unknown> = {
       ...form,
+      is_public_pool: isPublic ? 1 : 0,
+      owner_shop_id: isPublic ? (editingCustomerId.value ? 0 : undefined) : form.owner_shop_id || (editingCustomerId.value ? 0 : undefined),
+      interested_products: form.interested_products,
       customer_name: form.customer_name.trim(),
       license_name: form.license_name.trim(),
       credit_code: form.credit_code.trim(),
@@ -341,6 +681,51 @@ async function submitCreate() {
     // 统一错误提示已由 axios 响应拦截器弹出
   } finally {
     creating.value = false;
+  }
+}
+
+async function releaseToPool(row: Customer) {
+  if (
+    !(await confirmAction(
+      `确认将客户【${row.customer_name}】释放到公海客户池？释放后所有业务员均可见并可认领。`,
+      "释放至公海",
+    ))
+  ) {
+    return;
+  }
+  try {
+    await partnerApi.releaseCustomer(row.id);
+    ElMessage.success("客户已释放至公海");
+    await loadList();
+    appStore.loadBaseOptions().catch(() => {});
+  } catch {
+    // 统一错误提示已由 axios 响应拦截器弹出
+  }
+}
+
+function openClaimDialog(row: Customer) {
+  claimingCustomer.value = row;
+  claimForm.shop_id = defaultUserShopId.value;
+  claimForm.customer_type = row.customer_type === 1 ? 1 : 2;
+  claimDialog.value = true;
+}
+
+async function submitClaim() {
+  if (!claimingCustomer.value) return;
+  claiming.value = true;
+  try {
+    await partnerApi.claimCustomer(claimingCustomer.value.id, {
+      shop_id: claimForm.shop_id || undefined,
+      customer_type: claimingCustomer.value.customer_type === 3 ? claimForm.customer_type : undefined,
+    });
+    claimDialog.value = false;
+    ElMessage.success("已认领到本店客户");
+    await loadList();
+    appStore.loadBaseOptions().catch(() => {});
+  } catch {
+    // 统一错误提示已由 axios 响应拦截器弹出
+  } finally {
+    claiming.value = false;
   }
 }
 
@@ -454,5 +839,13 @@ async function submitMerge() {
   }
 }
 
-onMounted(loadList);
+onMounted(() => {
+  if (typeof route.query.follow_status === "string" && route.query.follow_status) {
+    followStatusFilter.value = route.query.follow_status;
+  }
+  if (!appStore.shops.length || !appStore.skus.length) {
+    appStore.loadBaseOptions().catch(() => {});
+  }
+  loadList();
+});
 </script>

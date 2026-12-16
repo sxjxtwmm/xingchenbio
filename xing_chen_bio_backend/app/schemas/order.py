@@ -17,6 +17,8 @@ from app.core.constants import (
     ReturnStatus,
     ReturnType,
     SampleStatus,
+    SettlementType,
+    StatementStatus,
     TaxpayerType,
 )
 from app.schemas.base import AppSchema, PaginationQuery
@@ -28,6 +30,7 @@ from app.schemas.base import AppSchema, PaginationQuery
 class OrderItemInput(AppSchema):
     sku_id: int
     quantity: Decimal = Field(..., gt=0)
+    unit: str = Field(default="", max_length=20, description="数量单位，如 g / kg / ml / L，支持自由填写")
     unit_price: Decimal | None = Field(default=None, ge=0)
     markup_amount: Decimal | None = Field(
         default=None,
@@ -63,6 +66,10 @@ class OrderCreateSchema(AppSchema):
     paid: bool = Field(
         default=True,
         description="是否下单即已收款：true 自动生成一条报单收款流水；false 记为挂账（未收款）",
+    )
+    settlement_type: SettlementType | None = Field(
+        default=None,
+        description="结算方式：PREPAID 现结 / MONTHLY 月结（留空时月结客户挂账自动识别为 MONTHLY）",
     )
     remark: str = ""
     items: list[OrderItemInput] = Field(..., min_length=1)
@@ -114,7 +121,16 @@ class OrderQuerySchema(PaginationQuery):
 
 class DeliveryItemInput(AppSchema):
     order_item_id: int
+    sku_id: int | None = Field(default=None, ge=1, description="仓库实发SKU ID，留空则默认同订单行SKU")
     quantity: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
+    unit: str = Field(default="", max_length=20, description="实发单位（如 g/kg/ml/L/袋/瓶）")
+    order_fulfill_qty: Decimal | None = Field(
+        default=None,
+        ge=0,
+        max_digits=14,
+        decimal_places=4,
+        description="本行折算抵扣订单行的数量（换规格/多对1发货时可选）",
+    )
     drop_ship_cost_price: Decimal = Field(default=Decimal("0.0000"), ge=0)
     remark: str = ""
 
@@ -128,6 +144,10 @@ class DeliveryCreateSchema(AppSchema):
     tracking_no: str = ""
     shipping_cost: Decimal = Field(..., ge=0, description="物流成本（必填）")
     remark: str = ""
+    mark_completed: bool = Field(
+        default=False,
+        description="本批发货后是否直接标记订单已发齐（适用于仓库换规格/多对1配货）",
+    )
     items: list[DeliveryItemInput] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -160,6 +180,7 @@ class DeliveryPackageInput(AppSchema):
 
 class DeliveryBatchCreateSchema(AppSchema):
     order_id: int
+    mark_completed: bool = Field(default=False, description="本批发货后是否直接标记订单已发齐")
     packages: list[DeliveryPackageInput] = Field(..., min_length=1)
 
 
@@ -209,6 +230,7 @@ class SalesReturnQuerySchema(PaginationQuery):
 class SampleItemInput(AppSchema):
     sku_id: int
     quantity: Decimal = Field(..., gt=0)
+    unit: str = Field(default="", max_length=20, description="样品单位，如 g / ml / kg / L，支持自由填写")
     sample_fee: Decimal = Field(default=Decimal("0.00"))
     batch_id: int | None = None
 
@@ -300,3 +322,26 @@ class BrushCostCreateSchema(AppSchema):
 class BrushCostQuerySchema(PaginationQuery):
     shop_id: int | None = None
     pay_status: int | None = None
+
+
+# --- Monthly Statement (`monthly_statement`) ---
+
+
+class MonthlyStatementGenerateSchema(AppSchema):
+    period: str = Field(..., pattern=r"^\d{4}-\d{2}$", description="自然月账期，格式 YYYY-MM")
+    customer_id: int | None = Field(default=None, ge=1, description="指定客户ID；留空则为所有当月有未入账单月结订单的客户批量生成")
+    remark: str = Field(default="", max_length=500)
+
+
+class MonthlyStatementQuerySchema(PaginationQuery):
+    period: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}$")
+    customer_id: int | None = None
+    status: StatementStatus | None = None
+    overdue_only: bool = False
+
+
+class MonthlyStatementSettleSchema(AppSchema):
+    pay_amount: Decimal = Field(..., gt=0, description="本次打款金额")
+    pay_method: str = Field(default="bank_transfer", max_length=20)
+    third_party_no: str = Field(default="", max_length=64)
+    remark: str = Field(default="", max_length=255)

@@ -180,7 +180,7 @@
     >
       <el-form ref="supFormRef" :model="supForm" :rules="supRules" label-width="110px">
         <el-form-item label="供应商编码" prop="supplier_code">
-          <el-input v-model="supForm.supplier_code" placeholder="请输入供应商编码（必填，如 SUP-001）" />
+          <el-input v-model="supForm.supplier_code" placeholder="请输入供应商编码（必填)" />
         </el-form-item>
         <el-form-item label="供应商全称" prop="supplier_name">
           <el-input v-model="supForm.supplier_name" placeholder="请输入供应商全称（必填）" />
@@ -259,24 +259,49 @@
           </el-col>
         </el-row>
 
+        <div class="quote-items-header">
+          <span class="quote-items-title">
+            报价原料明细
+            <el-tag size="small" type="info" effect="plain" style="margin-left: 6px">
+              已选 {{ quoteForm.items.filter((i) => i.sku_id).length }} 个 SKU
+            </el-tag>
+          </span>
+          <el-button type="primary" plain size="small" icon="Plus" @click="openQuoteSkuPickerMultiple">
+            从原料库选择 / 批量添加
+          </el-button>
+        </div>
+
         <el-table :data="quoteForm.items" size="small" border style="margin-bottom: 10px">
-          <el-table-column label="原料 SKU *" min-width="250">
+          <template #empty>
+            <div class="quote-items-empty">
+              <span>暂未选择原料，支持按品名分组、CAS / 编码搜索及一次批量勾选多个 SKU</span>
+              <el-button type="primary" size="small" icon="Plus" @click="openQuoteSkuPickerMultiple">
+                选择原料 SKU
+              </el-button>
+            </div>
+          </template>
+          <el-table-column label="已选原料 / SKU *" min-width="260">
             <template #default="{ row, $index }">
-              <el-select
-                v-model="row.sku_id"
-                filterable
-                placeholder="搜索选择原料 SKU"
-                size="small"
-                style="width: 100%"
-              >
-                <el-option
-                  v-for="s in skuOptions"
-                  :key="s.sku_id"
-                  :label="`${s.sku_code} · ${s.product_name}${s.package_size ? ` (${s.package_size})` : ''}`"
-                  :value="s.sku_id"
-                  :disabled="isQuoteSkuTaken(s.sku_id, $index)"
-                />
-              </el-select>
+              <div v-if="row.sku_id" class="selected-sku-cell">
+                <div class="selected-sku-top">
+                  <strong class="selected-sku-name">
+                    {{ quoteSkuById(row.sku_id)?.product_name || appStore.skuLabel(row.sku_id) }}
+                  </strong>
+                  <el-tag size="small" effect="plain">
+                    {{ quoteSkuById(row.sku_id)?.package_size || "-" }}
+                  </el-tag>
+                </div>
+                <div class="selected-sku-sub">
+                  <span class="mono">{{ quoteSkuById(row.sku_id)?.sku_code || `SKU#${row.sku_id}` }}</span>
+                  <span v-if="quoteSkuById(row.sku_id)?.purity">· {{ quoteSkuById(row.sku_id)?.purity }}</span>
+                  <el-button link type="primary" size="small" @click="openQuoteSkuPickerSingle($index)">
+                    更换
+                  </el-button>
+                </div>
+              </div>
+              <el-button v-else link type="primary" size="small" @click="openQuoteSkuPickerSingle($index)">
+                + 点击选择原料 SKU
+              </el-button>
             </template>
           </el-table-column>
           <el-table-column label="报价单价 (¥) *" width="140">
@@ -315,7 +340,6 @@
           <el-table-column width="54" align="center">
             <template #default="{ $index }">
               <el-button
-                v-if="quoteForm.items.length > 1"
                 link
                 type="danger"
                 size="small"
@@ -328,7 +352,7 @@
         </el-table>
 
         <div style="display: flex; justify-content: space-between; align-items: center">
-          <el-button size="small" @click="addQuoteLine">+ 添加原料 SKU 行</el-button>
+          <el-button size="small" @click="openQuoteSkuPickerMultiple">+ 继续添加原料</el-button>
           <span style="font-size: 12px; color: var(--xc-text-muted)">
             共 {{ quoteForm.items.length }} 个 SKU（保存后将生成同一批次前缀报价单号，采购下单自动匹配）
           </span>
@@ -441,6 +465,15 @@
         </el-table-column>
       </el-table>
     </el-drawer>
+
+    <SkuPickerDialog
+      v-model="quoteSkuPickerVisible"
+      :catalog="skuOptions"
+      :mode="quoteSkuPickerMode"
+      :existing-sku-ids="quoteExistingSkuIds"
+      :current-sku-id="quoteSkuPickerCurrentId"
+      @confirm="onQuoteSkuPickerConfirm"
+    />
   </div>
 </template>
 
@@ -454,6 +487,7 @@ import { useAuthStore } from "@/stores/auth";
 import type { CompanyContact, SkuCostItem, Supplier, SupplierQuote, TaxpayerType } from "@/types/api";
 import { formatMoney } from "@/utils/format";
 import { confirmAction } from "@/utils/confirm";
+import SkuPickerDialog from "@/components/SkuPickerDialog.vue";
 
 const appStore = useAppStore();
 const authStore = useAuthStore();
@@ -580,6 +614,81 @@ const editQuoteForm = reactive({
   remark: "",
 });
 
+const quoteSkuMap = computed(() => {
+  const m = new Map<number, SkuCostItem>();
+  skuOptions.value.forEach((s) => m.set(s.sku_id, s));
+  return m;
+});
+
+function quoteSkuById(skuId?: number): SkuCostItem | undefined {
+  return skuId ? quoteSkuMap.value.get(skuId) : undefined;
+}
+
+const quoteSkuPickerVisible = ref(false);
+const quoteSkuPickerMode = ref<"multiple" | "single">("multiple");
+const quoteSkuPickerRowIndex = ref<number | null>(null);
+const quoteSkuPickerCurrentId = computed(() => {
+  if (quoteSkuPickerMode.value !== "single" || quoteSkuPickerRowIndex.value === null) return undefined;
+  return quoteForm.items[quoteSkuPickerRowIndex.value]?.sku_id;
+});
+const quoteExistingSkuIds = computed(() =>
+  quoteForm.items.map((it) => it.sku_id).filter((id): id is number => Boolean(id)),
+);
+
+function openQuoteSkuPickerMultiple() {
+  quoteSkuPickerMode.value = "multiple";
+  quoteSkuPickerRowIndex.value = null;
+  quoteSkuPickerVisible.value = true;
+}
+
+function openQuoteSkuPickerSingle(rowIndex: number) {
+  quoteSkuPickerMode.value = "single";
+  quoteSkuPickerRowIndex.value = rowIndex;
+  quoteSkuPickerVisible.value = true;
+}
+
+function onQuoteSkuPickerConfirm(picked: SkuCostItem[]) {
+  if (!picked.length) return;
+  if (quoteSkuPickerMode.value === "single" && quoteSkuPickerRowIndex.value !== null) {
+    const chosen = picked[0];
+    if (isQuoteSkuTaken(chosen.sku_id, quoteSkuPickerRowIndex.value)) {
+      ElMessage.warning("该原料 SKU 已在当前报价单中，请勿重复选择");
+      return;
+    }
+    const row = quoteForm.items[quoteSkuPickerRowIndex.value];
+    if (row) {
+      row.sku_id = chosen.sku_id;
+      const refCost = Number(chosen.cost_price || 0);
+      if (refCost > 0) row.quote_price = refCost;
+    }
+    return;
+  }
+
+  quoteForm.items = quoteForm.items.filter((it) => Boolean(it.sku_id));
+  const taken = new Set(quoteForm.items.map((it) => it.sku_id).filter(Boolean));
+  let added = 0;
+  let skipped = 0;
+  for (const item of picked) {
+    if (taken.has(item.sku_id)) {
+      skipped += 1;
+      continue;
+    }
+    const line = makeQuoteLine(item.sku_id, quoteForm.is_tax_included);
+    const refCost = Number(item.cost_price || 0);
+    if (refCost > 0) line.quote_price = refCost;
+    quoteForm.items.push(line);
+    taken.add(item.sku_id);
+    added += 1;
+  }
+  if (added && skipped) {
+    ElMessage.success(`已加入 ${added} 个 SKU，已跳过 ${skipped} 个重复项`);
+  } else if (added) {
+    ElMessage.success(`已加入 ${added} 个原料 SKU`);
+  } else if (skipped) {
+    ElMessage.info("所选 SKU 均已在当前报价单中");
+  }
+}
+
 function isQuoteSkuTaken(skuId: number, currentIndex: number): boolean {
   return quoteForm.items.some((it, idx) => idx !== currentIndex && it.sku_id === skuId);
 }
@@ -588,12 +697,6 @@ function syncTaxToQuoteItems() {
   quoteForm.items.forEach((it) => {
     it.is_tax_included = quoteForm.is_tax_included;
   });
-}
-
-function addQuoteLine() {
-  const taken = new Set(quoteForm.items.map((it) => it.sku_id).filter(Boolean));
-  const nextSku = skuOptions.value.find((s) => !taken.has(s.sku_id))?.sku_id;
-  quoteForm.items.push(makeQuoteLine(nextSku, quoteForm.is_tax_included));
 }
 
 async function loadSuppliers() {
@@ -652,7 +755,7 @@ async function openQuoteDialog() {
   quoteForm.valid_start_date = undefined;
   quoteForm.valid_end_date = undefined;
   quoteForm.remark = "";
-  quoteForm.items = [makeQuoteLine(skuOptions.value[0]?.sku_id, 1)];
+  quoteForm.items = [];
   quoteDialog.value = true;
 }
 
@@ -885,3 +988,55 @@ onMounted(() => {
   if (canViewQuotes.value) loadQuotes();
 });
 </script>
+
+<style scoped>
+.quote-items-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 4px 0 8px;
+}
+
+.quote-items-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--xc-text);
+}
+
+.quote-items-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 12px;
+  font-size: 12.5px;
+  color: var(--xc-text-muted);
+}
+
+.selected-sku-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  line-height: 1.35;
+}
+
+.selected-sku-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.selected-sku-name {
+  font-size: 13px;
+  color: var(--xc-text);
+}
+
+.selected-sku-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--xc-text-muted);
+}
+</style>

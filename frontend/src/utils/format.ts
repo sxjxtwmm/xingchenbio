@@ -112,6 +112,29 @@ export const CUSTOMER_LEVEL_MAP: Record<string, { label: string; type: "info" | 
   SVIP: { label: "SVIP 大客户", type: "danger" },
 };
 
+export const FOLLOW_STAGE_MAP: Record<
+  string,
+  { label: string; type: "info" | "primary" | "warning" | "success" | "danger" }
+> = {
+  LEAD: { label: "新线索", type: "info" },
+  CONTACTING: { label: "需求沟通", type: "primary" },
+  QUOTED: { label: "已报价", type: "warning" },
+  SAMPLING: { label: "打样跟进", type: "primary" },
+  NEGOTIATING: { label: "商务洽谈", type: "warning" },
+  WON: { label: "已成交", type: "success" },
+  LOST: { label: "暂缓/流失", type: "danger" },
+};
+
+export const FOLLOW_TYPE_MAP: Record<string, string> = {
+  PHONE: "电话沟通",
+  WECHAT: "微信沟通",
+  QUOTE: "报价跟进",
+  SAMPLE: "寄样/打样",
+  VISIT: "上门拜访",
+  PAYMENT: "催款/对账",
+  OTHER: "其他",
+};
+
 export const DATA_SCOPE_MAP: Record<string, string> = {
   SELF: "仅本人",
   SHOP: "负责店铺",

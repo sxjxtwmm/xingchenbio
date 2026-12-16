@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, time
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -17,23 +17,30 @@ from app.core.constants import (
     PaymentRecordStatus,
     RefundStatus,
     ReturnStatus,
+    SettlementType,
+    StatementStatus,
 )
 from app.core.exceptions import BusinessError, NotFoundError
 from app.extensions import db
-from app.models.finance import OrderPayment, Refund
+from app.models.finance import MonthlyStatement, OrderPayment, Refund
 from app.models.fulfillment import SalesReturnItem, SalesReturnNote
 from app.models.order import BrushOrderCost, OrderInfo, OrderItem
+from app.models.partner import Customer
 from app.repositories.order_repo import OrderRepository
 from app.schemas.order import (
     BrushCostCreateSchema,
     BrushCostQuerySchema,
+    MonthlyStatementGenerateSchema,
+    MonthlyStatementQuerySchema,
+    MonthlyStatementSettleSchema,
     PaymentCreateSchema,
     PaymentQuerySchema,
     RefundCreateSchema,
     RefundQuerySchema,
 )
 from app.services.auth_service import AuthService
-from app.utils.codegen import next_doc_no
+from app.utils.codegen import next_doc_no, today_cn
+from app.utils.date_util import calc_monthly_due_date, natural_month_bounds
 
 
 def calculate_vat_breakdown(
@@ -426,3 +433,451 @@ class FinanceService:
         )
         db.session.commit()
         return cost.to_dict()
+
+    # --- Monthly Statements (`monthly_statement`) & FIFO Batch Settlement ---
+
+    @staticmethod
+    def _order_money_maps(
+        *, company_id: int, order_ids: list[int]
+    ) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
+        if not order_ids:
+            return {}, {}
+        paid_map = {
+            int(oid): Decimal(amt or Decimal("0.00"))
+            for oid, amt in db.session.execute(
+                select(OrderPayment.order_id, func.sum(OrderPayment.pay_amount))
+                .where(
+                    OrderPayment.company_id == company_id,
+                    OrderPayment.order_id.in_(order_ids),
+                    OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
+                )
+                .group_by(OrderPayment.order_id)
+            ).all()
+        }
+        refund_map = {
+            int(oid): Decimal(amt or Decimal("0.00"))
+            for oid, amt in db.session.execute(
+                select(Refund.order_id, func.sum(Refund.refund_amount))
+                .where(
+                    Refund.company_id == company_id,
+                    Refund.order_id.in_(order_ids),
+                    Refund.status == RefundStatus.SUCCESS.value,
+                )
+                .group_by(Refund.order_id)
+            ).all()
+        }
+        return paid_map, refund_map
+
+    def _enrich_statements(
+        self, *, company_id: int, rows: list[MonthlyStatement]
+    ) -> list[dict[str, Any]]:
+        if not rows:
+            return []
+        cust_ids = {r.customer_id for r in rows}
+        cust_map = {
+            int(cid): (str(name or ""), int(due_day or 15), Decimal(limit or Decimal("0.00")))
+            for cid, name, due_day, limit in db.session.execute(
+                select(
+                    Customer.id,
+                    Customer.customer_name,
+                    Customer.monthly_due_day,
+                    Customer.credit_limit,
+                ).where(Customer.company_id == company_id, Customer.id.in_(cust_ids))
+            ).all()
+        }
+        today = today_cn()
+        result: list[dict[str, Any]] = []
+        for r in rows:
+            d = r.to_dict()
+            cname, due_day, limit = cust_map.get(r.customer_id, ("", 15, Decimal("0.00")))
+            unpaid = Decimal(r.unpaid_amount or Decimal("0.00"))
+            is_overdue = bool(
+                r.status != StatementStatus.SETTLED.value
+                and unpaid > Decimal("0.00")
+                and r.due_date is not None
+                and r.due_date < today
+            )
+            d["customer_name"] = cname
+            d["monthly_due_day"] = due_day
+            d["credit_limit"] = str(limit.quantize(Decimal("0.01")))
+            d["is_overdue"] = is_overdue
+            d["overdue_days"] = (today - r.due_date).days if is_overdue and r.due_date else 0
+            result.append(d)
+        return result
+
+    def generate_monthly_statements(
+        self,
+        *,
+        company_id: int,
+        payload: MonthlyStatementGenerateSchema,
+    ) -> dict[str, Any]:
+        """Generate natural-month billing statements for unbilled monthly-credit orders."""
+        try:
+            start_day, end_day = natural_month_bounds(payload.period)
+        except ValueError as exc:
+            raise BusinessError(str(exc)) from exc
+
+        start_dt = datetime.combine(start_day, time.min)
+        end_dt = datetime.combine(end_day, time.max)
+
+        ord_stmt = select(OrderInfo).where(
+            OrderInfo.company_id == company_id,
+            OrderInfo.deleted_at == DELETED_AT_ZERO,
+            OrderInfo.is_exclude_stat == 0,
+            OrderInfo.order_status != OrderStatus.CANCELLED.value,
+            OrderInfo.settlement_type == SettlementType.MONTHLY.value,
+            OrderInfo.statement_id.is_(None),
+            OrderInfo.created_at >= start_dt,
+            OrderInfo.created_at <= end_dt,
+        )
+        if payload.customer_id is not None:
+            ord_stmt = ord_stmt.where(OrderInfo.customer_id == payload.customer_id)
+        orders = list(db.session.scalars(ord_stmt.order_by(OrderInfo.created_at.asc(), OrderInfo.id.asc())).all())
+        if not orders:
+            raise BusinessError(f"账期 {payload.period} 内暂无待出账的月结订单")
+
+        orders_by_cust: dict[int, list[OrderInfo]] = {}
+        for o in orders:
+            if o.customer_id is not None:
+                orders_by_cust.setdefault(int(o.customer_id), []).append(o)
+
+        customers = {
+            c.id: c
+            for c in db.session.scalars(
+                select(Customer).where(
+                    Customer.company_id == company_id,
+                    Customer.id.in_(orders_by_cust.keys()),
+                    Customer.deleted_at == DELETED_AT_ZERO,
+                )
+            ).all()
+        }
+        paid_map, refund_map = self._order_money_maps(
+            company_id=company_id, order_ids=[o.id for o in orders]
+        )
+
+        created_statements: list[MonthlyStatement] = []
+        now = datetime.now().replace(microsecond=0)
+        for cid, cust_orders in orders_by_cust.items():
+            cust = customers.get(cid)
+            due_day = int(cust.monthly_due_day or 15) if cust else 15
+            due_dt = calc_monthly_due_date(start_day, due_day)
+
+            total_amount = sum(
+                (Decimal(o.pay_amount or Decimal("0.00")) for o in cust_orders), Decimal("0.00")
+            ).quantize(Decimal("0.01"))
+            refund_amount = sum(
+                (refund_map.get(o.id, Decimal("0.00")) for o in cust_orders), Decimal("0.00")
+            ).quantize(Decimal("0.01"))
+            receivable = max(total_amount - refund_amount, Decimal("0.00")).quantize(Decimal("0.01"))
+            paid_amount = sum(
+                (paid_map.get(o.id, Decimal("0.00")) for o in cust_orders), Decimal("0.00")
+            ).quantize(Decimal("0.01"))
+            unpaid = max(receivable - paid_amount, Decimal("0.00")).quantize(Decimal("0.01"))
+
+            if unpaid <= Decimal("0.00"):
+                init_status = StatementStatus.SETTLED.value
+            elif paid_amount > Decimal("0.00"):
+                init_status = StatementStatus.PARTIAL.value
+            else:
+                init_status = StatementStatus.DRAFT.value
+
+            st = MonthlyStatement(
+                company_id=company_id,
+                statement_no=next_doc_no(company_id=company_id, prefix=DocPrefix.STATEMENT.value),
+                customer_id=cid,
+                period=payload.period,
+                order_count=len(cust_orders),
+                total_amount=total_amount,
+                refund_amount=refund_amount,
+                receivable_amount=receivable,
+                paid_amount=paid_amount,
+                unpaid_amount=unpaid,
+                due_date=due_dt,
+                status=init_status,
+                remark=payload.remark.strip(),
+                settled_at=now if init_status == StatementStatus.SETTLED.value else None,
+            )
+            db.session.add(st)
+            db.session.flush()
+
+            for o in cust_orders:
+                o.statement_id = st.id
+                if o.due_date is None:
+                    o.due_date = due_dt
+
+            AuthService.record_audit(
+                company_id=company_id,
+                module="finance",
+                action="generate_monthly_statement",
+                biz_id=st.id,
+                detail={
+                    "statement_no": st.statement_no,
+                    "customer_id": cid,
+                    "period": payload.period,
+                    "order_count": st.order_count,
+                    "receivable_amount": str(st.receivable_amount),
+                },
+            )
+            created_statements.append(st)
+
+        db.session.commit()
+        return {
+            "count": len(created_statements),
+            "statements": self._enrich_statements(company_id=company_id, rows=created_statements),
+        }
+
+    def list_monthly_statements(
+        self, *, company_id: int, query: MonthlyStatementQuerySchema
+    ) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
+        today = today_cn()
+        base = select(MonthlyStatement).where(
+            MonthlyStatement.company_id == company_id,
+            MonthlyStatement.deleted_at == DELETED_AT_ZERO,
+        )
+        stmt = base
+        if query.period:
+            stmt = stmt.where(MonthlyStatement.period == query.period)
+        if query.customer_id is not None:
+            stmt = stmt.where(MonthlyStatement.customer_id == query.customer_id)
+        if query.status is not None:
+            stmt = stmt.where(MonthlyStatement.status == query.status.value)
+        if query.keyword:
+            stmt = stmt.where(MonthlyStatement.statement_no.ilike(f"%{query.keyword}%"))
+        if query.overdue_only:
+            stmt = stmt.where(
+                MonthlyStatement.status != StatementStatus.SETTLED.value,
+                MonthlyStatement.unpaid_amount > Decimal("0.00"),
+                MonthlyStatement.due_date < today,
+            )
+
+        total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+        offset = (query.page - 1) * query.page_size
+        rows = list(
+            db.session.scalars(
+                stmt.order_by(MonthlyStatement.id.desc()).offset(offset).limit(query.page_size)
+            ).all()
+        )
+
+        # Summary KPI across all active statements in company
+        all_open = list(
+            db.session.scalars(
+                base.where(
+                    MonthlyStatement.status != StatementStatus.SETTLED.value,
+                    MonthlyStatement.unpaid_amount > Decimal("0.00"),
+                )
+            ).all()
+        )
+        total_unpaid = sum((Decimal(s.unpaid_amount) for s in all_open), Decimal("0.00"))
+        total_overdue = sum(
+            (Decimal(s.unpaid_amount) for s in all_open if s.due_date and s.due_date < today),
+            Decimal("0.00"),
+        )
+        overdue_count = sum(1 for s in all_open if s.due_date and s.due_date < today)
+        summary = {
+            "total_unpaid": str(total_unpaid.quantize(Decimal("0.01"))),
+            "total_overdue": str(total_overdue.quantize(Decimal("0.01"))),
+            "open_count": len(all_open),
+            "overdue_count": overdue_count,
+        }
+        return self._enrich_statements(company_id=company_id, rows=rows), total, summary
+
+    def get_monthly_statement_detail(
+        self, *, company_id: int, statement_id: int
+    ) -> dict[str, Any]:
+        st = db.session.scalars(
+            select(MonthlyStatement).where(
+                MonthlyStatement.id == statement_id,
+                MonthlyStatement.company_id == company_id,
+                MonthlyStatement.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if st is None:
+            raise NotFoundError("月结账单不存在")
+
+        orders = list(
+            db.session.scalars(
+                select(OrderInfo)
+                .where(
+                    OrderInfo.company_id == company_id,
+                    OrderInfo.statement_id == st.id,
+                    OrderInfo.deleted_at == DELETED_AT_ZERO,
+                )
+                .order_by(OrderInfo.created_at.asc(), OrderInfo.id.asc())
+            ).all()
+        )
+        paid_map, refund_map = self._order_money_maps(
+            company_id=company_id, order_ids=[o.id for o in orders]
+        )
+        order_rows = []
+        for o in orders:
+            pay_amt = Decimal(o.pay_amount or Decimal("0.00"))
+            ref_amt = refund_map.get(o.id, Decimal("0.00"))
+            rec_amt = max(pay_amt - ref_amt, Decimal("0.00"))
+            paid_amt = paid_map.get(o.id, Decimal("0.00"))
+            unpaid_amt = max(rec_amt - paid_amt, Decimal("0.00"))
+            order_rows.append(
+                {
+                    "order_id": o.id,
+                    "order_no": o.order_no,
+                    "order_date": o.created_at.strftime("%Y-%m-%d") if o.created_at else "",
+                    "order_status": o.order_status,
+                    "pay_status": o.pay_status,
+                    "pay_amount": str(pay_amt.quantize(Decimal("0.01"))),
+                    "refund_amount": str(ref_amt.quantize(Decimal("0.01"))),
+                    "receivable_amount": str(rec_amt.quantize(Decimal("0.01"))),
+                    "paid_amount": str(paid_amt.quantize(Decimal("0.01"))),
+                    "unpaid_amount": str(unpaid_amt.quantize(Decimal("0.01"))),
+                    "remark": o.remark or "",
+                }
+            )
+        data = self._enrich_statements(company_id=company_id, rows=[st])[0]
+        data["orders"] = order_rows
+        return data
+
+    def confirm_monthly_statement(
+        self, *, company_id: int, statement_id: int
+    ) -> dict[str, Any]:
+        st = db.session.scalars(
+            select(MonthlyStatement).where(
+                MonthlyStatement.id == statement_id,
+                MonthlyStatement.company_id == company_id,
+                MonthlyStatement.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if st is None:
+            raise NotFoundError("月结账单不存在")
+        if st.status == StatementStatus.SETTLED.value:
+            raise BusinessError("该账单已结清，无需重复确认")
+        if st.status == StatementStatus.DRAFT.value:
+            st.status = StatementStatus.CONFIRMED.value
+            st.confirmed_at = datetime.now().replace(microsecond=0)
+            AuthService.record_audit(
+                company_id=company_id,
+                module="finance",
+                action="confirm_monthly_statement",
+                biz_id=st.id,
+                detail={"statement_no": st.statement_no},
+            )
+            db.session.commit()
+        return self._enrich_statements(company_id=company_id, rows=[st])[0]
+
+    def settle_monthly_statement(
+        self,
+        *,
+        company_id: int,
+        statement_id: int,
+        payload: MonthlyStatementSettleSchema,
+    ) -> dict[str, Any]:
+        """Allocate a lump-sum monthly payment across statement orders in FIFO order."""
+        st_stmt = select(MonthlyStatement).where(
+            MonthlyStatement.id == statement_id,
+            MonthlyStatement.company_id == company_id,
+            MonthlyStatement.deleted_at == DELETED_AT_ZERO,
+        )
+        if db.engine.dialect.name != "sqlite":
+            st_stmt = st_stmt.with_for_update()
+        st = db.session.scalars(st_stmt).first()
+        if st is None:
+            raise NotFoundError("月结账单不存在")
+        if st.status == StatementStatus.SETTLED.value or Decimal(st.unpaid_amount) <= Decimal("0.00"):
+            raise BusinessError("该月结账单已全部结清")
+
+        pay_amt = Decimal(payload.pay_amount).quantize(Decimal("0.01"))
+        if pay_amt > Decimal(st.unpaid_amount):
+            raise BusinessError(
+                f"本次收款金额 ({pay_amt:.2f}) 不能超过账单待收余额 ({Decimal(st.unpaid_amount):.2f})"
+            )
+
+        orders = list(
+            db.session.scalars(
+                select(OrderInfo)
+                .where(
+                    OrderInfo.company_id == company_id,
+                    OrderInfo.statement_id == st.id,
+                    OrderInfo.deleted_at == DELETED_AT_ZERO,
+                    OrderInfo.order_status != OrderStatus.CANCELLED.value,
+                )
+                .order_by(OrderInfo.created_at.asc(), OrderInfo.id.asc())
+            ).all()
+        )
+        paid_map, refund_map = self._order_money_maps(
+            company_id=company_id, order_ids=[o.id for o in orders]
+        )
+
+        now = datetime.now().replace(microsecond=0)
+        remaining = pay_amt
+        allocations: list[dict[str, Any]] = []
+
+        for o in orders:
+            if remaining <= Decimal("0.00"):
+                break
+            receivable = max(
+                Decimal(o.pay_amount or Decimal("0.00")) - refund_map.get(o.id, Decimal("0.00")),
+                Decimal("0.00"),
+            )
+            already = paid_map.get(o.id, Decimal("0.00"))
+            order_unpaid = max(receivable - already, Decimal("0.00")).quantize(Decimal("0.01"))
+            if order_unpaid <= Decimal("0.00"):
+                continue
+
+            take = min(remaining, order_unpaid).quantize(Decimal("0.01"))
+            p = OrderPayment(
+                company_id=company_id,
+                pay_no=next_doc_no(company_id=company_id, prefix=DocPrefix.PAYMENT.value),
+                order_id=o.id,
+                pay_amount=take,
+                pay_method=payload.pay_method,
+                pay_time=now,
+                status=PaymentRecordStatus.SUCCESS.value,
+                third_party_no=payload.third_party_no,
+                remark=f"月结账单 {st.statement_no} 核销"
+                + (f"；{payload.remark.strip()}" if payload.remark.strip() else ""),
+            )
+            db.session.add(p)
+            remaining = (remaining - take).quantize(Decimal("0.01"))
+
+            if already + take >= receivable:
+                o.pay_status = OrderPayStatus.PAID.value
+                o.pay_time = now
+
+            allocations.append(
+                {
+                    "order_id": o.id,
+                    "order_no": o.order_no,
+                    "allocated_amount": str(take),
+                    "pay_no": p.pay_no,
+                    "fully_paid": (already + take >= receivable),
+                }
+            )
+
+        applied = (pay_amt - remaining).quantize(Decimal("0.01"))
+        st.paid_amount = (Decimal(st.paid_amount or Decimal("0.00")) + applied).quantize(Decimal("0.01"))
+        st.unpaid_amount = max(
+            Decimal(st.receivable_amount or Decimal("0.00")) - Decimal(st.paid_amount),
+            Decimal("0.00"),
+        ).quantize(Decimal("0.01"))
+        if st.unpaid_amount <= Decimal("0.00"):
+            st.status = StatementStatus.SETTLED.value
+            st.settled_at = now
+        else:
+            st.status = StatementStatus.PARTIAL.value
+
+        AuthService.record_audit(
+            company_id=company_id,
+            module="finance",
+            action="settle_monthly_statement",
+            biz_id=st.id,
+            detail={
+                "statement_no": st.statement_no,
+                "pay_amount": str(applied),
+                "pay_method": payload.pay_method,
+                "third_party_no": payload.third_party_no,
+                "allocated_orders": len(allocations),
+                "status": st.status,
+            },
+        )
+        db.session.commit()
+
+        result = self._enrich_statements(company_id=company_id, rows=[st])[0]
+        result["allocations"] = allocations
+        return result

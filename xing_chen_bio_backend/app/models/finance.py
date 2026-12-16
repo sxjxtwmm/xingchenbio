@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, Index, Numeric, String, UniqueConstraint
+from sqlalchemy import Date, DateTime, Index, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.constants import RefundStatus
+from app.core.constants import RefundStatus, StatementStatus
 from app.models.base import (
     BaseModel,
+    SoftDeleteMixin,
     TenantMixin,
     TimestampMixin,
     UBigInt,
@@ -61,3 +62,41 @@ class Refund(BaseModel, TenantMixin, TimestampMixin):
     )
     third_party_no: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
+
+
+class MonthlyStatement(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+    """月结对账单主表 (`monthly_statement`)."""
+
+    __tablename__ = "monthly_statement"
+    __table_args__ = (
+        UniqueConstraint("company_id", "statement_no", "deleted_at", name="uk_ms_company_no"),
+        Index("idx_ms_company_customer_period", "company_id", "customer_id", "period"),
+        Index("idx_ms_company_status_due", "company_id", "status", "due_date"),
+    )
+
+    statement_no: Mapped[str] = mapped_column(String(32), nullable=False)
+    customer_id: Mapped[int] = mapped_column(UBigInt, nullable=False, index=True)
+    period: Mapped[str] = mapped_column(String(7), nullable=False)  # YYYY-MM
+    order_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )
+    refund_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )
+    receivable_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )
+    paid_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )
+    unpaid_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )
+    due_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=StatementStatus.DRAFT.value
+    )
+    remark: Mapped[str | None] = mapped_column(String(500), nullable=True, default="")
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

@@ -60,7 +60,7 @@ def test_drop_ship_customer_merge_and_brush_settle(client, auth_headers):
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "星辰抖音小店", "platform": "DOUYIN"},
+        json={"shop_name": "星尘抖音小店", "platform": "DOUYIN"},
     ).get_json()["data"]
     supplier = client.post(
         "/api/v1/partners/suppliers",
@@ -401,7 +401,7 @@ def test_order_starts_paid_no_pending_and_includes_entity_names(client, auth_hea
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "星辰旗舰店", "platform": "TMALL"},
+        json={"shop_name": "星尘旗舰店", "platform": "TMALL"},
     ).get_json()["data"]
     customer = client.post(
         "/api/v1/partners/customers",
@@ -433,7 +433,7 @@ def test_order_starts_paid_no_pending_and_includes_entity_names(client, auth_hea
     order = created.get_json()["data"]
     assert order["order_status"] == "PAID"
     assert order["pay_status"] == 1
-    assert order["shop_name"] == "星辰旗舰店"
+    assert order["shop_name"] == "星尘旗舰店"
     assert order["customer_name"] == "蓝海生物客户"
     assert order["employee_name"] == "张经理"
 
@@ -443,12 +443,12 @@ def test_order_starts_paid_no_pending_and_includes_entity_names(client, auth_hea
 
     # List & detail both include enriched names
     listed = client.get("/api/v1/orders?order_status=PAID", headers=auth_headers).get_json()["data"]["items"]
-    assert listed[0]["shop_name"] == "星辰旗舰店"
+    assert listed[0]["shop_name"] == "星尘旗舰店"
     assert listed[0]["customer_name"] == "蓝海生物客户"
     assert listed[0]["employee_name"] == "张经理"
 
     detail = client.get(f"/api/v1/orders/{order['id']}", headers=auth_headers).get_json()["data"]
-    assert detail["shop_name"] == "星辰旗舰店"
+    assert detail["shop_name"] == "星尘旗舰店"
     assert detail["customer_name"] == "蓝海生物客户"
     assert detail["employee_name"] == "张经理"
 
@@ -1984,7 +1984,7 @@ def test_legal_entity_shop_binding_and_filtering_across_shops_orders_reports(cli
         headers=auth_headers,
         json={
             "entity_code": "ENT-GEN-01",
-            "entity_name": "星辰生物科技（一般纳税人总公司）",
+            "entity_name": "星尘生物科技（一般纳税人总公司）",
             "taxpayer_type": "GENERAL",
             "tax_no": "91140000MA0GEN0001",
             "bank_name": "中国工商银行",
@@ -1999,7 +1999,7 @@ def test_legal_entity_shop_binding_and_filtering_across_shops_orders_reports(cli
         headers=auth_headers,
         json={
             "entity_code": "ENT-SM-01",
-            "entity_name": "星辰贸易一部（小规模）",
+            "entity_name": "星尘贸易一部（小规模）",
             "taxpayer_type": "SMALL_SCALE",
             "tax_no": "91140000MA0SM00001",
         },
@@ -2009,7 +2009,7 @@ def test_legal_entity_shop_binding_and_filtering_across_shops_orders_reports(cli
         headers=auth_headers,
         json={
             "entity_code": "ENT-SM-02",
-            "entity_name": "星辰贸易二部（小规模）",
+            "entity_name": "星尘贸易二部（小规模）",
             "taxpayer_type": "SMALL_SCALE",
             "tax_no": "91140000MA0SM00002",
         },
@@ -2045,7 +2045,7 @@ def test_legal_entity_shop_binding_and_filtering_across_shops_orders_reports(cli
         headers=auth_headers,
         json={"entity_id": e_s2["id"], "shop_name": "1688小规模二店", "platform": "1688"},
     ).get_json()["data"]
-    assert sh_gen["entity_name"] == "星辰生物科技（一般纳税人总公司）"
+    assert sh_gen["entity_name"] == "星尘生物科技（一般纳税人总公司）"
     assert sh_gen["taxpayer_type"] == "GENERAL"
     assert sh_s1["taxpayer_type"] == "SMALL_SCALE"
 
@@ -3410,3 +3410,860 @@ def test_hardening_lockout_state_machines_doc_seq_statement_scope_and_excel(clie
     wb_chk = load_workbook(BytesIO(raw_xlsx))
     vals = [wb_chk.active[f"A{i}"].value for i in (2, 3, 4, 5)]
     assert vals == ["'=1+1", "'+cmd", "'@SUM(A1)", "正常文本"]
+
+
+def test_manual_batch_inbound_supports_multiple_skus_and_suppliers(client, auth_headers):
+    """POST /api/v1/inventory/inbound/batch supports multiple SKUs and multiple suppliers under one shared inbound_no."""
+    wh = client.post(
+        "/api/v1/org/warehouses",
+        headers=auth_headers,
+        json={"warehouse_code": "WH-BLK-01", "warehouse_name": "批量入库仓"},
+    ).get_json()["data"]
+    sup1 = client.post(
+        "/api/v1/partners/suppliers",
+        headers=auth_headers,
+        json={"supplier_code": "SUP-BLK-1", "supplier_name": "供应商甲"},
+    ).get_json()["data"]
+    sup2 = client.post(
+        "/api/v1/partners/suppliers",
+        headers=auth_headers,
+        json={"supplier_code": "SUP-BLK-2", "supplier_name": "供应商乙"},
+    ).get_json()["data"]
+    spu = client.post(
+        "/api/v1/products/spus",
+        headers=auth_headers,
+        json={"product_name": "多品入库原料"},
+    ).get_json()["data"]
+    sku1 = client.post(
+        "/api/v1/products/skus",
+        headers=auth_headers,
+        json={"product_id": spu["id"], "package_size": "1kg/袋", "sku_code": "BLK-SKU-01"},
+    ).get_json()["data"]
+    sku2 = client.post(
+        "/api/v1/products/skus",
+        headers=auth_headers,
+        json={"product_id": spu["id"], "package_size": "5kg/袋", "sku_code": "BLK-SKU-02"},
+    ).get_json()["data"]
+
+    resp = client.post(
+        "/api/v1/inventory/inbound/batch",
+        headers=auth_headers,
+        json={
+            "inbound_type": "CG",
+            "warehouse_id": wh["id"],
+            "remark": "多供应商联合到货",
+            "items": [
+                {
+                    "sku_id": sku1["id"],
+                    "supplier_id": sup1["id"],
+                    "qty": "12",
+                    "purchase_price": "80.00",
+                },
+                {
+                    "sku_id": sku1["id"],
+                    "supplier_id": sup2["id"],
+                    "batch_no": "SUP2-LOT-01",
+                    "qty": "8",
+                    "purchase_price": "85.00",
+                },
+                {
+                    "sku_id": sku2["id"],
+                    "supplier_id": sup2["id"],
+                    "qty": "5",
+                    "purchase_price": "360.00",
+                },
+            ],
+        },
+    )
+    assert resp.status_code == 201
+    data = resp.get_json()["data"]
+    assert data["count"] == 3
+    inbound_no = data["inbound_no"]
+    assert inbound_no.startswith("CG") and "WH-BLK-01" in inbound_no
+    batches = data["batches"]
+    # All 3 batches share the same inbound_no, have distinct LOT/custom batch_no, and preserve per-line suppliers
+    assert all(b["inbound_no"] == inbound_no for b in batches)
+    assert len({b["batch_no"] for b in batches}) == 3
+    assert batches[0]["supplier_id"] == sup1["id"]
+    assert batches[1]["supplier_id"] == sup2["id"]
+    assert batches[1]["batch_no"] == "SUP2-LOT-01"
+    assert batches[2]["sku_id"] == sku2["id"]
+    assert batches[2]["supplier_id"] == sup2["id"]
+
+
+def test_monthly_settlement_credit_guard_and_fifo_statement_settle(client, app, auth_headers):
+    """End-to-end test for natural-month credit billing, sales rep hard-block on over-limit/overdue, and FIFO settle."""
+    from datetime import date, timedelta
+    from app.extensions import db
+    from app.models.order import OrderInfo
+    from app.utils.codegen import today_cn
+    from app.utils.date_util import calc_monthly_due_date
+
+    # 0. Unit check on next-month due day clamping (e.g. Jan -> Feb 28 for due_day=31)
+    assert calc_monthly_due_date(date(2026, 1, 18), 31) == date(2026, 2, 28)
+    assert calc_monthly_due_date(date(2026, 12, 3), 15) == date(2027, 1, 15)
+
+    # 1. Setup shop, SKU, monthly customer (due next month 15th, credit limit 1000.00), and ordinary sales rep
+    shop = client.post(
+        "/api/v1/org/shops",
+        headers=auth_headers,
+        json={"shop_name": "月结测试店", "platform": "OFFLINE"},
+    ).get_json()["data"]
+    spu = client.post(
+        "/api/v1/products/spus",
+        headers=auth_headers,
+        json={"product_name": "月结原料"},
+    ).get_json()["data"]
+    sku = client.post(
+        "/api/v1/products/skus",
+        headers=auth_headers,
+        json={"product_id": spu["id"], "package_size": "1kg/袋", "sku_code": "MTH-SKU-01"},
+    ).get_json()["data"]
+    cust = client.post(
+        "/api/v1/partners/customers",
+        headers=auth_headers,
+        json={
+            "customer_type": 2,
+            "customer_name": "山西月结大客户",
+            "settlement_type": "MONTHLY",
+            "monthly_due_day": 15,
+            "credit_limit": "1000.00",
+        },
+    ).get_json()["data"]
+    assert cust["settlement_type"] == "MONTHLY"
+    assert cust["monthly_due_day"] == 15
+
+    emp = client.post(
+        "/api/v1/org/employees",
+        headers=auth_headers,
+        json={
+            "name": "月结业务员",
+            "gender": "男",
+            "phone": "13600009999",
+            "id_card": "140101199303031234",
+            "address": "山西太原",
+        },
+    ).get_json()["data"]
+    roles = client.get("/api/v1/auth/roles", headers=auth_headers).get_json()["data"]
+    sales_role = next(r for r in roles if r["role_code"] == "sales")
+    client.post(
+        "/api/v1/auth/users",
+        headers=auth_headers,
+        json={
+            "username": "mth_sales",
+            "password": "GoodPassword1",
+            "employee_id": emp["id"],
+            "data_scope": "SELF",
+            "role_ids": [sales_role["id"]],
+        },
+    )
+    sales_token = client.post(
+        "/api/v1/auth/login",
+        json={"company_code": "XC001", "username": "mth_sales", "password": "GoodPassword1"},
+    ).get_json()["data"]["access_token"]
+    sales_headers = {"Authorization": f"Bearer {sales_token}"}
+
+    # 2. Sales rep places monthly order #1 (600.00 <= 1000.00) -> 201
+    o1_resp = client.post(
+        "/api/v1/orders",
+        headers=sales_headers,
+        json={
+            "shop_id": shop["id"],
+            "customer_id": cust["id"],
+            "paid": False,
+            "settlement_type": "MONTHLY",
+            "items": [{"sku_id": sku["id"], "quantity": "6", "unit_price": "100.00"}],
+        },
+    )
+    assert o1_resp.status_code == 201
+    o1 = o1_resp.get_json()["data"]
+    assert o1["settlement_type"] == "MONTHLY"
+    assert o1["pay_status"] == 0
+    assert o1["due_date"] == calc_monthly_due_date(today_cn(), 15).isoformat()
+
+    # 3. Sales rep tries monthly order #2 (500.00 -> total 1100.00 > 1000.00) -> 400 BLOCKED
+    o2_blocked = client.post(
+        "/api/v1/orders",
+        headers=sales_headers,
+        json={
+            "shop_id": shop["id"],
+            "customer_id": cust["id"],
+            "paid": False,
+            "settlement_type": "MONTHLY",
+            "items": [{"sku_id": sku["id"], "quantity": "5", "unit_price": "100.00"}],
+        },
+    )
+    assert o2_blocked.status_code == 400
+    assert "授信额度" in o2_blocked.get_json()["message"]
+
+    # 4. Admin / Finance overrides and places monthly order #2 (500.00) -> 201 ALLOWED
+    o2_resp = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": shop["id"],
+            "customer_id": cust["id"],
+            "paid": False,
+            "settlement_type": "MONTHLY",
+            "items": [{"sku_id": sku["id"], "quantity": "5", "unit_price": "100.00"}],
+        },
+    )
+    assert o2_resp.status_code == 201
+    o2 = o2_resp.get_json()["data"]
+
+    # 5. Simulate overdue on o1 and raise credit_limit -> sales rep STILL blocked due to overdue!
+    client.put(
+        f"/api/v1/partners/customers/{cust['id']}",
+        headers=auth_headers,
+        json={"credit_limit": "50000.00"},
+    )
+    with app.app_context():
+        ord1_row = db.session.get(OrderInfo, o1["id"])
+        assert ord1_row is not None
+        ord1_row.due_date = today_cn() - timedelta(days=3)
+        db.session.commit()
+
+    o3_overdue_blocked = client.post(
+        "/api/v1/orders",
+        headers=sales_headers,
+        json={
+            "shop_id": shop["id"],
+            "customer_id": cust["id"],
+            "paid": False,
+            "settlement_type": "MONTHLY",
+            "items": [{"sku_id": sku["id"], "quantity": "1", "unit_price": "50.00"}],
+        },
+    )
+    assert o3_overdue_blocked.status_code == 400
+    assert "逾期" in o3_overdue_blocked.get_json()["message"]
+
+    # 6. Generate natural-month statement for current month -> sums o1 (600) + o2 (500) = 1100
+    period = today_cn().strftime("%Y-%m")
+    gen_resp = client.post(
+        "/api/v1/orders/statements/generate",
+        headers=auth_headers,
+        json={"period": period, "customer_id": cust["id"]},
+    )
+    assert gen_resp.status_code == 201
+    st = gen_resp.get_json()["data"]["statements"][0]
+    assert st["order_count"] == 2
+    assert float(st["receivable_amount"]) == 1100.0
+    assert float(st["unpaid_amount"]) == 1100.0
+
+    # Confirm statement
+    assert client.patch(f"/api/v1/orders/statements/{st['id']}/confirm", headers=auth_headers).status_code == 200
+
+    # 7. FIFO lump-sum partial payment: pay 700.00 -> fully pays o1 (600) + partially pays o2 (100)
+    settle1 = client.post(
+        f"/api/v1/orders/statements/{st['id']}/settle",
+        headers=auth_headers,
+        json={"pay_amount": "700.00", "pay_method": "bank_transfer", "third_party_no": "BANK-001"},
+    )
+    assert settle1.status_code == 200
+    s1_data = settle1.get_json()["data"]
+    assert s1_data["status"] == "PARTIAL"
+    assert float(s1_data["unpaid_amount"]) == 400.0
+    assert len(s1_data["allocations"]) == 2
+    assert s1_data["allocations"][0]["order_id"] == o1["id"]
+    assert s1_data["allocations"][0]["fully_paid"] is True
+    assert s1_data["allocations"][1]["order_id"] == o2["id"]
+    assert s1_data["allocations"][1]["fully_paid"] is False
+
+    # 8. Pay remaining 400.00 -> statement SETTLED, both orders pay_status == 1
+    settle2 = client.post(
+        f"/api/v1/orders/statements/{st['id']}/settle",
+        headers=auth_headers,
+        json={"pay_amount": "400.00", "pay_method": "bank_transfer", "third_party_no": "BANK-002"},
+    )
+    assert settle2.status_code == 200
+    assert settle2.get_json()["data"]["status"] == "SETTLED"
+    assert float(settle2.get_json()["data"]["unpaid_amount"]) == 0.0
+
+    # 9. Export Excel statement -> 200
+    exp = client.get(f"/api/v1/orders/statements/{st['id']}/export", headers=auth_headers)
+    assert exp.status_code == 200
+    assert len(exp.data) > 500
+
+
+def test_update_shop_entity_binding_and_unbinding(client, auth_headers):
+    ent1 = client.post(
+        "/api/v1/org/entities",
+        headers=auth_headers,
+        json={"entity_name": "主体甲生物科技有限公司", "taxpayer_type": "GENERAL"},
+    ).get_json()["data"]
+    ent2 = client.post(
+        "/api/v1/org/entities",
+        headers=auth_headers,
+        json={"entity_name": "主体乙生物科技有限公司", "taxpayer_type": "SMALL_SCALE"},
+    ).get_json()["data"]
+
+    # Create shop with empty string entity_id -> normalized to None
+    shop = client.post(
+        "/api/v1/org/shops",
+        headers=auth_headers,
+        json={"entity_id": "", "shop_name": "测试换主体店铺", "platform": "1688", "shop_url": ""},
+    )
+    assert shop.status_code == 201
+    s = shop.get_json()["data"]
+    assert s["entity_id"] is None
+
+    # Bind to ent1
+    r1 = client.put(
+        f"/api/v1/org/shops/{s['id']}",
+        headers=auth_headers,
+        json={"entity_id": ent1["id"], "shop_name": "测试换主体店铺", "platform": "1688", "shop_url": ""},
+    )
+    assert r1.status_code == 200
+    assert r1.get_json()["data"]["entity_id"] == ent1["id"]
+    assert r1.get_json()["data"]["entity_name"] == "主体甲生物科技有限公司"
+
+    # Switch to ent2
+    r2 = client.put(
+        f"/api/v1/org/shops/{s['id']}",
+        headers=auth_headers,
+        json={"entity_id": ent2["id"]},
+    )
+    assert r2.status_code == 200
+    assert r2.get_json()["data"]["entity_id"] == ent2["id"]
+    assert r2.get_json()["data"]["taxpayer_type"] == "SMALL_SCALE"
+
+    # Omitting entity_id keeps ent2 intact
+    r3 = client.put(
+        f"/api/v1/org/shops/{s['id']}",
+        headers=auth_headers,
+        json={"shop_name": "测试换主体店铺-改名"},
+    )
+    assert r3.status_code == 200
+    assert r3.get_json()["data"]["entity_id"] == ent2["id"]
+
+    # Unbind via empty string, null, and 0
+    for clear_val in ("", None, 0):
+        # First rebind to ent1
+        client.put(f"/api/v1/org/shops/{s['id']}", headers=auth_headers, json={"entity_id": ent1["id"]})
+        ru = client.put(
+            f"/api/v1/org/shops/{s['id']}",
+            headers=auth_headers,
+            json={"entity_id": clear_val, "shop_name": "测试换主体店铺-改名", "platform": "1688", "shop_url": ""},
+        )
+        assert ru.status_code == 200
+        assert ru.get_json()["data"]["entity_id"] is None
+        assert ru.get_json()["data"]["entity_name"] == ""
+
+
+def test_customer_shop_isolation_public_pool_and_interested_products(client, auth_headers):
+    # 1. Setup 2 shops
+    shop_a = client.post(
+        "/api/v1/org/shops",
+        headers=auth_headers,
+        json={"shop_name": "星尘A店", "platform": "1688"},
+    ).get_json()["data"]
+    shop_b = client.post(
+        "/api/v1/org/shops",
+        headers=auth_headers,
+        json={"shop_name": "星尘B店", "platform": "1688"},
+    ).get_json()["data"]
+
+    # 2. Fetch preset roles (sales & sales_manager)
+    roles = client.get("/api/v1/auth/roles", headers=auth_headers).get_json()["data"]
+    sales_role = next(r for r in roles if r["role_code"] == "sales")
+    mgr_role = next(r for r in roles if r["role_code"] == "sales_manager")
+
+    def _create_user(name: str, username: str, id_card: str, phone: str, role_id: int, shop_id: int | None):
+        emp = client.post(
+            "/api/v1/org/employees",
+            headers=auth_headers,
+            json={
+                "name": name,
+                "gender": "男",
+                "id_card": id_card,
+                "phone": phone,
+                "address": "山西太原",
+            },
+        ).get_json()["data"]
+        if shop_id is not None:
+            client.post(
+                "/api/v1/org/shop-charges",
+                headers=auth_headers,
+                json={"employee_id": emp["id"], "shop_id": shop_id},
+            )
+        client.post(
+            "/api/v1/auth/users",
+            headers=auth_headers,
+            json={
+                "username": username,
+                "password": "Password123!",
+                "employee_id": emp["id"],
+                "role_ids": [role_id],
+            },
+        )
+        token = client.post(
+            "/api/v1/auth/login",
+            json={"company_code": "XC001", "username": username, "password": "Password123!"},
+        ).get_json()["data"]["access_token"]
+        return {"Authorization": f"Bearer {token}"}
+
+    headers_a = _create_user("业务甲", "sales_pool_a", "140101199101011111", "13800001111", sales_role["id"], shop_a["id"])
+    headers_b = _create_user("业务乙", "sales_pool_b", "140101199202022222", "13800002222", sales_role["id"], shop_b["id"])
+    headers_mgr = _create_user("张经理", "mgr_pool_1", "140101199003033333", "13800003333", mgr_role["id"], None)
+
+    # 3. Sales A creates private customer (auto-assigned to shop_a) with interested_products
+    c_a_resp = client.post(
+        "/api/v1/partners/customers",
+        headers=headers_a,
+        json={
+            "customer_type": 2,
+            "customer_name": "A店专属客户",
+            "phone": "13911110001",
+            "interested_products": ["人参提取物", "迷迭香提取物", "人参提取物"],
+        },
+    )
+    assert c_a_resp.status_code == 201
+    c_a = c_a_resp.get_json()["data"]
+    assert c_a["owner_shop_id"] == shop_a["id"]
+    assert c_a["owner_shop_name"] == "星尘A店"
+    assert c_a["is_public_pool"] == 0
+    assert c_a["interested_products"] == ["人参提取物", "迷迭香提取物"]
+
+    # 4. Sales B creates private customer (auto-assigned to shop_b)
+    c_b = client.post(
+        "/api/v1/partners/customers",
+        headers=headers_b,
+        json={
+            "customer_type": 2,
+            "customer_name": "B店专属客户",
+            "phone": "13911110002",
+            "interested_products": ["黄芪提取物"],
+        },
+    ).get_json()["data"]
+    assert c_b["owner_shop_id"] == shop_b["id"]
+
+    # 5. Sales A creates a direct public-pool customer (customer_type=3)
+    c_pub_resp = client.post(
+        "/api/v1/partners/customers",
+        headers=headers_a,
+        json={
+            "customer_type": 3,
+            "customer_name": "公海意向大客户",
+            "phone": "13911110003",
+            "interested_products": ["灵芝孢子粉"],
+        },
+    )
+    assert c_pub_resp.status_code == 201
+    c_pub = c_pub_resp.get_json()["data"]
+    assert c_pub["is_public_pool"] == 1
+    assert c_pub["owner_shop_id"] is None
+
+    # 6. Visibility check:
+    # Sales A sees c_a + c_pub, NOT c_b
+    list_a_ids = {
+        x["id"]
+        for x in client.get("/api/v1/partners/customers", headers=headers_a).get_json()["data"]["items"]
+    }
+    assert c_a["id"] in list_a_ids
+    assert c_pub["id"] in list_a_ids
+    assert c_b["id"] not in list_a_ids
+    assert client.get(f"/api/v1/partners/customers/{c_b['id']}", headers=headers_a).status_code == 403
+
+    # Sales B sees c_b + c_pub, NOT c_a
+    list_b_ids = {
+        x["id"]
+        for x in client.get("/api/v1/partners/customers", headers=headers_b).get_json()["data"]["items"]
+    }
+    assert c_b["id"] in list_b_ids
+    assert c_pub["id"] in list_b_ids
+    assert c_a["id"] not in list_b_ids
+
+    # Manager and Admin see ALL 3
+    for h in (headers_mgr, auth_headers):
+        all_ids = {
+            x["id"]
+            for x in client.get("/api/v1/partners/customers", headers=h).get_json()["data"]["items"]
+        }
+        assert {c_a["id"], c_b["id"], c_pub["id"]}.issubset(all_ids)
+
+    # Keyword search by interested_products works
+    kw_ids = {
+        x["id"]
+        for x in client.get("/api/v1/partners/customers?keyword=迷迭香", headers=headers_a).get_json()["data"]["items"]
+    }
+    assert kw_ids == {c_a["id"]}
+
+    # 7. Sales A releases c_a to public pool -> now Sales B can see it
+    rel_resp = client.post(f"/api/v1/partners/customers/{c_a['id']}/release", headers=headers_a)
+    assert rel_resp.status_code == 200
+    assert rel_resp.get_json()["data"]["is_public_pool"] == 1
+    assert rel_resp.get_json()["data"]["owner_shop_id"] is None
+
+    list_b_after_rel = {
+        x["id"]
+        for x in client.get("/api/v1/partners/customers?pool_scope=PUBLIC", headers=headers_b).get_json()["data"]["items"]
+    }
+    assert c_a["id"] in list_b_after_rel
+
+    # 8. Sales B claims c_a -> belongs to shop_b, no longer visible to Sales A
+    claim_resp = client.post(f"/api/v1/partners/customers/{c_a['id']}/claim", headers=headers_b, json={})
+    assert claim_resp.status_code == 200
+    claimed = claim_resp.get_json()["data"]
+    assert claimed["is_public_pool"] == 0
+    assert claimed["owner_shop_id"] == shop_b["id"]
+
+    list_a_after_claim = {
+        x["id"]
+        for x in client.get("/api/v1/partners/customers", headers=headers_a).get_json()["data"]["items"]
+    }
+    assert c_a["id"] not in list_a_after_claim
+
+
+def test_customer_follow_up_overdue_timeline_and_manager_supervision(client, auth_headers):
+    shop_a = client.post(
+        "/api/v1/org/shops",
+        headers=auth_headers,
+        json={"shop_name": "跟进A店", "platform": "1688"},
+    ).get_json()["data"]
+    shop_b = client.post(
+        "/api/v1/org/shops",
+        headers=auth_headers,
+        json={"shop_name": "跟进B店", "platform": "1688"},
+    ).get_json()["data"]
+
+    roles = client.get("/api/v1/auth/roles", headers=auth_headers).get_json()["data"]
+    sales_role = next(r for r in roles if r["role_code"] == "sales")
+    mgr_role = next(r for r in roles if r["role_code"] == "sales_manager")
+
+    def _mk_user(name: str, username: str, id_card: str, phone: str, role_id: int, shop_id: int | None):
+        emp = client.post(
+            "/api/v1/org/employees",
+            headers=auth_headers,
+            json={
+                "name": name,
+                "gender": "女",
+                "id_card": id_card,
+                "phone": phone,
+                "address": "山西太原",
+            },
+        ).get_json()["data"]
+        if shop_id is not None:
+            client.post(
+                "/api/v1/org/shop-charges",
+                headers=auth_headers,
+                json={"employee_id": emp["id"], "shop_id": shop_id},
+            )
+        client.post(
+            "/api/v1/auth/users",
+            headers=auth_headers,
+            json={
+                "username": username,
+                "password": "Password123!",
+                "employee_id": emp["id"],
+                "role_ids": [role_id],
+            },
+        )
+        token = client.post(
+            "/api/v1/auth/login",
+            json={"company_code": "XC001", "username": username, "password": "Password123!"},
+        ).get_json()["data"]["access_token"]
+        return emp["id"], {"Authorization": f"Bearer {token}"}
+
+    emp_a, headers_a = _mk_user("跟进员甲", "fu_sales_a", "140101199501011111", "13600001111", sales_role["id"], shop_a["id"])
+    _emp_b, headers_b = _mk_user("跟进员乙", "fu_sales_b", "140101199502022222", "13600002222", sales_role["id"], shop_b["id"])
+    _emp_m, headers_mgr = _mk_user("督导经理", "fu_mgr_1", "140101198803033333", "13600003333", mgr_role["id"], None)
+
+    cust_a = client.post(
+        "/api/v1/partners/customers",
+        headers=headers_a,
+        json={"customer_type": 2, "customer_name": "跟进测试客户A", "phone": "13511112222"},
+    ).get_json()["data"]
+
+    # 1. Sales A logs follow-up with overdue next_follow_at & extra interested product
+    past_dt = (date.today() - timedelta(days=3)).isoformat() + "T10:00:00"
+    fu_resp = client.post(
+        f"/api/v1/partners/customers/{cust_a['id']}/follow-ups",
+        headers=headers_a,
+        json={
+            "follow_type": "QUOTE",
+            "stage": "QUOTED",
+            "content": "已发送人参提取物 10:1 报价单，客户反馈价格可谈",
+            "next_follow_at": past_dt,
+            "next_plan": "电话回访确认样品需求",
+            "interested_products": ["人参提取物 10:1"],
+        },
+    )
+    assert fu_resp.status_code == 201
+    fu = fu_resp.get_json()["data"]
+    assert fu["stage"] == "QUOTED"
+    assert fu["employee_id"] == emp_a
+
+    # 2. Customer list reflects overdue flag + OVERDUE filter finds it
+    overdue_items = client.get(
+        "/api/v1/partners/customers?follow_status=OVERDUE", headers=headers_a
+    ).get_json()["data"]["items"]
+    assert len(overdue_items) == 1
+    assert overdue_items[0]["id"] == cust_a["id"]
+    assert overdue_items[0]["is_follow_overdue"] is True
+    assert overdue_items[0]["follow_overdue_days"] >= 3
+    assert "人参提取物 10:1" in overdue_items[0]["interested_products"]
+
+    # 3. 360° timeline works for Sales A, blocked (403) for Sales B
+    tl_a = client.get(f"/api/v1/partners/customers/{cust_a['id']}/timeline", headers=headers_a)
+    assert tl_a.status_code == 200
+    assert any(e["event_type"] == "FOLLOW_UP" for e in tl_a.get_json()["data"]["events"])
+    assert client.get(f"/api/v1/partners/customers/{cust_a['id']}/timeline", headers=headers_b).status_code == 403
+
+    # 4. Sales B feed does NOT leak Sales A's private customer follow-up
+    feed_b = client.get("/api/v1/partners/follow-ups", headers=headers_b).get_json()["data"]["items"]
+    assert all(x["id"] != fu["id"] for x in feed_b)
+
+    # 5. Manager sees full feed and employee supervision summary
+    feed_mgr = client.get("/api/v1/partners/follow-ups", headers=headers_mgr).get_json()["data"]["items"]
+    assert any(x["id"] == fu["id"] for x in feed_mgr)
+    sum_mgr = client.get("/api/v1/partners/follow-ups/summary", headers=headers_mgr).get_json()["data"]
+    assert sum_mgr["can_view_all"] is True
+    assert sum_mgr["overview"]["total_follow_ups"] >= 1
+    assert sum_mgr["overview"]["overdue_count"] >= 1
+    emp_a_stat = next(e for e in sum_mgr["employees"] if e["employee_id"] == emp_a)
+    assert emp_a_stat["follow_up_count"] == 1
+    assert emp_a_stat["quoted_or_sampling_count"] == 1
+    assert emp_a_stat["overdue_customer_count"] == 1
+
+    # 6. Tamper-proof: Sales A cannot delete follow-up (403), Manager can delete (200)
+    assert client.delete(f"/api/v1/partners/follow-ups/{fu['id']}", headers=headers_a).status_code == 403
+    assert client.delete(f"/api/v1/partners/follow-ups/{fu['id']}", headers=headers_mgr).status_code == 200
+
+
+def test_order_and_sample_custom_units(client, auth_headers):
+    shop = client.post(
+        "/api/v1/org/shops",
+        headers=auth_headers,
+        json={"shop_name": "单位测试店", "platform": "OFFLINE"},
+    ).get_json()["data"]
+    cust = client.post(
+        "/api/v1/partners/customers",
+        headers=auth_headers,
+        json={"customer_type": 2, "customer_name": "单位测试客户", "phone": "13799998888"},
+    ).get_json()["data"]
+    spu = client.post(
+        "/api/v1/products/spus",
+        headers=auth_headers,
+        json={"product_name": "玫瑰精油", "cas_no": "8007-01-0"},
+    ).get_json()["data"]
+    sku = client.post(
+        "/api/v1/products/skus",
+        headers=auth_headers,
+        json={"product_id": spu["id"], "package_size": "1kg/瓶", "sku_code": "ROSE-1KG"},
+    ).get_json()["data"]
+
+    # Sample order with 10g & 50ml custom units
+    smp_resp = client.post(
+        "/api/v1/fulfillment/samples",
+        headers=auth_headers,
+        json={
+            "shop_id": shop["id"],
+            "customer_id": cust["id"],
+            "items": [
+                {"sku_id": sku["id"], "quantity": 10, "unit": "g", "sample_fee": "0.00"},
+                {"sku_id": sku["id"], "quantity": 50, "unit": "ml", "sample_fee": "20.00"},
+            ],
+        },
+    )
+    assert smp_resp.status_code == 201
+    smp_detail = client.get(
+        f"/api/v1/fulfillment/samples/{smp_resp.get_json()['data']['id']}",
+        headers=auth_headers,
+    ).get_json()["data"]
+    assert [(float(i["quantity"]), i["unit"]) for i in smp_detail["items"]] == [
+        (10.0, "g"),
+        (50.0, "ml"),
+    ]
+
+    # Sales order with 500g & 100ml custom units
+    ord_resp = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": shop["id"],
+            "order_channel": "OFFLINE",
+            "customer_id": cust["id"],
+            "paid": True,
+            "items": [
+                {"sku_id": sku["id"], "quantity": 500, "unit": "g", "unit_price": "1.20"},
+                {"sku_id": sku["id"], "quantity": 100, "unit": "ml", "unit_price": "2.50"},
+            ],
+        },
+    )
+    assert ord_resp.status_code == 201
+    ord_detail = client.get(
+        f"/api/v1/orders/{ord_resp.get_json()['data']['id']}",
+        headers=auth_headers,
+    ).get_json()["data"]
+    assert [(float(i["quantity"]), i["unit"]) for i in ord_detail["items"]] == [
+        (500.0, "g"),
+        (100.0, "ml"),
+    ]
+
+
+def test_warehouse_flexible_sku_and_many_to_one_delivery(client, auth_headers):
+    shop = client.post(
+        "/api/v1/org/shops",
+        headers=auth_headers,
+        json={"shop_name": "灵活发货测试店", "platform": "OFFLINE"},
+    ).get_json()["data"]
+    wh = client.post(
+        "/api/v1/org/warehouses",
+        headers=auth_headers,
+        json={"warehouse_code": "WH-FLEX", "warehouse_name": "灵活配货仓"},
+    ).get_json()["data"]
+    cust = client.post(
+        "/api/v1/partners/customers",
+        headers=auth_headers,
+        json={"customer_type": 2, "customer_name": "灵活发货客户", "phone": "13877776666"},
+    ).get_json()["data"]
+    spu = client.post(
+        "/api/v1/products/spus",
+        headers=auth_headers,
+        json={"product_name": "黄芪提取物", "cas_no": "84687-43-4"},
+    ).get_json()["data"]
+    sku_order = client.post(
+        "/api/v1/products/skus",
+        headers=auth_headers,
+        json={"product_id": spu["id"], "package_size": "1kg/袋", "sku_code": "AST-1KG"},
+    ).get_json()["data"]
+    sku_500g = client.post(
+        "/api/v1/products/skus",
+        headers=auth_headers,
+        json={"product_id": spu["id"], "package_size": "500g/袋", "sku_code": "AST-500G"},
+    ).get_json()["data"]
+    sku_250g = client.post(
+        "/api/v1/products/skus",
+        headers=auth_headers,
+        json={"product_id": spu["id"], "package_size": "250g/罐", "sku_code": "AST-250G"},
+    ).get_json()["data"]
+
+    sup = client.post(
+        "/api/v1/partners/suppliers",
+        headers=auth_headers,
+        json={"supplier_code": "SUP-FLEX-01", "supplier_name": "灵活发货原料供应商"},
+    ).get_json()["data"]
+
+    # Stock ONLY sku_500g (10) and sku_250g (10); sku_order has 0 stock!
+    for sku_id, lot in ((sku_500g["id"], "LOT-500G"), (sku_250g["id"], "LOT-250G")):
+        ib = client.post(
+            "/api/v1/inventory/inbound",
+            headers=auth_headers,
+            json={
+                "warehouse_id": wh["id"],
+                "supplier_id": sup["id"],
+                "sku_id": sku_id,
+                "batch_no": lot,
+                "qty": 10,
+                "unit_price": "50.00",
+            },
+        )
+        assert ib.status_code == 201
+
+    # Customer orders 1 kg of sku_order
+    order = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": shop["id"],
+            "order_channel": "OFFLINE",
+            "customer_id": cust["id"],
+            "paid": True,
+            "items": [{"sku_id": sku_order["id"], "quantity": 1, "unit": "kg", "unit_price": "200.00"}],
+        },
+    ).get_json()["data"]
+    order_detail = client.get(f"/api/v1/orders/{order['id']}", headers=auth_headers).get_json()["data"]
+    oi_id = order_detail["items"][0]["id"]
+
+    # Warehouse ships 2 DIFFERENT SKUs (many-to-1) linked to that single order item:
+    # 1x sku_500g (500g) + 2x sku_250g (250g each), and marks order completed
+    ship_resp = client.post(
+        "/api/v1/fulfillment/deliveries",
+        headers=auth_headers,
+        json={
+            "order_id": order["id"],
+            "warehouse_id": wh["id"],
+            "delivery_type": "SELF",
+            "logistics_company": "顺丰速运",
+            "tracking_no": "SF-FLEX-001",
+            "shipping_cost": "18.00",
+            "mark_completed": True,
+            "items": [
+                {
+                    "order_item_id": oi_id,
+                    "sku_id": sku_500g["id"],
+                    "quantity": 1,
+                    "unit": "袋",
+                    "remark": "500g大袋",
+                },
+                {
+                    "order_item_id": oi_id,
+                    "sku_id": sku_250g["id"],
+                    "quantity": 2,
+                    "unit": "罐",
+                    "remark": "250g小罐x2",
+                },
+            ],
+        },
+    )
+    assert ship_resp.status_code == 201
+    dn_id = ship_resp.get_json()["data"]["id"]
+
+    # Delivery detail returns both substituted lines linked to oi_id
+    dn_detail = client.get(f"/api/v1/fulfillment/deliveries/{dn_id}", headers=auth_headers).get_json()["data"]
+    assert len(dn_detail["items"]) == 2
+    assert all(it["order_item_id"] == oi_id for it in dn_detail["items"])
+    assert all(it["is_substituted"] is True for it in dn_detail["items"])
+    assert {(it["sku_id"], float(it["quantity"]), it["unit"]) for it in dn_detail["items"]} == {
+        (sku_500g["id"], 1.0, "袋"),
+        (sku_250g["id"], 2.0, "罐"),
+    }
+
+    # Stock deducted from sku_500g (9 left) and sku_250g (8 left)
+    batches = client.get(
+        f"/api/v1/inventory/batches?warehouse_id={wh['id']}", headers=auth_headers
+    ).get_json()["data"]
+    avail_by_sku = {b["sku_id"]: float(b["available_qty"]) for b in batches}
+    assert avail_by_sku[sku_500g["id"]] == 9.0
+    assert avail_by_sku[sku_250g["id"]] == 8.0
+
+    # Order status transitioned to DELIVERED
+    final_order = client.get(f"/api/v1/orders/{order['id']}", headers=auth_headers).get_json()["data"]
+    assert final_order["order_status"] == "DELIVERED"
+
+    # Also verify metric unit conversion on FEFO deduction: 500 g from kg-stocked SKU deducts 0.5 kg
+    order2 = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": shop["id"],
+            "order_channel": "OFFLINE",
+            "customer_id": cust["id"],
+            "paid": True,
+            "items": [{"sku_id": sku_500g["id"], "quantity": 1, "unit": "kg", "unit_price": "100.00"}],
+        },
+    ).get_json()["data"]
+    oi2_id = client.get(f"/api/v1/orders/{order2['id']}", headers=auth_headers).get_json()["data"]["items"][0]["id"]
+    ship2 = client.post(
+        "/api/v1/fulfillment/deliveries",
+        headers=auth_headers,
+        json={
+            "order_id": order2["id"],
+            "warehouse_id": wh["id"],
+            "delivery_type": "SELF",
+            "logistics_company": "中通速运",
+            "shipping_cost": "10.00",
+            "items": [
+                {"order_item_id": oi2_id, "sku_id": sku_500g["id"], "quantity": 500, "unit": "g"},
+                {"order_item_id": oi2_id, "sku_id": sku_250g["id"], "quantity": 500, "unit": "g"},
+            ],
+        },
+    )
+    assert ship2.status_code == 201
+    batches2 = client.get(
+        f"/api/v1/inventory/batches?warehouse_id={wh['id']}", headers=auth_headers
+    ).get_json()["data"]
+    avail2 = {b["sku_id"]: float(b["available_qty"]) for b in batches2}
+    # sku_500g: 9.0 - 0.5 = 8.5 kg; sku_250g: 8.0 - 0.5 = 7.5 kg
+    assert avail2[sku_500g["id"]] == 8.5
+    assert avail2[sku_250g["id"]] == 7.5

@@ -12,7 +12,7 @@ def test_sales_markup_and_immutable_cost_snapshot(client, auth_headers):
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "星辰大客户部", "platform": "OFFLINE"},
+        json={"shop_name": "星尘大客户部", "platform": "OFFLINE"},
     ).get_json()["data"]
     wh = client.post(
         "/api/v1/org/warehouses",

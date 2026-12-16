@@ -54,6 +54,23 @@ PRESET_ROLE_TEMPLATES: list[dict[str, object]] = [
         ],
     },
     {
+        "role_code": "sales_manager",
+        "role_name": "经理",
+        "data_scope": DataScope.COMPANY.value,
+        "remark": "查看和管理全公司全部店铺客户、订单、发货退货及经营报表",
+        "perms": [
+            "order:write",
+            "order:assign",
+            "fulfillment:ship",
+            "fulfillment:return",
+            "fulfillment:sample",
+            "customer:write",
+            "customer:merge",
+            "report:read",
+            "org:read",
+        ],
+    },
+    {
         "role_code": "purchaser",
         "role_name": "采购员",
         "data_scope": DataScope.COMPANY.value,

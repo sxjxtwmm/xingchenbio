@@ -25,7 +25,10 @@ from app.models.org import Warehouse
 from app.models.partner import Supplier
 from app.models.product import Product, ProductSku
 from app.repositories.inventory_repo import InventoryRepository
-from app.schemas.inventory import BatchInboundSchema
+from app.schemas.inventory import (
+    BatchInboundBatchSchema,
+    BatchInboundSchema,
+)
 from app.services.auth_service import AuthService
 from app.utils.codegen import format_batch_no, format_inbound_no, today_cn
 from app.utils.date_util import days_until_expiry, today_business
@@ -419,6 +422,85 @@ class InventoryService:
         else:
             db.session.flush()
         return batch.to_dict()
+
+    def inbound_batches_bulk(
+        self,
+        *,
+        company_id: int,
+        payload: BatchInboundBatchSchema,
+        operator_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Atomically inbound multiple SKU / supplier lines under one shared inbound_no."""
+        try:
+            shared_inbound_no = (payload.inbound_no or "").strip()
+            if not shared_inbound_no:
+                shared_inbound_no = self.next_inbound_no(
+                    company_id=company_id,
+                    inbound_type=payload.inbound_type,
+                    warehouse_id=payload.warehouse_id,
+                    biz_date=payload.biz_date,
+                    commit=False,
+                )
+
+            header_remark = (payload.remark or "").strip()
+            created_batches: list[dict[str, Any]] = []
+            for line in payload.items:
+                line_remark = (line.remark or "").strip()
+                combined_remark = (
+                    f"{header_remark}；{line_remark}"
+                    if header_remark and line_remark
+                    else (line_remark or header_remark)
+                )
+                single_payload = BatchInboundSchema(
+                    warehouse_id=payload.warehouse_id,
+                    sku_id=line.sku_id,
+                    inbound_type=payload.inbound_type,
+                    inbound_no=shared_inbound_no,
+                    batch_no=(line.batch_no or "").strip(),
+                    supplier_id=line.supplier_id,
+                    qty=line.qty,
+                    purchase_price=line.purchase_price,
+                    production_date=line.production_date,
+                    expire_date=line.expire_date,
+                    biz_date=payload.biz_date,
+                    ref_type=payload.ref_type,
+                    remark=combined_remark,
+                )
+                created = self.inbound_batch(
+                    company_id=company_id,
+                    payload=single_payload,
+                    operator_id=operator_id,
+                    commit=False,
+                )
+                created_batches.append(created)
+
+            AuthService.record_audit(
+                company_id=company_id,
+                operator_id=operator_id,
+                module="inventory",
+                action="inbound_batch_bulk",
+                biz_id=shared_inbound_no,
+                detail={
+                    "inbound_no": shared_inbound_no,
+                    "inbound_type": payload.inbound_type.value,
+                    "warehouse_id": payload.warehouse_id,
+                    "item_count": len(created_batches),
+                    "supplier_ids": sorted({int(line.supplier_id) for line in payload.items}),
+                    "sku_ids": sorted({int(line.sku_id) for line in payload.items}),
+                },
+            )
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
+
+        return {
+            "inbound_no": shared_inbound_no,
+            "inbound_type": payload.inbound_type.value,
+            "warehouse_id": payload.warehouse_id,
+            "count": len(created_batches),
+            "batches": created_batches,
+        }
 
     @staticmethod
     def _fmt_qty(val: Decimal) -> str:

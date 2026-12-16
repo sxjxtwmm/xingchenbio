@@ -119,6 +119,18 @@ class OrderPayStatus(IntEnum):
     PAID = 1
 
 
+class SettlementType(StrEnum):
+    PREPAID = "PREPAID"  # 现结
+    MONTHLY = "MONTHLY"  # 月结
+
+
+class StatementStatus(StrEnum):
+    DRAFT = "DRAFT"  # 待对账
+    CONFIRMED = "CONFIRMED"  # 已确认
+    PARTIAL = "PARTIAL"  # 部分回款
+    SETTLED = "SETTLED"  # 已结清
+
+
 class PaymentRecordStatus(IntEnum):
     PENDING = 0  # 待支付
     SUCCESS = 1  # 支付成功
@@ -134,12 +146,33 @@ class RefundStatus(StrEnum):
 class CustomerType(IntEnum):
     FACTORY = 1  # 工厂客户
     INDIVIDUAL = 2  # 个人客户
+    PUBLIC_POOL = 3  # 公海客户
 
 
 class CustomerLevel(StrEnum):
     NORMAL = "NORMAL"
     VIP = "VIP"
     SVIP = "SVIP"
+
+
+class FollowUpType(StrEnum):
+    PHONE = "PHONE"  # 电话沟通
+    WECHAT = "WECHAT"  # 微信/企微沟通
+    QUOTE = "QUOTE"  # 报价跟进
+    SAMPLE = "SAMPLE"  # 寄样/打样跟进
+    VISIT = "VISIT"  # 上门拜访
+    PAYMENT = "PAYMENT"  # 催款/对账
+    OTHER = "OTHER"  # 其他
+
+
+class CustomerFollowStage(StrEnum):
+    LEAD = "LEAD"  # 新线索
+    CONTACTING = "CONTACTING"  # 需求沟通
+    QUOTED = "QUOTED"  # 已报价
+    SAMPLING = "SAMPLING"  # 打样跟进
+    NEGOTIATING = "NEGOTIATING"  # 商务洽谈
+    WON = "WON"  # 已成交
+    LOST = "LOST"  # 暂缓/流失
 
 
 class TaxpayerType(StrEnum):
@@ -178,5 +211,6 @@ class DocPrefix(StrEnum):
     SAMPLE = "SMP"
     PAYMENT = "PAY"
     REFUND = "REF"
+    STATEMENT = "ST"
     QUOTE = "QT"
     BATCH = "BAT"

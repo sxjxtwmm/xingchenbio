@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Date, Index, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import Date, DateTime, Index, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.constants import CustomerLevel, TaxpayerType
+from app.core.constants import (
+    CustomerFollowStage,
+    CustomerLevel,
+    FollowUpType,
+    SettlementType,
+    TaxpayerType,
+)
 from app.models.base import (
     BaseModel,
     CreatedOnlyMixin,
@@ -28,6 +34,7 @@ class Customer(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     __table_args__ = (
         Index("idx_customer_company_phone", "company_id", "phone"),
         Index("idx_customer_company_taxno", "company_id", "credit_code"),
+        Index("idx_customer_company_pool_shop", "company_id", "is_public_pool", "owner_shop_id"),
     )
 
     customer_type: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)
@@ -39,7 +46,23 @@ class Customer(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     level: Mapped[str | None] = mapped_column(
         String(20), nullable=True, default=CustomerLevel.NORMAL.value
     )
+    owner_shop_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    owner_employee_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    is_public_pool: Mapped[int] = mapped_column(UTinyInt, nullable=False, default=0)
+    interested_products: Mapped[str | None] = mapped_column(String(1000), nullable=True, default="")
+    follow_stage: Mapped[str | None] = mapped_column(
+        String(20), nullable=True, default=CustomerFollowStage.LEAD.value
+    )
+    last_follow_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    next_follow_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     order_count: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
+    settlement_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=SettlementType.PREPAID.value
+    )
+    monthly_due_day: Mapped[int] = mapped_column(UTinyInt, nullable=False, default=15)
+    credit_limit: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )
     status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)
 
 
@@ -69,6 +92,31 @@ class CustomerShopRel(BaseModel, TenantMixin, CreatedOnlyMixin):
 
     customer_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
     shop_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+
+
+class CustomerFollowUp(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+    """客户跟进记录表 (`customer_follow_up`)."""
+
+    __tablename__ = "customer_follow_up"
+    __table_args__ = (
+        Index("idx_cfu_company_customer_time", "company_id", "customer_id", "created_at"),
+        Index("idx_cfu_company_emp_time", "company_id", "employee_id", "created_at"),
+        Index("idx_cfu_company_shop_time", "company_id", "shop_id", "created_at"),
+        Index("idx_cfu_company_next", "company_id", "next_follow_at"),
+    )
+
+    customer_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    shop_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    employee_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    follow_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=FollowUpType.WECHAT.value
+    )
+    stage: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=CustomerFollowStage.CONTACTING.value
+    )
+    content: Mapped[str] = mapped_column(String(2000), nullable=False)
+    next_follow_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    next_plan: Mapped[str | None] = mapped_column(String(500), nullable=True, default="")
 
 
 class Supplier(BaseModel, SharedTenantMixin, TimestampMixin, SoftDeleteMixin):
