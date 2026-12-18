@@ -2,7 +2,7 @@
   <div class="page-card">
     <el-tabs v-model="activeTab">
       <!-- Legal Entities (集团下属公司/经营主体) -->
-      <el-tab-pane label="经营主体/公司档案" name="entities">
+      <el-tab-pane label="公司档案" name="entities">
         <div class="page-toolbar">
           <div class="page-toolbar-left">
             <el-input
@@ -22,9 +22,19 @@
               <el-option label="一般纳税人" value="GENERAL" />
               <el-option label="小规模" value="SMALL_SCALE" />
             </el-select>
-            <el-button type="primary" @click="loadEntities">查询</el-button>
+            <el-button @click="loadEntities">查询</el-button>
+            <el-button
+              v-if="entityKeyword || entityTaxpayerFilter"
+              link
+              type="info"
+              @click="entityKeyword = ''; entityTaxpayerFilter = ''; loadEntities()"
+            >
+              重置
+            </el-button>
           </div>
-          <el-button type="primary" @click="openCreateEntity">新增经营主体</el-button>
+          <div class="page-toolbar-actions">
+            <el-button type="primary" icon="Plus" @click="openCreateEntity">新增经营主体</el-button>
+          </div>
         </div>
         <el-table :data="entities" stripe size="small">
           <el-table-column prop="entity_code" label="主体编码" width="110" class-name="mono">
@@ -52,9 +62,10 @@
           <el-table-column prop="bank_account" label="对公账号" min-width="155" class-name="mono">
             <template #default="{ row }">{{ row.bank_account || "-" }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="120" fixed="right">
+          <el-table-column label="操作" width="130" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openEditEntity(row)">编辑</el-button>
+              <el-button link type="info" size="small" @click="openEditEntity(row)">编辑</el-button>
+              <span class="action-sep" aria-hidden="true" />
               <el-button link type="danger" size="small" @click="removeEntity(row.id)">删除</el-button>
             </template>
           </el-table-column>
@@ -91,9 +102,19 @@
               <el-option label="一般纳税人" value="GENERAL" />
               <el-option label="小规模" value="SMALL_SCALE" />
             </el-select>
-            <el-button type="primary" @click="loadShops">查询</el-button>
+            <el-button @click="loadShops">查询</el-button>
+            <el-button
+              v-if="shopEntityFilter !== undefined || shopTaxpayerFilter"
+              link
+              type="info"
+              @click="shopEntityFilter = undefined; shopTaxpayerFilter = ''; loadShops()"
+            >
+              重置
+            </el-button>
           </div>
-          <el-button type="primary" @click="openCreateShop">新增店铺</el-button>
+          <div class="page-toolbar-actions">
+            <el-button type="primary" icon="Plus" @click="openCreateShop">新增店铺</el-button>
+          </div>
         </div>
         <el-table :data="shops" stripe size="small">
           <el-table-column prop="id" label="ID" width="70" />
@@ -114,9 +135,10 @@
             <template #default="{ row }"><el-tag size="small">{{ row.platform }}</el-tag></template>
           </el-table-column>
           <el-table-column prop="shop_url" label="店铺链接" min-width="180" show-overflow-tooltip />
-          <el-table-column label="操作" width="120" fixed="right">
+          <el-table-column label="操作" width="130" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openEditShop(row)">编辑</el-button>
+              <el-button link type="info" size="small" @click="openEditShop(row)">编辑</el-button>
+              <span class="action-sep" aria-hidden="true" />
               <el-button link type="danger" size="small" @click="removeShop(row.id)">删除</el-button>
             </template>
           </el-table-column>
@@ -126,7 +148,10 @@
       <!-- Warehouses -->
       <el-tab-pane label="仓库管理" name="warehouses">
         <div class="page-toolbar">
-          <el-button type="primary" @click="openCreateWh">新增仓库</el-button>
+          <div class="page-toolbar-left" />
+          <div class="page-toolbar-actions">
+            <el-button type="primary" icon="Plus" @click="openCreateWh">新增仓库</el-button>
+          </div>
         </div>
         <el-table :data="warehouses" v-loading="loading" stripe size="small" empty-text="暂无仓库">
           <el-table-column prop="id" label="ID" width="70" />
@@ -137,7 +162,8 @@
           <el-table-column prop="address" label="地址" min-width="180" show-overflow-tooltip />
           <el-table-column label="操作" width="130" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openEditWh(row)">编辑</el-button>
+              <el-button link type="info" size="small" @click="openEditWh(row)">编辑</el-button>
+              <span class="action-sep" aria-hidden="true" />
               <el-button link type="danger" size="small" @click="removeWh(row.id)">删除</el-button>
             </template>
           </el-table-column>
@@ -147,7 +173,10 @@
       <!-- Employees -->
       <el-tab-pane label="员工档案" name="employees">
         <div class="page-toolbar">
-          <el-button type="primary" @click="openCreateEmp">新增员工</el-button>
+          <div class="page-toolbar-left" />
+          <div class="page-toolbar-actions">
+            <el-button type="primary" icon="Plus" @click="openCreateEmp">新增员工</el-button>
+          </div>
         </div>
         <el-table :data="employees" stripe size="small">
           <el-table-column prop="id" label="ID" width="70" />
@@ -171,9 +200,10 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="150" fixed="right">
+          <el-table-column label="操作" width="155" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openEditEmp(row)">编辑</el-button>
+              <el-button link type="info" size="small" @click="openEditEmp(row)">编辑</el-button>
+              <span v-if="authStore.user?.is_super_admin" class="action-sep" aria-hidden="true" />
               <el-button
                 v-if="authStore.user?.is_super_admin && row.status === 1"
                 link
@@ -186,7 +216,7 @@
               <el-button
                 v-else-if="authStore.user?.is_super_admin && row.status === 0"
                 link
-                type="success"
+                type="primary"
                 size="small"
                 @click="setEmpStatus(row, 1)"
               >
@@ -200,7 +230,10 @@
       <!-- Shop Charges -->
       <el-tab-pane label="店铺负责接管" name="charges">
         <div class="page-toolbar">
-          <el-button type="primary" @click="openChargeDialog">指派店铺负责人</el-button>
+          <div class="page-toolbar-left" />
+          <div class="page-toolbar-actions">
+            <el-button type="primary" icon="Plus" @click="openChargeDialog">指派店铺负责人</el-button>
+          </div>
         </div>
         <el-table :data="charges" v-loading="loading" stripe size="small" empty-text="暂无店铺负责记录">
           <el-table-column prop="id" label="ID" width="70" />
@@ -232,7 +265,10 @@
       <!-- System Dicts -->
       <el-tab-pane label="系统字典" name="dicts">
         <div class="page-toolbar">
-          <el-button type="primary" @click="openCreateDict">新增租户字典</el-button>
+          <div class="page-toolbar-left" />
+          <div class="page-toolbar-actions">
+            <el-button type="primary" icon="Plus" @click="openCreateDict">新增租户字典</el-button>
+          </div>
         </div>
         <el-table :data="dicts" v-loading="loading" stripe size="small" empty-text="暂无字典项">
           <el-table-column label="作用域" width="90">
@@ -246,10 +282,11 @@
           <el-table-column prop="dict_code" label="字典编码" width="140" class-name="mono" />
           <el-table-column prop="dict_label" label="显示名称" min-width="160" />
           <el-table-column prop="sort" label="排序" width="80" />
-          <el-table-column label="操作" width="130" fixed="right">
+          <el-table-column label="操作" width="135" fixed="right">
             <template #default="{ row }">
               <template v-if="row.company_id !== 0">
-                <el-button link type="primary" size="small" @click="openEditDict(row)">编辑</el-button>
+                <el-button link type="info" size="small" @click="openEditDict(row)">编辑</el-button>
+                <span class="action-sep" aria-hidden="true" />
                 <el-button link type="danger" size="small" @click="removeDict(row.id)">删除</el-button>
               </template>
               <span v-else style="font-size: 12px; color: var(--xc-text-muted)">系统内置</span>
@@ -262,7 +299,7 @@
     <!-- Dialogs -->
     <el-dialog
       v-model="entityDialog"
-      :title="editingEntityId ? '编辑经营主体/公司档案' : '新增经营主体/公司档案'"
+      :title="editingEntityId ? '编辑公司档案' : '公司档案'"
       width="560px"
     >
       <el-form :model="entityForm" label-width="120px">
@@ -315,7 +352,11 @@
           </el-col>
         </el-row>
         <el-form-item label="注册/办公地址">
-          <el-input v-model="entityForm.address" placeholder="选填" />
+          <AddressInput
+            v-model="entityForm.address"
+            layout="stack"
+            detail-placeholder="详细注册/办公街道门牌（选填）"
+          />
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="entityForm.remark" placeholder="选填" />
@@ -363,7 +404,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="whDialog" :title="editingWhId ? '编辑仓库' : '新增仓库'" width="460px">
+    <el-dialog v-model="whDialog" :title="editingWhId ? '编辑仓库' : '新增仓库'" width="500px">
       <el-form :model="whForm" label-width="90px">
         <el-form-item label="仓库编码" required>
           <el-input v-model="whForm.warehouse_code" :disabled="Boolean(editingWhId)" placeholder="如 WK / FQ / JM" />
@@ -371,7 +412,13 @@
         <el-form-item label="仓库名称" required><el-input v-model="whForm.warehouse_name" /></el-form-item>
         <el-form-item label="联系人"><el-input v-model="whForm.contact" /></el-form-item>
         <el-form-item label="联系电话"><el-input v-model="whForm.phone" /></el-form-item>
-        <el-form-item label="仓库地址"><el-input v-model="whForm.address" /></el-form-item>
+        <el-form-item label="仓库地址">
+          <AddressInput
+            v-model="whForm.address"
+            layout="stack"
+            detail-placeholder="详细仓库街道、园区门牌（选填）"
+          />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="whDialog = false">取消</el-button>
@@ -407,7 +454,11 @@
           <el-input v-model="empForm.phone" maxlength="11" placeholder="请输入11位手机号" />
         </el-form-item>
         <el-form-item label="住址" prop="address">
-          <el-input v-model="empForm.address" placeholder="请输入住址" />
+          <AddressInput
+            v-model="empForm.address"
+            layout="stack"
+            detail-placeholder="详细居住街道门牌（必填）"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -480,6 +531,7 @@ import type {
   TaxpayerType,
   Warehouse,
 } from "@/types/api";
+import AddressInput from "@/components/AddressInput.vue";
 import { confirmAction } from "@/utils/confirm";
 
 const appStore = useAppStore();

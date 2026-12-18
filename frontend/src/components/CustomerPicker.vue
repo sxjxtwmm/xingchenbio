@@ -109,8 +109,8 @@
               </el-tag>
             </div>
             <div v-if="row.interested_products?.length" style="font-size: 11px; color: var(--xc-text-muted); margin-top: 2px">
-              关注：{{ row.interested_products.slice(0, 3).join("、") }}
-              <template v-if="row.interested_products.length > 3">等{{ row.interested_products.length }}品</template>
+              关注：{{ row.interested_products.slice(0, 3).map(cleanInterestedProductLabel).join("、") }}
+              <template v-if="row.interested_products.length > 3">等{{ row.interested_products.length }}项</template>
             </div>
           </template>
         </el-table-column>
@@ -170,7 +170,7 @@ import type { InputInstance } from "element-plus";
 import { partnerApi } from "@/api/partner";
 import { useAppStore } from "@/stores/app";
 import type { Customer } from "@/types/api";
-import { CUSTOMER_LEVEL_MAP, formatMoney } from "@/utils/format";
+import { cleanInterestedProductLabel, CUSTOMER_LEVEL_MAP, formatMoney } from "@/utils/format";
 
 const props = withDefaults(
   defineProps<{

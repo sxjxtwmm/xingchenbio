@@ -42,7 +42,7 @@
             type="info"
             effect="plain"
           >
-            {{ p }}
+            {{ cleanInterestedProductLabel(p) }}
           </el-tag>
         </div>
       </div>
@@ -185,7 +185,12 @@ import type {
   FollowUpType,
 } from "@/types/api";
 import { confirmAction } from "@/utils/confirm";
-import { FOLLOW_STAGE_MAP, FOLLOW_TYPE_MAP, formatDateTime } from "@/utils/format";
+import {
+  cleanInterestedProductLabel,
+  FOLLOW_STAGE_MAP,
+  FOLLOW_TYPE_MAP,
+  formatDateTime,
+} from "@/utils/format";
 
 const props = defineProps<{
   modelValue: boolean;

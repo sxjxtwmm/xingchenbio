@@ -372,17 +372,44 @@ def update_shop(shop_id: int):
 @bp.delete("/shops/<int:shop_id>")
 @require_perm("org:write")
 def delete_shop(shop_id: int):
+    from app.core.constants import OrderStatus
+    from app.models.order import OrderInfo
+
+    company_id = get_company_id()
     shop = db.session.scalars(
         select(Shop).where(
             Shop.id == shop_id,
-            Shop.company_id == get_company_id(),
+            Shop.company_id == company_id,
             Shop.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
     if shop is None:
         raise NotFoundError("店铺不存在")
+    open_orders = db.session.scalar(
+        select(func.count(OrderInfo.id)).where(
+            OrderInfo.company_id == company_id,
+            OrderInfo.shop_id == shop_id,
+            OrderInfo.deleted_at == DELETED_AT_ZERO,
+            OrderInfo.order_status.in_(
+                (
+                    OrderStatus.PAID.value,
+                    OrderStatus.PARTIAL_DELIVERED.value,
+                    OrderStatus.DELIVERED.value,
+                )
+            ),
+        )
+    )
+    if open_orders:
+        raise BusinessError("该店铺存在未完结销售订单，请先完结或取消订单后再删除")
     shop.status = 0
     shop.soft_delete()
+    AuthService.record_audit(
+        company_id=company_id,
+        module="org",
+        action="delete_shop",
+        biz_id=shop.id,
+        detail={"shop_name": shop.shop_name},
+    )
     db.session.commit()
     return ok(message="店铺已删除")
 
@@ -453,10 +480,15 @@ def update_warehouse(warehouse_id: int):
 @bp.delete("/warehouses/<int:warehouse_id>")
 @require_perm("org:write")
 def delete_warehouse(warehouse_id: int):
+    from app.core.constants import PurchaseStatus, SampleStatus
+    from app.models.fulfillment import SampleOrder
+    from app.models.purchase import PurchaseOrder
+
+    company_id = get_company_id()
     wh = db.session.scalars(
         select(Warehouse).where(
             Warehouse.id == warehouse_id,
-            Warehouse.company_id == get_company_id(),
+            Warehouse.company_id == company_id,
             Warehouse.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -464,7 +496,7 @@ def delete_warehouse(warehouse_id: int):
         raise NotFoundError("仓库不存在")
     remaining_stock = db.session.scalar(
         select(func.coalesce(func.sum(InventoryBatch.stock_qty), 0)).where(
-            InventoryBatch.company_id == get_company_id(),
+            InventoryBatch.company_id == company_id,
             InventoryBatch.warehouse_id == warehouse_id,
             InventoryBatch.deleted_at == DELETED_AT_ZERO,
         )
@@ -473,8 +505,37 @@ def delete_warehouse(warehouse_id: int):
         raise BusinessError(
             f"仓库仍有库存（{Decimal(remaining_stock):.2f}），请先调拨或报废清零后再删除"
         )
+    open_po = db.session.scalar(
+        select(func.count(PurchaseOrder.id)).where(
+            PurchaseOrder.company_id == company_id,
+            PurchaseOrder.warehouse_id == warehouse_id,
+            PurchaseOrder.deleted_at == DELETED_AT_ZERO,
+            PurchaseOrder.status.in_(
+                (PurchaseStatus.PENDING_INBOUND.value, PurchaseStatus.PARTIAL_INBOUND.value)
+            ),
+        )
+    )
+    if open_po:
+        raise BusinessError("该仓库存在待入库或部分入库的在途采购单，请先收货完结或取消采购单后再删除")
+    open_smp = db.session.scalar(
+        select(func.count(SampleOrder.id)).where(
+            SampleOrder.company_id == company_id,
+            SampleOrder.warehouse_id == warehouse_id,
+            SampleOrder.deleted_at == DELETED_AT_ZERO,
+            SampleOrder.status.in_((SampleStatus.INIT.value, SampleStatus.PROCESSING.value)),
+        )
+    )
+    if open_smp:
+        raise BusinessError("该仓库存在待寄出的打样单，请先处理完结或取消后再删除")
     wh.is_enable = 0
     wh.soft_delete()
+    AuthService.record_audit(
+        company_id=company_id,
+        module="org",
+        action="delete_warehouse",
+        biz_id=wh.id,
+        detail={"warehouse_code": wh.warehouse_code, "warehouse_name": wh.warehouse_name},
+    )
     db.session.commit()
     return ok(message="仓库已删除")
 

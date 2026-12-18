@@ -10,8 +10,17 @@ from pydantic import ValidationError as PydanticValidationError
 from werkzeug.exceptions import HTTPException
 
 from app.core.response import fail
+from app.extensions import db
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_rollback() -> None:
+    """Ensure uncommitted dirty state and row locks are rolled back on any request error."""
+    try:
+        db.session.rollback()
+    except Exception:
+        logger.debug("Session rollback skipped or failed during error handling", exc_info=True)
 
 
 class AppError(Exception):
@@ -98,6 +107,7 @@ def register_error_handlers(app: Flask) -> None:
 
     @app.errorhandler(AppError)
     def handle_app_error(err: AppError):
+        _safe_rollback()
         logger.warning("AppError[%s]: %s", err.code, err.message)
         return fail(
             message=err.message,
@@ -108,6 +118,7 @@ def register_error_handlers(app: Flask) -> None:
 
     @app.errorhandler(PydanticValidationError)
     def handle_pydantic_error(err: PydanticValidationError):
+        _safe_rollback()
         details = [
             {
                 "loc": ".".join(str(part) for part in item.get("loc", ())),
@@ -131,6 +142,7 @@ def register_error_handlers(app: Flask) -> None:
 
     @app.errorhandler(HTTPException)
     def handle_http_exception(err: HTTPException):
+        _safe_rollback()
         status = err.code or 500
         return fail(
             message=err.description or err.name,
@@ -140,6 +152,7 @@ def register_error_handlers(app: Flask) -> None:
 
     @app.errorhandler(Exception)
     def handle_unexpected_error(err: Exception):
+        _safe_rollback()
         logger.exception("Unhandled exception: %s", err)
         return fail(
             message="服务器内部错误，请稍后重试",

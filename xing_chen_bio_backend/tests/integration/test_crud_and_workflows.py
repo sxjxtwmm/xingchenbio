@@ -3081,6 +3081,7 @@ def test_security_refresh_revocation_fulfillment_idor_and_finance_guards(client,
         json={
             "shop_id": shop["id"],
             "customer_id": cust["id"],
+            "paid": False,
             "items": [{"sku_id": sku["id"], "quantity": "1", "unit_price": "100.00"}],
         },
     ).get_json()["data"]
@@ -3392,17 +3393,18 @@ def test_hardening_lockout_state_machines_doc_seq_statement_scope_and_excel(clie
     )
     assert stmt_resp.status_code == 200
     wb_self = load_workbook(BytesIO(stmt_resp.data))
-    # Header row only (0 orders owned by emp_self)
-    assert wb_self.active.max_row == 1
+    # Header row + 合计 row (0 orders owned by emp_self)
+    assert wb_self.active.max_row == 2
+    assert wb_self.active.cell(row=2, column=1).value == "合计"
 
-    # Admin sees the 2 orders AND customer_name starting with '=' is sanitized with leading apostrophe
+    # Admin sees the 2 orders + 合计 row AND customer_name starting with '=' is sanitized with leading apostrophe
     admin_stmt = client.get(
         f"/api/v1/reports/customers/{cust['id']}/statement/export",
         headers=auth_headers,
     )
     assert admin_stmt.status_code == 200
     wb_admin = load_workbook(BytesIO(admin_stmt.data))
-    assert wb_admin.active.max_row == 3
+    assert wb_admin.active.max_row == 4
     assert str(wb_admin.active["A2"].value).startswith("'")
 
     # Direct helper check for formula prefixes

@@ -100,7 +100,101 @@ class FinanceService:
                 OrderItem.deleted_at == DELETED_AT_ZERO,
             )
         )
-        return Decimal(value or Decimal("0.00")).quantize(Decimal("0.01"))
+        return Decimal(value or Decimal("0.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    def _get_statement_locked(
+        self, *, company_id: int, statement_id: int
+    ) -> MonthlyStatement | None:
+        conditions = (
+            MonthlyStatement.id == statement_id,
+            MonthlyStatement.company_id == company_id,
+            MonthlyStatement.deleted_at == DELETED_AT_ZERO,
+        )
+        stmt = select(MonthlyStatement).where(*conditions)
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(
+                update(MonthlyStatement)
+                .where(*conditions)
+                .values(updated_at=MonthlyStatement.updated_at)
+                .execution_options(synchronize_session=False)
+            )
+        else:
+            stmt = stmt.with_for_update()
+        return db.session.scalars(stmt).first()
+
+    def recalculate_monthly_statement(
+        self, *, company_id: int, statement_id: int
+    ) -> MonthlyStatement | None:
+        """Keep monthly statement header totals strictly synchronized after order payment/refund/cancel."""
+        st = self._get_statement_locked(company_id=company_id, statement_id=statement_id)
+        if st is None:
+            return None
+        orders = list(
+            db.session.scalars(
+                select(OrderInfo).where(
+                    OrderInfo.company_id == company_id,
+                    OrderInfo.statement_id == st.id,
+                    OrderInfo.deleted_at == DELETED_AT_ZERO,
+                    OrderInfo.order_status != OrderStatus.CANCELLED.value,
+                )
+            ).all()
+        )
+        if not orders:
+            st.order_count = 0
+            st.total_amount = Decimal("0.00")
+            st.refund_amount = Decimal("0.00")
+            st.receivable_amount = Decimal("0.00")
+            st.paid_amount = Decimal("0.00")
+            st.unpaid_amount = Decimal("0.00")
+            if st.status == StatementStatus.DRAFT.value:
+                st.soft_delete()
+            return st
+
+        paid_map, refund_map = self._order_money_maps(
+            company_id=company_id, order_ids=[o.id for o in orders]
+        )
+        total_amount = sum(
+            (Decimal(o.pay_amount or Decimal("0.00")) for o in orders), Decimal("0.00")
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        refund_amount = sum(
+            (refund_map.get(o.id, Decimal("0.00")) for o in orders), Decimal("0.00")
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        receivable = max(total_amount - refund_amount, Decimal("0.00")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        paid_amount = sum(
+            (
+                max(
+                    paid_map.get(o.id, Decimal("0.00")) - refund_map.get(o.id, Decimal("0.00")),
+                    Decimal("0.00"),
+                )
+                for o in orders
+            ),
+            Decimal("0.00"),
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        unpaid = max(receivable - paid_amount, Decimal("0.00")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+
+        st.order_count = len(orders)
+        st.total_amount = total_amount
+        st.refund_amount = refund_amount
+        st.receivable_amount = receivable
+        st.paid_amount = min(paid_amount, receivable) if unpaid == Decimal("0.00") else paid_amount
+        st.unpaid_amount = unpaid
+
+        now = datetime.now().replace(microsecond=0)
+        if unpaid <= Decimal("0.00"):
+            st.status = StatementStatus.SETTLED.value
+            if st.settled_at is None:
+                st.settled_at = now
+        elif paid_amount > Decimal("0.00"):
+            st.status = StatementStatus.PARTIAL.value
+            st.settled_at = None
+        elif st.status == StatementStatus.SETTLED.value:
+            st.status = StatementStatus.CONFIRMED.value
+            st.settled_at = None
+        return st
 
     # --- Payments (`order_payment`) ---
 
@@ -167,6 +261,11 @@ class FinanceService:
         else:
             order.pay_status = OrderPayStatus.UNPAID.value
 
+        if order.statement_id is not None:
+            self.recalculate_monthly_statement(
+                company_id=company_id, statement_id=int(order.statement_id)
+            )
+
         AuthService.record_audit(
             company_id=company_id,
             module="finance",
@@ -228,6 +327,10 @@ class FinanceService:
                 raise NotFoundError("关联退货单不存在")
             if sr_note.order_id != order.id:
                 raise BusinessError("关联退货单不属于当前销售订单")
+            if sr_note.status == ReturnStatus.REJECTED.value:
+                raise BusinessError("该退货单已驳回，不能据此登记退款；如属补偿退款请使用无退货单的直接退款")
+            if sr_note.status == ReturnStatus.REFUNDED.value:
+                raise BusinessError("该退货单已全额退款关闭，不能重复登记退款")
 
         already_refunded = Decimal(
             db.session.scalar(
@@ -317,6 +420,10 @@ class FinanceService:
                 sr_note.status = ReturnStatus.REFUNDED.value
 
         db.session.flush()
+        if order.statement_id is not None:
+            self.recalculate_monthly_statement(
+                company_id=company_id, statement_id=int(order.statement_id)
+            )
         AuthService.record_audit(
             company_id=company_id,
             module="finance",
@@ -359,16 +466,41 @@ class FinanceService:
         company_id: int,
         payload: BrushCostCreateSchema,
     ) -> dict[str, Any]:
-        order = self.order_repo.get_by_id(payload.order_id, company_id=company_id)
+        order = self._get_order_locked(company_id=company_id, order_id=payload.order_id)
         if order is None:
             raise NotFoundError("销售订单不存在")
+        if order.statement_id is not None:
+            raise BusinessError("该订单已纳入月结对账单，禁止事后标记为刷单")
 
+        existing = db.session.scalars(
+            select(BrushOrderCost).where(
+                BrushOrderCost.company_id == company_id,
+                BrushOrderCost.order_id == order.id,
+            )
+        ).first()
+        if existing is not None:
+            raise BusinessError("该订单已录入过刷单费用，请勿重复提交")
+
+        was_normal_active = (
+            order.is_exclude_stat == 0
+            and order.order_status != OrderStatus.CANCELLED.value
+        )
         order.order_type = OrderType.BRUSH.value
         order.is_exclude_stat = 1
+        if was_normal_active and order.customer_id is not None:
+            customer = db.session.scalars(
+                select(Customer).where(
+                    Customer.id == order.customer_id,
+                    Customer.company_id == company_id,
+                    Customer.deleted_at == DELETED_AT_ZERO,
+                )
+            ).first()
+            if customer is not None and (customer.order_count or 0) > 0:
+                customer.order_count = int(customer.order_count) - 1
 
         total_cost = (
             payload.principal_amount + payload.commission_amount + payload.shipping_cost
-        ).quantize(Decimal("0.01"))
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         now = datetime.now().replace(microsecond=0)
         cost = BrushOrderCost(
             company_id=company_id,
@@ -384,6 +516,10 @@ class FinanceService:
         )
         db.session.add(cost)
         db.session.flush()
+        if order.statement_id is not None:
+            self.recalculate_monthly_statement(
+                company_id=company_id, statement_id=int(order.statement_id)
+            )
         AuthService.record_audit(
             company_id=company_id,
             module="finance",
@@ -414,14 +550,25 @@ class FinanceService:
         return [r.to_dict() for r in rows], total
 
     def settle_brush_cost(self, *, company_id: int, cost_id: int) -> dict[str, Any]:
-        cost = db.session.scalars(
-            select(BrushOrderCost).where(
-                BrushOrderCost.id == cost_id,
-                BrushOrderCost.company_id == company_id,
+        conds = (
+            BrushOrderCost.id == cost_id,
+            BrushOrderCost.company_id == company_id,
+        )
+        stmt = select(BrushOrderCost).where(*conds)
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(
+                update(BrushOrderCost)
+                .where(*conds)
+                .values(updated_at=BrushOrderCost.updated_at)
+                .execution_options(synchronize_session=False)
             )
-        ).first()
+        else:
+            stmt = stmt.with_for_update()
+        cost = db.session.scalars(stmt).first()
         if cost is None:
             raise NotFoundError("刷单费用记录不存在")
+        if cost.pay_status == 1:
+            return cost.to_dict()
         cost.pay_status = 1
         cost.settled_time = datetime.now().replace(microsecond=0)
         AuthService.record_audit(
@@ -520,7 +667,7 @@ class FinanceService:
         start_dt = datetime.combine(start_day, time.min)
         end_dt = datetime.combine(end_day, time.max)
 
-        ord_stmt = select(OrderInfo).where(
+        ord_conds = [
             OrderInfo.company_id == company_id,
             OrderInfo.deleted_at == DELETED_AT_ZERO,
             OrderInfo.is_exclude_stat == 0,
@@ -529,10 +676,22 @@ class FinanceService:
             OrderInfo.statement_id.is_(None),
             OrderInfo.created_at >= start_dt,
             OrderInfo.created_at <= end_dt,
-        )
+        ]
         if payload.customer_id is not None:
-            ord_stmt = ord_stmt.where(OrderInfo.customer_id == payload.customer_id)
-        orders = list(db.session.scalars(ord_stmt.order_by(OrderInfo.created_at.asc(), OrderInfo.id.asc())).all())
+            ord_conds.append(OrderInfo.customer_id == payload.customer_id)
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(
+                update(OrderInfo)
+                .where(*ord_conds)
+                .values(updated_at=OrderInfo.updated_at)
+                .execution_options(synchronize_session=False)
+            )
+        ord_stmt = select(OrderInfo).where(*ord_conds).order_by(
+            OrderInfo.created_at.asc(), OrderInfo.id.asc()
+        )
+        if db.engine.dialect.name != "sqlite":
+            ord_stmt = ord_stmt.with_for_update()
+        orders = list(db.session.scalars(ord_stmt).all())
         if not orders:
             raise BusinessError(f"账期 {payload.period} 内暂无待出账的月结订单")
 
@@ -570,7 +729,14 @@ class FinanceService:
             ).quantize(Decimal("0.01"))
             receivable = max(total_amount - refund_amount, Decimal("0.00")).quantize(Decimal("0.01"))
             paid_amount = sum(
-                (paid_map.get(o.id, Decimal("0.00")) for o in cust_orders), Decimal("0.00")
+                (
+                    max(
+                        paid_map.get(o.id, Decimal("0.00")) - refund_map.get(o.id, Decimal("0.00")),
+                        Decimal("0.00"),
+                    )
+                    for o in cust_orders
+                ),
+                Decimal("0.00"),
             ).quantize(Decimal("0.01"))
             unpaid = max(receivable - paid_amount, Decimal("0.00")).quantize(Decimal("0.01"))
 
@@ -701,6 +867,7 @@ class FinanceService:
                     OrderInfo.company_id == company_id,
                     OrderInfo.statement_id == st.id,
                     OrderInfo.deleted_at == DELETED_AT_ZERO,
+                    OrderInfo.order_status != OrderStatus.CANCELLED.value,
                 )
                 .order_by(OrderInfo.created_at.asc(), OrderInfo.id.asc())
             ).all()
@@ -713,7 +880,7 @@ class FinanceService:
             pay_amt = Decimal(o.pay_amount or Decimal("0.00"))
             ref_amt = refund_map.get(o.id, Decimal("0.00"))
             rec_amt = max(pay_amt - ref_amt, Decimal("0.00"))
-            paid_amt = paid_map.get(o.id, Decimal("0.00"))
+            paid_amt = max(paid_map.get(o.id, Decimal("0.00")) - ref_amt, Decimal("0.00"))
             unpaid_amt = max(rec_amt - paid_amt, Decimal("0.00"))
             order_rows.append(
                 {
@@ -769,37 +936,31 @@ class FinanceService:
         payload: MonthlyStatementSettleSchema,
     ) -> dict[str, Any]:
         """Allocate a lump-sum monthly payment across statement orders in FIFO order."""
-        st_stmt = select(MonthlyStatement).where(
-            MonthlyStatement.id == statement_id,
-            MonthlyStatement.company_id == company_id,
-            MonthlyStatement.deleted_at == DELETED_AT_ZERO,
-        )
-        if db.engine.dialect.name != "sqlite":
-            st_stmt = st_stmt.with_for_update()
-        st = db.session.scalars(st_stmt).first()
+        st = self._get_statement_locked(company_id=company_id, statement_id=statement_id)
         if st is None:
             raise NotFoundError("月结账单不存在")
         if st.status == StatementStatus.SETTLED.value or Decimal(st.unpaid_amount) <= Decimal("0.00"):
             raise BusinessError("该月结账单已全部结清")
 
-        pay_amt = Decimal(payload.pay_amount).quantize(Decimal("0.01"))
+        pay_amt = Decimal(payload.pay_amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         if pay_amt > Decimal(st.unpaid_amount):
             raise BusinessError(
                 f"本次收款金额 ({pay_amt:.2f}) 不能超过账单待收余额 ({Decimal(st.unpaid_amount):.2f})"
             )
 
-        orders = list(
-            db.session.scalars(
-                select(OrderInfo)
-                .where(
-                    OrderInfo.company_id == company_id,
-                    OrderInfo.statement_id == st.id,
-                    OrderInfo.deleted_at == DELETED_AT_ZERO,
-                    OrderInfo.order_status != OrderStatus.CANCELLED.value,
-                )
-                .order_by(OrderInfo.created_at.asc(), OrderInfo.id.asc())
-            ).all()
+        ord_stmt = (
+            select(OrderInfo)
+            .where(
+                OrderInfo.company_id == company_id,
+                OrderInfo.statement_id == st.id,
+                OrderInfo.deleted_at == DELETED_AT_ZERO,
+                OrderInfo.order_status != OrderStatus.CANCELLED.value,
+            )
+            .order_by(OrderInfo.created_at.asc(), OrderInfo.id.asc())
         )
+        if db.engine.dialect.name != "sqlite":
+            ord_stmt = ord_stmt.with_for_update()
+        orders = list(db.session.scalars(ord_stmt).all())
         paid_map, refund_map = self._order_money_maps(
             company_id=company_id, order_ids=[o.id for o in orders]
         )
@@ -811,11 +972,12 @@ class FinanceService:
         for o in orders:
             if remaining <= Decimal("0.00"):
                 break
+            ref_amt = refund_map.get(o.id, Decimal("0.00"))
             receivable = max(
-                Decimal(o.pay_amount or Decimal("0.00")) - refund_map.get(o.id, Decimal("0.00")),
+                Decimal(o.pay_amount or Decimal("0.00")) - ref_amt,
                 Decimal("0.00"),
             )
-            already = paid_map.get(o.id, Decimal("0.00"))
+            already = max(paid_map.get(o.id, Decimal("0.00")) - ref_amt, Decimal("0.00"))
             order_unpaid = max(receivable - already, Decimal("0.00")).quantize(Decimal("0.01"))
             if order_unpaid <= Decimal("0.00"):
                 continue

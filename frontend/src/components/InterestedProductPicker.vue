@@ -12,7 +12,7 @@
           @close.stop="removeDirect(item)"
           @click.stop
         >
-          {{ item }}
+          {{ cleanInterestedProductLabel(item) }}
         </el-tag>
       </div>
       <span v-else class="trigger-placeholder">{{ placeholder || "点击选择客户关注的原料 / SKU（支持按品名筛选与自定义）" }}</span>
@@ -209,6 +209,7 @@ import { computed, nextTick, ref, watch } from "vue";
 import { ElMessage, type InputInstance } from "element-plus";
 import { useAppStore } from "@/stores/app";
 import type { SkuCostItem } from "@/types/api";
+import { cleanInterestedProductLabel } from "@/utils/format";
 
 function formatQty(val: unknown): string {
   const n = Number(val || 0);
@@ -243,8 +244,10 @@ function skuDisplayLabel(row: SkuCostItem): string {
   const name = (row.product_name || "未命名原料").trim();
   const code = (row.sku_code || "").trim();
   const pkg = (row.package_size || "").trim();
-  if (code && pkg) return `${name}（${code} · ${pkg}）`;
-  if (code) return `${name}（${code}）`;
+  const effectiveCode = code && code.toLowerCase() !== name.toLowerCase() ? code : "";
+  if (effectiveCode && pkg) return `${name}（${effectiveCode} · ${pkg}）`;
+  if (effectiveCode) return `${name}（${effectiveCode}）`;
+  if (pkg) return `${name}（${pkg}）`;
   return name;
 }
 
@@ -373,7 +376,7 @@ function openDialog() {
   if (!appStore.skus.length) {
     appStore.loadBaseOptions().catch(() => {});
   }
-  draftList.value = [...(props.modelValue || [])];
+  draftList.value = Array.from(new Set((props.modelValue || []).map(cleanInterestedProductLabel)));
   keyword.value = "";
   activeProductId.value = null;
   currentPage.value = 1;

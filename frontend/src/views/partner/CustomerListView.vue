@@ -1,9 +1,16 @@
 <template>
   <div class="page-card">
-    <el-tabs v-model="poolScope" style="margin-bottom: 10px" @tab-change="handleSearch">
-      <el-tab-pane label="全部可见客户" name="ALL" />
-      <el-tab-pane label="本店 / 我的客户" name="PRIVATE" />
-      <el-tab-pane label="公海客户池" name="PUBLIC" />
+    <el-tabs v-model="poolScope" style="margin-bottom: 10px" @tab-change="onPoolScopeChange">
+      <template v-if="canViewAllCustomers">
+        <el-tab-pane label="全部客户" name="ALL" />
+        <el-tab-pane label="已归属客户" name="PRIVATE" />
+        <el-tab-pane label="公海客户池" name="PUBLIC" />
+      </template>
+      <template v-else>
+        <el-tab-pane label="本店 / 我的客户" name="PRIVATE" />
+        <el-tab-pane label="公海客户池" name="PUBLIC" />
+        <el-tab-pane label="全部可见客户" name="ALL" />
+      </template>
     </el-tabs>
 
     <div class="page-toolbar">
@@ -12,23 +19,22 @@
           v-model="keyword"
           placeholder="客户名称 / 信用代码 / 手机 / 关注商品"
           clearable
-          style="width: 250px"
+          style="width: 272px"
           @keyup.enter="handleSearch"
         />
         <el-select
           v-model="customerTypeFilter"
-          placeholder="客户类型"
+          placeholder="客户性质"
           clearable
           :value-on-clear="undefined"
-          style="width: 125px"
+          style="width: 120px"
           @change="handleSearch"
         >
           <el-option label="工厂客户" :value="1" />
           <el-option label="个人客户" :value="2" />
-          <el-option label="公海客户" :value="3" />
         </el-select>
         <el-select
-          v-if="canViewAllCustomers"
+          v-if="canViewAllCustomers && poolScope !== 'PUBLIC'"
           v-model="ownerShopFilter"
           placeholder="归属店铺"
           clearable
@@ -58,11 +64,19 @@
           <el-option label="超7天未跟进" value="STALE_7D" />
           <el-option label="从未跟进" value="NO_FOLLOW" />
         </el-select>
-        <el-button type="primary" @click="handleSearch">查询</el-button>
+        <el-button @click="handleSearch">查询</el-button>
+        <el-button
+          v-if="keyword || customerTypeFilter !== undefined || ownerShopFilter !== undefined || levelFilter || followStageFilter || followStatusFilter"
+          link
+          type="info"
+          @click="keyword = ''; customerTypeFilter = undefined; ownerShopFilter = undefined; levelFilter = ''; followStageFilter = ''; followStatusFilter = ''; handleSearch()"
+        >
+          重置
+        </el-button>
       </div>
-      <div>
+      <div class="page-toolbar-actions">
         <el-button v-perm="'customer:merge'" @click="openMergeDialog">客户合并</el-button>
-        <el-button v-perm="'customer:write'" type="primary" @click="openCreateCustomer">新建客户</el-button>
+        <el-button v-perm="'customer:write'" type="primary" icon="Plus" @click="openCreateCustomer">新建客户</el-button>
       </div>
     </div>
 
@@ -81,33 +95,73 @@
           </span>
         </template>
       </el-table-column>
-      <el-table-column label="归属店铺" min-width="150" show-overflow-tooltip>
+      <el-table-column label="归属店铺 / 负责人" min-width="160" show-overflow-tooltip>
         <template #default="{ row }">
           <el-tag v-if="isPublicRow(row)" type="info" size="small" effect="plain">公海池（全员可见）</el-tag>
-          <span v-else>{{ row.owner_shop_name || (row.owner_shop_id ? appStore.shopName(row.owner_shop_id) : "未指定") }}</span>
+          <template v-else>
+            <span v-if="row.owner_shop_name || row.owner_shop_id">
+              {{ row.owner_shop_name || appStore.shopName(row.owner_shop_id) }}
+            </span>
+            <el-tag v-else-if="row.owner_employee_name || row.owner_employee_id" size="small" effect="plain">
+              {{ row.owner_employee_name || appStore.employeeName(row.owner_employee_id) }}（个人私海）
+            </el-tag>
+            <span v-else style="color: var(--xc-text-muted)">未指定</span>
+            <div
+              v-if="(row.owner_shop_name || row.owner_shop_id) && (row.owner_employee_name || row.owner_employee_id)"
+              style="font-size: 11px; color: var(--xc-text-muted); margin-top: 2px"
+            >
+              负责人：{{ row.owner_employee_name || appStore.employeeName(row.owner_employee_id) }}
+            </div>
+          </template>
         </template>
       </el-table-column>
-      <el-table-column label="关注商品" min-width="180">
+      <el-table-column label="关注商品" min-width="220">
         <template #default="{ row }">
           <template v-if="row.interested_products && row.interested_products.length">
-            <div style="display: flex; flex-wrap: wrap; gap: 4px">
-              <el-tag
-                v-for="prod in row.interested_products.slice(0, 3)"
-                :key="prod"
-                size="small"
-                type="info"
-                effect="plain"
-              >
-                {{ prod }}
-              </el-tag>
-              <el-tooltip
-                v-if="row.interested_products.length > 3"
-                :content="row.interested_products.join('、')"
-                placement="top"
-              >
-                <el-tag size="small" type="info">+{{ row.interested_products.length - 3 }}</el-tag>
-              </el-tooltip>
-            </div>
+            <el-popover
+              placement="top-start"
+              trigger="hover"
+              :width="290"
+              :show-after="120"
+            >
+              <template #reference>
+                <div class="interest-cell">
+                  <span
+                    v-for="grp in groupInterestedProducts(row.interested_products).slice(0, 2)"
+                    :key="grp.name"
+                    class="interest-chip"
+                  >
+                    <span class="interest-chip-name">{{ grp.name }}</span>
+                    <span v-if="grp.count > 1" class="interest-chip-meta">×{{ grp.count }}</span>
+                    <span v-else-if="grp.shortSpec" class="interest-chip-meta">{{ grp.shortSpec }}</span>
+                  </span>
+                  <span
+                    v-if="groupInterestedProducts(row.interested_products).length > 2"
+                    class="interest-more"
+                  >
+                    +{{ groupInterestedProducts(row.interested_products).length - 2 }}
+                  </span>
+                </div>
+              </template>
+              <div class="interest-pop">
+                <div class="interest-pop-head">
+                  <span>关注商品明细</span>
+                  <span class="interest-pop-count">共 {{ row.interested_products.length }} 项</span>
+                </div>
+                <div class="interest-pop-list">
+                  <div
+                    v-for="grp in groupInterestedProducts(row.interested_products)"
+                    :key="grp.name"
+                    class="interest-pop-group"
+                  >
+                    <div class="interest-pop-name">{{ grp.name }}</div>
+                    <div v-if="grp.specs.length" class="interest-pop-specs">
+                      <span v-for="sp in grp.specs" :key="sp" class="interest-pop-spec">{{ sp }}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </el-popover>
           </template>
           <span v-else style="color: var(--xc-text-muted)">-</span>
         </template>
@@ -159,7 +213,7 @@
           </div>
         </template>
       </el-table-column>
-      <el-table-column label="当前欠款" width="115" align="right">
+      <el-table-column label="当前欠款" width="115" align="right" class-name="tabular">
         <template #default="{ row }">
           <span
             v-if="Number(row.unpaid_amount || 0) > 0"
@@ -173,44 +227,56 @@
           </div>
         </template>
       </el-table-column>
-      <el-table-column prop="order_count" label="成交单数" width="80" align="right" />
-      <el-table-column label="操作" width="380" fixed="right">
+      <el-table-column prop="order_count" label="成交单数" width="80" align="right" class-name="tabular" />
+      <el-table-column label="操作" width="405" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" size="small" @click="openFollowUp(row)">跟进</el-button>
-          <el-button v-perm="'customer:write'" link type="primary" size="small" @click="openEditCustomer(row)">编辑</el-button>
-          <el-button
-            v-if="!isPublicRow(row)"
-            v-perm="'customer:write'"
-            link
-            type="warning"
-            size="small"
-            @click="releaseToPool(row)"
-          >
-            释放公海
-          </el-button>
-          <el-button
-            v-else
-            v-perm="'customer:write'"
-            link
-            type="success"
-            size="small"
-            @click="openClaimDialog(row)"
-          >
-            认领
-          </el-button>
-          <el-button link type="primary" size="small" @click="openContacts(row)">多联系人</el-button>
-          <el-button link type="primary" size="small" @click="openCrossShop(row)">跨店统计</el-button>
-          <el-button v-perm="['report:read', 'finance:read', 'customer:write']" link type="success" size="small" @click="exportStatement(row.id)">对账单</el-button>
-          <el-button
-            v-if="!isPublicRow(row) || canViewAllCustomers"
-            v-perm="'customer:write'"
-            link
-            type="danger"
-            size="small"
-            @click="removeCustomer(row.id)"
-          >
-            删除
-          </el-button>
+          <div class="row-actions-inline">
+            <el-button link type="primary" size="small" @click="openFollowUp(row)">跟进</el-button>
+            <el-tooltip
+              v-if="isPublicRow(row) && !canClaimCustomers"
+              content="当前账号未归属任何店铺，无法认领公海客户"
+              placement="top"
+            >
+              <span>
+                <el-button v-perm="'customer:write'" link type="primary" size="small" disabled>认领</el-button>
+              </span>
+            </el-tooltip>
+            <el-button
+              v-else-if="isPublicRow(row)"
+              v-perm="'customer:write'"
+              link
+              type="primary"
+              size="small"
+              @click="openClaimDialog(row)"
+            >
+              认领
+            </el-button>
+            <el-button
+              v-else
+              v-perm="'customer:write'"
+              link
+              type="warning"
+              size="small"
+              @click="releaseToPool(row)"
+            >
+              释放公海
+            </el-button>
+            <el-button v-perm="'customer:write'" link type="info" size="small" @click="openEditCustomer(row)">编辑</el-button>
+            <el-button link type="info" size="small" @click="openContacts(row)">多联系人</el-button>
+            <el-button link type="info" size="small" @click="openCrossShop(row)">跨店统计</el-button>
+            <el-button v-perm="['report:read', 'finance:read', 'customer:write']" link type="info" size="small" @click="exportStatement(row.id)">对账单</el-button>
+            <span v-if="!isPublicRow(row) || canViewAllCustomers" v-perm="'customer:write'" class="action-sep" aria-hidden="true" />
+            <el-button
+              v-if="!isPublicRow(row) || canViewAllCustomers"
+              v-perm="'customer:write'"
+              link
+              type="danger"
+              size="small"
+              @click="removeCustomer(row.id)"
+            >
+              删除
+            </el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>
@@ -403,12 +469,10 @@
         <el-form-item label="客户名称">
           <span>{{ claimingCustomer?.customer_name || "-" }}</span>
         </el-form-item>
-        <el-form-item label="认领归属店铺">
+        <el-form-item label="认领归属店铺" required>
           <el-select
             v-model="claimForm.shop_id"
-            placeholder="默认当前账号所属店铺"
-            clearable
-            :value-on-clear="undefined"
+            placeholder="请选择要认领归属的店铺"
             filterable
             style="width: 100%"
           >
@@ -453,7 +517,13 @@ import { reportApi } from "@/api/report";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
 import type { CompanyContact, CrossShopStat, Customer } from "@/types/api";
-import { CUSTOMER_LEVEL_MAP, FOLLOW_STAGE_MAP, formatDateTime, formatMoney } from "@/utils/format";
+import {
+  CUSTOMER_LEVEL_MAP,
+  FOLLOW_STAGE_MAP,
+  formatDateTime,
+  formatMoney,
+  groupInterestedProducts,
+} from "@/utils/format";
 import { confirmAction } from "@/utils/confirm";
 
 const route = useRoute();
@@ -503,8 +573,13 @@ const defaultUserShopId = computed<number | undefined>(() => {
 const availableShopsForAssign = computed(() => {
   if (canViewAllCustomers.value) return appStore.shops;
   const ids = new Set(authStore.user?.shop_ids || []);
-  if (!ids.size) return appStore.shops;
+  if (!ids.size) return [];
   return appStore.shops.filter((s) => ids.has(s.id));
+});
+
+const canClaimCustomers = computed(() => {
+  if (canViewAllCustomers.value) return appStore.shops.length > 0;
+  return (authStore.user?.shop_ids || []).length > 0;
 });
 
 function isPublicRow(row: Customer): boolean {
@@ -704,22 +779,30 @@ async function releaseToPool(row: Customer) {
 }
 
 function openClaimDialog(row: Customer) {
+  if (!canClaimCustomers.value) {
+    ElMessage.warning("当前账号未归属任何店铺，不可认领公海客户，请联系管理员分配店铺");
+    return;
+  }
   claimingCustomer.value = row;
-  claimForm.shop_id = defaultUserShopId.value;
+  claimForm.shop_id = defaultUserShopId.value ?? (availableShopsForAssign.value.length === 1 ? availableShopsForAssign.value[0].id : undefined);
   claimForm.customer_type = row.customer_type === 1 ? 1 : 2;
   claimDialog.value = true;
 }
 
 async function submitClaim() {
   if (!claimingCustomer.value) return;
+  if (!claimForm.shop_id) {
+    ElMessage.warning("请选择要认领归属的店铺");
+    return;
+  }
   claiming.value = true;
   try {
     await partnerApi.claimCustomer(claimingCustomer.value.id, {
-      shop_id: claimForm.shop_id || undefined,
+      shop_id: claimForm.shop_id,
       customer_type: claimingCustomer.value.customer_type === 3 ? claimForm.customer_type : undefined,
     });
     claimDialog.value = false;
-    ElMessage.success("已认领到本店客户");
+    ElMessage.success("已认领到归属店铺");
     await loadList();
     appStore.loadBaseOptions().catch(() => {});
   } catch {
@@ -839,7 +922,29 @@ async function submitMerge() {
   }
 }
 
+function onPoolScopeChange() {
+  if (poolScope.value === "PUBLIC") {
+    ownerShopFilter.value = undefined;
+  }
+  handleSearch();
+}
+
 onMounted(() => {
+  if (!canViewAllCustomers.value) {
+    poolScope.value = "PRIVATE";
+  }
+  if (
+    typeof route.query.pool_scope === "string" &&
+    ["ALL", "PRIVATE", "PUBLIC"].includes(route.query.pool_scope)
+  ) {
+    poolScope.value = route.query.pool_scope as "ALL" | "PRIVATE" | "PUBLIC";
+  }
+  if (typeof route.query.owner_shop_id === "string" && route.query.owner_shop_id) {
+    const parsedShop = Number(route.query.owner_shop_id);
+    if (Number.isFinite(parsedShop) && parsedShop > 0 && poolScope.value !== "PUBLIC") {
+      ownerShopFilter.value = parsedShop;
+    }
+  }
   if (typeof route.query.follow_status === "string" && route.query.follow_status) {
     followStatusFilter.value = route.query.follow_status;
   }
@@ -849,3 +954,126 @@ onMounted(() => {
   loadList();
 });
 </script>
+
+<style scoped>
+.interest-cell {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 100%;
+  cursor: default;
+}
+
+.interest-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 165px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--xc-border);
+  background: var(--xc-surface-soft);
+  color: var(--xc-text);
+  font-size: 12px;
+  line-height: 20px;
+  transition: border-color 140ms var(--xc-ease), background-color 140ms var(--xc-ease);
+}
+
+.interest-cell:hover .interest-chip {
+  border-color: color-mix(in srgb, var(--xc-primary) 45%, var(--xc-border));
+}
+
+.interest-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.interest-chip-meta {
+  flex-shrink: 0;
+  padding-left: 4px;
+  border-left: 1px solid var(--xc-border);
+  color: var(--xc-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.interest-more {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--xc-primary) 10%, transparent);
+  color: var(--xc-primary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.interest-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.interest-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--xc-border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--xc-text);
+}
+
+.interest-pop-count {
+  font-weight: 500;
+  color: var(--xc-text-muted);
+}
+
+.interest-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.interest-pop-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.interest-pop-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--xc-text);
+}
+
+.interest-pop-specs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.interest-pop-spec {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--xc-border);
+  background: var(--xc-surface-soft);
+  color: var(--xc-text-muted);
+  font-size: 11px;
+}
+
+.row-actions-inline {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+</style>

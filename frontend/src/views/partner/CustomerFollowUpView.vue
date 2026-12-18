@@ -19,7 +19,7 @@
             end-placeholder="结束日期"
             size="small"
             style="width: 240px"
-            @change="reloadAll"
+            @change="onCustomDateChange"
           />
           <el-select
             v-if="summary?.can_view_all"
@@ -36,8 +36,8 @@
           </el-select>
           <el-button size="small" @click="reloadAll">刷新</el-button>
         </div>
-        <div>
-          <el-button v-perm="'customer:write'" type="primary" size="small" @click="openQuickPick">
+        <div class="page-toolbar-actions">
+          <el-button v-perm="'customer:write'" type="primary" size="small" icon="Plus" @click="openQuickPick">
             快速记录跟进
           </el-button>
         </div>
@@ -185,7 +185,15 @@
           >
             <el-option v-for="(meta, val) in FOLLOW_STAGE_MAP" :key="val" :label="meta.label" :value="val" />
           </el-select>
-          <el-button type="primary" @click="searchFeed">查询</el-button>
+          <el-button @click="searchFeed">查询</el-button>
+          <el-button
+            v-if="feedKeyword || feedEmployeeFilter !== undefined || feedTypeFilter || feedStageFilter"
+            link
+            type="info"
+            @click="feedKeyword = ''; feedEmployeeFilter = undefined; feedTypeFilter = ''; feedStageFilter = ''; searchFeed()"
+          >
+            重置
+          </el-button>
         </div>
       </div>
 
@@ -237,11 +245,12 @@
             <span v-if="!row.next_follow_at && !row.next_plan" style="color: var(--xc-text-muted)">-</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="120" fixed="right">
+        <el-table-column label="操作" width="125" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openCustomerDrawer(row.customer_id, row.customer_name)">
+            <el-button link type="info" size="small" @click="openCustomerDrawer(row.customer_id, row.customer_name)">
               时间轴
             </el-button>
+            <span v-if="summary?.can_view_all" class="action-sep" aria-hidden="true" />
             <el-button
               v-if="summary?.can_view_all"
               link
@@ -361,6 +370,14 @@ function onPresetChange() {
   }
 }
 
+function onCustomDateChange(val: [string, string] | null) {
+  if (!val || val.length !== 2) {
+    datePreset.value = "LAST_7D";
+    dateRange.value = getPresetRange("LAST_7D");
+  }
+  reloadAll();
+}
+
 async function loadSummary() {
   loadingSummary.value = true;
   try {
@@ -415,7 +432,14 @@ function clearEmployeeFilter() {
 }
 
 function jumpCustomers(followStatus: string) {
-  router.push({ path: "/customers", query: { follow_status: followStatus } });
+  const query: Record<string, string> = {
+    follow_status: followStatus,
+    pool_scope: "PRIVATE",
+  };
+  if (shopFilter.value) {
+    query.owner_shop_id = String(shopFilter.value);
+  }
+  router.push({ path: "/customers", query });
 }
 
 function openCustomerDrawer(customerId: number, customerName?: string) {
@@ -471,24 +495,25 @@ onMounted(() => {
 }
 .kpi-card {
   padding: 14px 16px;
-  border-radius: 10px;
-  border: 1px solid var(--xc-border, #e5e7eb);
-  background: var(--xc-surface-soft, #f8fafc);
-  transition: border-color 0.15s ease, transform 0.15s ease;
+  border-radius: var(--xc-radius-md);
+  border: 1px solid var(--xc-border);
+  background: var(--xc-card-bg);
+  transition: border-color 140ms var(--xc-ease), background-color 140ms var(--xc-ease);
 }
 .kpi-card.is-clickable {
   cursor: pointer;
 }
 .kpi-card.is-clickable:hover {
-  border-color: var(--el-color-primary);
-  transform: translateY(-1px);
+  border-color: var(--xc-primary);
+  background: var(--xc-surface-hover);
 }
 .kpi-card.is-danger-card {
-  border-color: rgba(220, 38, 38, 0.35);
-  background: rgba(220, 38, 38, 0.04);
+  border-color: rgba(185, 28, 28, 0.35);
+  background: rgba(185, 28, 28, 0.04);
 }
 .kpi-label {
   font-size: 12px;
+  font-weight: 500;
   color: var(--xc-text-muted);
   margin-bottom: 6px;
 }
@@ -496,6 +521,9 @@ onMounted(() => {
   font-size: 24px;
   font-weight: 700;
   line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--xc-text);
 }
 .kpi-value.is-primary {
   color: var(--el-color-primary);

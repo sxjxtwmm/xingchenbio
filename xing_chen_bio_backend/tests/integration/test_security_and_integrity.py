@@ -166,7 +166,8 @@ def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, aut
         json={"customer_type": 2, "customer_name": "一致性客户"},
     ).get_json()["data"]
 
-    # Order 1: PAID (unshipped) then soft-deleted -> customer.order_count must go back to 0
+    # Order 1: 未收款未发货订单软删 -> customer.order_count 回滚为 0
+    # （已收款订单受财务流水保护不允许删除，删除拦截另有专门用例）
     o_del = client.post(
         "/api/v1/orders",
         headers=auth_headers,
@@ -174,6 +175,7 @@ def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, aut
             "shop_id": shop["id"],
             "customer_id": customer["id"],
             "platform_order_no": "1688-INT-001",
+            "paid": False,
             "items": [{"sku_id": sku["id"], "quantity": "2", "unit_price": "200.00"}],
         },
     ).get_json()["data"]

@@ -9,9 +9,10 @@
               <el-option v-for="w in appStore.warehouses" :key="w.id" :label="w.warehouse_name" :value="w.id" />
             </el-select>
             <el-button @click="loadAll">刷新</el-button>
+            <el-button v-if="whFilter !== undefined" link type="info" @click="whFilter = undefined; loadAll()">重置</el-button>
           </div>
-          <div>
-            <el-button v-perm="'inventory:write'" type="primary" @click="openInboundDialog">手动批次入库</el-button>
+          <div class="page-toolbar-actions">
+            <el-button v-perm="'inventory:write'" type="primary" icon="Plus" @click="openInboundDialog">手动批次入库</el-button>
           </div>
         </div>
 
@@ -39,20 +40,21 @@
           <el-table-column label="原料 / SKU" min-width="185" show-overflow-tooltip>
             <template #default="{ row }">{{ appStore.skuLabel(row.sku_id) }}</template>
           </el-table-column>
-          <el-table-column prop="stock_qty" label="总库存" width="95" align="right" />
-          <el-table-column prop="available_qty" label="可用库存" width="95" align="right" />
-          <el-table-column prop="locked_qty" label="锁定库存" width="95" align="right" />
-          <el-table-column prop="purchase_price" label="采购单价" width="95" align="right" />
+          <el-table-column prop="stock_qty" label="总库存" width="95" align="right" class-name="tabular" />
+          <el-table-column prop="available_qty" label="可用库存" width="95" align="right" class-name="tabular" />
+          <el-table-column prop="locked_qty" label="锁定库存" width="95" align="right" class-name="tabular" />
+          <el-table-column prop="purchase_price" label="采购单价" width="95" align="right" class-name="tabular" />
           <el-table-column prop="production_date" label="生产日期" width="115">
             <template #default="{ row }">{{ row.production_date || "-" }}</template>
           </el-table-column>
           <el-table-column prop="expire_date" label="保质期到期日" width="120">
             <template #default="{ row }">{{ row.expire_date || "-" }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="185">
+          <el-table-column label="操作" width="175" fixed="right">
             <template #default="{ row }">
+              <el-button v-perm="'inventory:write'" link type="primary" size="small" @click="openLock(row, 'unlock')">解锁</el-button>
               <el-button v-perm="'inventory:write'" link type="warning" size="small" @click="openLock(row, 'lock')">锁库</el-button>
-              <el-button v-perm="'inventory:write'" link type="success" size="small" @click="openLock(row, 'unlock')">解锁</el-button>
+              <span v-perm="'inventory:write'" class="action-sep" aria-hidden="true" />
               <el-button v-perm="'inventory:write'" link type="danger" size="small" @click="openScrap(row)">报废</el-button>
             </template>
           </el-table-column>

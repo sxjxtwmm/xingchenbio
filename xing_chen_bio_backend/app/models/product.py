@@ -34,6 +34,8 @@ class Product(BaseModel, SharedTenantMixin, TimestampMixin, SoftDeleteMixin):
     cas_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
     category: Mapped[str | None] = mapped_column(String(100), nullable=True, default="")
     subcategory: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
+    grade: Mapped[str | None] = mapped_column(String(32), nullable=True, default="")
+    test_method: Mapped[str | None] = mapped_column(String(32), nullable=True, default="")
     status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)
 
 
@@ -44,6 +46,7 @@ class ProductSku(BaseModel, SharedTenantMixin, TimestampMixin, SoftDeleteMixin):
     __table_args__ = (
         UniqueConstraint("company_id", "sku_code", "deleted_at", name="uk_sku_company_code"),
         Index("idx_sku_company_product", "company_id", "product_id"),
+        Index("idx_sku_company_cas", "company_id", "cas_no"),
         CheckConstraint(
             "purity IS NULL OR (purity >= 0 AND purity <= 100)",
             name="chk_sku_purity",
@@ -53,11 +56,18 @@ class ProductSku(BaseModel, SharedTenantMixin, TimestampMixin, SoftDeleteMixin):
     product_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
     package_size: Mapped[str] = mapped_column(String(50), nullable=False)
     sku_code: Mapped[str] = mapped_column(String(100), nullable=False)
+    cas_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
+    mesh_size: Mapped[str | None] = mapped_column(String(32), nullable=True, default="")
     base_unit: Mapped[str] = mapped_column(String(20), nullable=False, default="kg")
     aux_unit: Mapped[str | None] = mapped_column(String(20), nullable=True, default="")
     unit_conversion: Mapped[Decimal] = mapped_column(
         Numeric(14, 4), nullable=False, default=Decimal("1.0000")
     )
     product_color: Mapped[str | None] = mapped_column(String(60), nullable=True, default="")
-    purity: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    extraction_method: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
+    grade: Mapped[str | None] = mapped_column(String(32), nullable=True, default="")
+    test_method: Mapped[str | None] = mapped_column(String(32), nullable=True, default="")
+    purity: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True, default=Decimal("0.00")
+    )
     status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)

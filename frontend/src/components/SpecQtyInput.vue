@@ -44,12 +44,16 @@
 const UNIT_OPTIONS = ["g", "kg", "ml", "L", "袋", "瓶", "桶", "盒"];
 
 const PRESETS: Array<{ label: string; qty: number; unit: string }> = [
+  { label: "1g", qty: 1, unit: "g" },
+  { label: "5g", qty: 5, unit: "g" },
   { label: "10g", qty: 10, unit: "g" },
   { label: "20g", qty: 20, unit: "g" },
   { label: "50g", qty: 50, unit: "g" },
   { label: "100g", qty: 100, unit: "g" },
+  { label: "300g", qty: 300, unit: "g" },
   { label: "500g", qty: 500, unit: "g" },
   { label: "1kg", qty: 1, unit: "kg" },
+  { label: "25kg", qty: 25, unit: "kg" },
   { label: "10ml", qty: 10, unit: "ml" },
   { label: "50ml", qty: 50, unit: "ml" },
   { label: "100ml", qty: 100, unit: "ml" },

@@ -26,9 +26,12 @@
           <el-option v-for="(cfg, key) in ORDER_STATUS_MAP" :key="key" :label="cfg.label" :value="key" />
         </el-select>
         <el-checkbox v-model="includeBrush" @change="handleSearch">包含刷单</el-checkbox>
-        <el-button type="primary" @click="handleSearch">查询</el-button>
+        <el-button @click="handleSearch">查询</el-button>
+        <el-button v-if="hasActiveOrderFilters" link type="info" @click="resetOrderFilters">重置</el-button>
       </div>
-      <el-button v-perm="'order:write'" type="primary" @click="openCreateDialog">新建销售订单</el-button>
+      <div class="page-toolbar-actions">
+        <el-button v-perm="'order:write'" type="primary" icon="Plus" @click="openCreateDialog">新建销售订单</el-button>
+      </div>
     </div>
 
     <el-table :data="orders" v-loading="loading" stripe size="small">
@@ -51,28 +54,9 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="店铺 / 主体" min-width="170" show-overflow-tooltip>
+      <el-table-column label="店铺" min-width="170" show-overflow-tooltip>
         <template #default="{ row }">
-          <div>{{ appStore.shopName(row.shop_id, row.shop_name) }}</div>
-          <div v-if="row.entity_name || row.taxpayer_type" style="font-size: 11px; color: var(--xc-text-muted)">
-            <el-tag
-              v-if="row.taxpayer_type === 'GENERAL'"
-              type="primary"
-              size="small"
-              style="margin-right: 4px"
-            >
-              一般
-            </el-tag>
-            <el-tag
-              v-else-if="row.taxpayer_type === 'SMALL_SCALE'"
-              type="warning"
-              size="small"
-              style="margin-right: 4px"
-            >
-              小规模
-            </el-tag>
-            <span>{{ row.entity_name || "" }}</span>
-          </div>
+          {{ appStore.shopName(row.shop_id, row.shop_name) }}
         </template>
       </el-table-column>
       <el-table-column label="客户" min-width="130" show-overflow-tooltip>
@@ -84,14 +68,32 @@
       <el-table-column label="实付金额" width="110" align="right">
         <template #default="{ row }">{{ formatMoney(row.pay_amount) }}</template>
       </el-table-column>
-      <el-table-column label="状态" width="135">
+      <el-table-column label="状态" width="160">
         <template #default="{ row }">
-          <el-tag :type="ORDER_STATUS_MAP[row.order_status]?.type || 'info'" size="small">
-            {{ ORDER_STATUS_MAP[row.order_status]?.label || row.order_status }}
-            <template v-if="row.order_status === 'PARTIAL_DELIVERED'">
-              ({{ row.delivery_count || 1 }}批)
-            </template>
-          </el-tag>
+          <div style="display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap">
+            <el-tag :type="ORDER_STATUS_MAP[row.order_status]?.type || 'info'" size="small">
+              {{ ORDER_STATUS_MAP[row.order_status]?.label || row.order_status }}
+              <template v-if="row.order_status === 'PARTIAL_DELIVERED'">
+                ({{ row.delivery_count || 1 }}批)
+              </template>
+            </el-tag>
+            <el-tag
+              v-if="row.order_status !== 'FINISHED' && row.order_status !== 'CANCELLED' && row.sign_progress === 'ALL_SIGNED'"
+              type="success"
+              effect="plain"
+              size="small"
+            >
+              已签收
+            </el-tag>
+            <el-tag
+              v-else-if="row.order_status !== 'FINISHED' && row.order_status !== 'CANCELLED' && row.sign_progress === 'PARTIAL_SIGNED'"
+              type="success"
+              effect="plain"
+              size="small"
+            >
+              已签{{ row.signed_delivery_count }}/{{ row.delivery_count }}
+            </el-tag>
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="下单时间" width="160">
@@ -99,40 +101,42 @@
       </el-table-column>
       <el-table-column label="操作" width="265" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" size="small" @click="openDetail(row.id)">详情</el-button>
-          <el-button
-            v-if="row.order_status !== 'CANCELLED'"
-            v-perm="'order:write'"
-            link
-            type="primary"
-            size="small"
-            @click="openEditOrder(row)"
-          >
-            编辑
-          </el-button>
           <el-button
             v-if="['PAID', 'PARTIAL_DELIVERED'].includes(row.order_status) && row.ship_progress !== 'FULL'"
             v-perm="'fulfillment:ship'"
             link
-            type="success"
+            type="primary"
             size="small"
             @click="openShip(row)"
           >
             {{ row.ship_progress === "PARTIAL" ? "继续发货" : "发货" }}
           </el-button>
-          <el-button v-if="['DELIVERED', 'PARTIAL_DELIVERED'].includes(row.order_status)" v-perm="'order:write'" link type="primary" size="small" @click="finishOrder(row.id)">
-            完结
-          </el-button>
+          <el-button link type="info" size="small" @click="openDetail(row.id)">详情</el-button>
           <el-button
-            v-if="row.order_status === 'PAID' && row.ship_progress === 'UNSHIPPED'"
+            v-if="row.order_status !== 'CANCELLED'"
             v-perm="'order:write'"
             link
-            type="danger"
+            type="info"
             size="small"
-            @click="cancelOrder(row.id)"
+            @click="openEditOrder(row)"
           >
-            取消
+            编辑
           </el-button>
+          <el-button v-if="['DELIVERED', 'PARTIAL_DELIVERED'].includes(row.order_status)" v-perm="'order:write'" link type="info" size="small" @click="finishOrder(row.id)">
+            完结
+          </el-button>
+          <template v-if="row.order_status === 'PAID' && row.ship_progress === 'UNSHIPPED'">
+            <span class="action-sep" aria-hidden="true" />
+            <el-button
+              v-perm="'order:write'"
+              link
+              type="danger"
+              size="small"
+              @click="cancelOrder(row.id)"
+            >
+              取消
+            </el-button>
+          </template>
         </template>
       </el-table-column>
     </el-table>
@@ -236,7 +240,7 @@
         </el-row>
 
         <el-form-item label="收货地址">
-          <el-input v-model="orderForm.consignee_address" placeholder="选填，详细收货地址" />
+          <AddressInput v-model="orderForm.consignee_address" layout="inline" />
         </el-form-item>
 
         <el-form-item label="收款方式">
@@ -1092,7 +1096,7 @@
     </el-drawer>
 
     <!-- Edit Order Consignee & Remark Dialog -->
-    <el-dialog v-model="editDialog" :title="`编辑订单：${editForm.order_no}`" width="540px">
+    <el-dialog v-model="editDialog" :title="`编辑订单：${editForm.order_no}`" width="560px">
       <el-form :model="editForm" label-width="90px">
         <el-form-item label="收货人">
           <el-input v-model="editForm.consignee" placeholder="请输入收货人姓名" />
@@ -1101,7 +1105,7 @@
           <el-input v-model="editForm.consignee_phone" placeholder="请输入收货联系电话" />
         </el-form-item>
         <el-form-item label="收货地址">
-          <el-input v-model="editForm.consignee_address" type="textarea" :rows="2" placeholder="请输入详细收货地址" />
+          <AddressInput v-model="editForm.consignee_address" layout="stack" />
         </el-form-item>
         <el-form-item label="订单备注">
           <el-input v-model="editForm.remark" type="textarea" :rows="3" placeholder="请输入订单备注" />
@@ -1151,6 +1155,7 @@ import {
   type LogisticsCompany,
 } from "@/utils/format";
 import { confirmAction } from "@/utils/confirm";
+import AddressInput from "@/components/AddressInput.vue";
 import CustomerPicker from "@/components/CustomerPicker.vue";
 import SkuPickerDialog from "@/components/SkuPickerDialog.vue";
 import SpecQtyInput from "@/components/SpecQtyInput.vue";
@@ -1926,6 +1931,29 @@ function handleSearch() {
   loadList();
 }
 
+const hasActiveOrderFilters = computed(() =>
+  Boolean(
+    keyword.value.trim() ||
+      entityFilter.value !== undefined ||
+      taxpayerFilter.value ||
+      shopFilter.value !== undefined ||
+      channelFilter.value ||
+      statusFilter.value ||
+      includeBrush.value,
+  ),
+);
+
+function resetOrderFilters() {
+  keyword.value = "";
+  entityFilter.value = undefined;
+  taxpayerFilter.value = "";
+  shopFilter.value = undefined;
+  channelFilter.value = "";
+  statusFilter.value = "";
+  includeBrush.value = false;
+  handleSearch();
+}
+
 function handleSizeChange(size: number) {
   pageSize.value = size;
   page.value = 1;
@@ -2218,7 +2246,13 @@ async function finishOrder(id: number) {
 }
 
 async function cancelOrder(id: number) {
-  if (!(await confirmAction("确认取消该订单？取消后无法再发货。", "取消订单"))) return;
+  if (
+    !(await confirmAction(
+      "确认取消该订单？取消后无法再发货。已有净收款的订单需先完成退款，否则系统将拒绝取消。",
+      "取消订单",
+    ))
+  )
+    return;
   try {
     await orderApi.cancel(id);
     ElMessage.success("订单已取消");

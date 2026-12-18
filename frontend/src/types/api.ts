@@ -439,7 +439,21 @@ export interface Product {
   cas_no: string;
   category: string;
   subcategory: string;
+  grade: string;
+  test_method: string;
   status: number;
+  sku_count?: number;
+  sku_preview?: Array<{
+    id: number;
+    sku_code: string;
+    package_size: string;
+    cas_no: string;
+    grade: string;
+    extraction_method: string;
+    test_method: string;
+    mesh_size: string;
+    product_color: string;
+  }>;
   skus?: ProductSku[];
 }
 
@@ -449,10 +463,15 @@ export interface ProductSku {
   product_id: number;
   package_size: string;
   sku_code: string;
+  cas_no: string;
+  mesh_size: string;
   base_unit: string;
   aux_unit: string;
   unit_conversion: string;
   product_color: string;
+  extraction_method: string;
+  grade: string;
+  test_method: string;
   purity: string | null;
   status: number;
 }
@@ -463,7 +482,13 @@ export interface SkuCostItem {
   product_id: number;
   product_name: string;
   product_alias: string;
+  category?: string;
+  grade?: string;
+  test_method?: string;
   cas_no: string;
+  mesh_size?: string;
+  product_color?: string;
+  extraction_method?: string;
   package_size: string;
   base_unit: string;
   purity: string | null;
@@ -568,6 +593,10 @@ export interface PurchaseOrder {
   expect_arrive_date: string | null;
   remark: string;
   created_at: string;
+  item_count?: number;
+  received_item_count?: number;
+  is_overdue?: boolean;
+  overdue_days?: number;
   items?: PurchaseOrderItem[];
   batches?: InventoryBatch[];
 }
@@ -623,6 +652,8 @@ export interface OrderInfo {
   remark: string;
   created_at: string;
   delivery_count?: number;
+  signed_delivery_count?: number;
+  sign_progress?: "UNSIGNED" | "PARTIAL_SIGNED" | "ALL_SIGNED";
   ship_progress?: "UNSHIPPED" | "PARTIAL" | "FULL";
   warehouse_stock_map?: Record<string, Record<string, string>>;
   snapshot_cost_total?: string;
@@ -843,6 +874,7 @@ export interface SkuVelocityRow {
   sku_id: number;
   sku_code: string;
   package_size: string;
+  base_unit?: string;
   product_name: string;
   order_count: number;
   total_qty: string;

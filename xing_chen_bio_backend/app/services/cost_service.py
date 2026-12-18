@@ -185,9 +185,9 @@ def list_sku_cost_catalog(
         like = f"%{keyword}%"
         stmt = stmt.where(
             ProductSku.sku_code.ilike(like)
+            | ProductSku.cas_no.ilike(like)
             | Product.product_name.ilike(like)
             | Product.product_alias.ilike(like)
-            | Product.cas_no.ilike(like)
         )
 
     rows = db.session.execute(stmt).all()
@@ -208,7 +208,13 @@ def list_sku_cost_catalog(
                 "product_id": spu.id,
                 "product_name": spu.product_name,
                 "product_alias": spu.product_alias,
-                "cas_no": spu.cas_no,
+                "category": spu.category or "",
+                "cas_no": sku.cas_no or "",
+                "mesh_size": sku.mesh_size or "",
+                "product_color": sku.product_color or "",
+                "extraction_method": sku.extraction_method or "",
+                "grade": sku.grade or "",
+                "test_method": sku.test_method or "",
                 "package_size": sku.package_size,
                 "base_unit": sku.base_unit,
                 "purity": sku.purity,
