@@ -1,11 +1,5 @@
 <template>
   <main class="login-shell">
-    <div class="login-backdrop" aria-hidden="true">
-      <div class="glow glow-top" />
-      <div class="glow glow-bottom" />
-      <div class="dot-grid" />
-    </div>
-
     <header class="login-topbar">
       <ThemeToggle />
     </header>
@@ -13,19 +7,23 @@
     <section class="login-stage">
       <div class="login-card">
         <div class="card-brand">
-          <div class="logo-badge" aria-hidden="true">
-            <svg viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <div class="logo-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
               <path
-                d="M14 3.5L16.7 11.3L24.5 14L16.7 16.7L14 24.5L11.3 16.7L3.5 14L11.3 11.3L14 3.5Z"
-                fill="currentColor"
-                fill-opacity="0.95"
+                d="M12 2.5L20 7.1V16.9L12 21.5L4 16.9V7.1L12 2.5Z"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linejoin="round"
               />
-              <circle cx="21.5" cy="6.5" r="1.75" fill="currentColor" fill-opacity="0.65" />
+              <path
+                d="M12 7.5V16.5M12 12C12 9.8 13.8 8.4 16 8.4M12 14C12 12 10.2 10.8 8 10.8"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+              />
             </svg>
           </div>
-          <div class="brand-text">
-            <h1>山西星尘生物科技有限公司</h1>
-          </div>
+          <h1>山西星尘生物科技有限公司</h1>
         </div>
 
         <el-form
@@ -57,7 +55,7 @@
               v-model="loginForm.username"
               prefix-icon="User"
               autocomplete="username"
-              placeholder="请输入员工用户名"
+              placeholder="员工用户名"
               clearable
             />
           </el-form-item>
@@ -69,7 +67,7 @@
               type="password"
               autocomplete="current-password"
               show-password
-              placeholder="请输入登录密码"
+              placeholder="登录密码"
             />
           </el-form-item>
 
@@ -79,7 +77,7 @@
             :loading="loading"
             class="login-submit"
           >
-            {{ loading ? "正在登录..." : "登录" }}
+            {{ loading ? "正在登录" : "登录" }}
           </el-button>
         </el-form>
 
@@ -179,60 +177,8 @@ async function handleLogin() {
   min-height: 100svh;
   display: grid;
   place-items: center;
-  padding: 28px 20px;
-  overflow: hidden;
+  padding: 24px;
   background: var(--xc-page-bg);
-}
-
-.login-backdrop {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.glow {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(88px);
-  opacity: 0.55;
-}
-
-.glow-top {
-  top: -180px;
-  left: 50%;
-  width: 680px;
-  height: 420px;
-  transform: translateX(-62%);
-  background: radial-gradient(circle, rgb(20 100 216 / 18%) 0%, transparent 72%);
-}
-
-.glow-bottom {
-  right: -120px;
-  bottom: -180px;
-  width: 540px;
-  height: 420px;
-  background: radial-gradient(circle, rgb(15 118 110 / 13%) 0%, transparent 72%);
-}
-
-.dot-grid {
-  position: absolute;
-  inset: 0;
-  background-image: radial-gradient(rgb(28 30 38 / 6.5%) 1px, transparent 1px);
-  background-size: 24px 24px;
-  mask-image: radial-gradient(ellipse 68% 62% at 50% 45%, #000 35%, transparent 100%);
-}
-
-:global(html.dark) .glow-top {
-  background: radial-gradient(circle, rgb(76 142 247 / 22%) 0%, transparent 72%);
-}
-
-:global(html.dark) .glow-bottom {
-  background: radial-gradient(circle, rgb(52 211 153 / 12%) 0%, transparent 72%);
-}
-
-:global(html.dark) .dot-grid {
-  background-image: radial-gradient(rgb(230 235 245 / 7%) 1px, transparent 1px);
 }
 
 .login-topbar {
@@ -243,32 +189,25 @@ async function handleLogin() {
 }
 
 .login-stage {
-  position: relative;
-  z-index: 1;
   width: 100%;
-  max-width: 424px;
+  max-width: 400px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  animation: card-enter 0.38s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: card-enter 280ms var(--xc-ease) both;
 }
 
 .login-card {
   width: 100%;
-  padding: 36px 34px 26px;
+  padding: 32px 32px 24px;
   border: 1px solid var(--xc-border);
-  border-radius: 22px;
-  background: color-mix(in srgb, var(--xc-card-bg) 92%, transparent);
-  backdrop-filter: blur(18px);
-  box-shadow:
-    0 1px 2px rgb(16 24 40 / 4%),
-    0 18px 44px -12px rgb(16 24 40 / 10%);
+  border-radius: 16px;
+  background: var(--xc-card-bg);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%), 0 8px 24px rgb(0 0 0 / 4%);
 }
 
 :global(html.dark) .login-card {
-  box-shadow:
-    0 1px 0 rgb(255 255 255 / 4%) inset,
-    0 24px 56px -12px rgb(0 0 0 / 55%);
+  box-shadow: none;
 }
 
 .card-brand {
@@ -276,65 +215,70 @@ async function handleLogin() {
   align-items: center;
   justify-content: center;
   gap: 12px;
-  margin-bottom: 30px;
+  margin-bottom: 28px;
   text-align: center;
 }
 
-.logo-badge {
+.logo-mark {
   display: grid;
   place-items: center;
   flex: none;
-  width: 44px;
-  height: 44px;
-  border-radius: 13px;
-  background: linear-gradient(145deg, #1c71ea 0%, #0f56c2 62%, #0d6e6e 100%);
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: var(--xc-primary);
   color: #ffffff;
-  box-shadow: 0 8px 20px -6px rgb(20 100 216 / 45%);
 }
 
-.logo-badge svg {
-  width: 24px;
-  height: 24px;
+:global(html.dark) .logo-mark {
+  color: #0e1714;
 }
 
-.brand-text h1 {
+.logo-mark svg {
+  width: 20px;
+  height: 20px;
+}
+
+.card-brand h1 {
   margin: 0;
-  font-size: 18.5px;
-  line-height: 1.3;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: 18px;
+  line-height: 1.35;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
   color: var(--xc-text);
 }
 
 .login-form :deep(.el-form-item) {
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 
 .login-form :deep(.el-form-item__label) {
   padding-bottom: 6px;
-  line-height: 1.3;
+  line-height: 1.4;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
+  letter-spacing: 0;
   color: var(--xc-text-secondary);
 }
 
 .login-form :deep(.el-input__wrapper) {
   min-height: 44px;
-  padding: 2px 13px;
-  border-radius: 11px;
-  box-shadow: 0 0 0 1px var(--xc-border) inset;
+  padding: 0 12px;
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px var(--el-border-color) inset;
   background-color: var(--xc-card-bg);
-  transition: box-shadow 0.18s ease, background-color 0.18s ease;
+  transition: box-shadow 150ms var(--xc-ease), background-color 150ms var(--xc-ease);
 }
 
 .login-form :deep(.el-input__wrapper:hover) {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--xc-text-muted) 45%, var(--xc-border)) inset;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--xc-text) 24%, transparent) inset;
 }
 
 .login-form :deep(.el-input__wrapper.is-focus) {
   box-shadow:
     0 0 0 1.5px var(--xc-primary) inset,
-    0 0 0 4px var(--xc-primary-soft);
+    0 0 0 3px var(--xc-primary-soft);
 }
 
 .login-form :deep(.el-input__prefix) {
@@ -343,14 +287,14 @@ async function handleLogin() {
 
 .inline-action {
   border: 0;
-  padding: 2px 6px;
+  padding: 2px 8px;
   border-radius: 6px;
   background: transparent;
   color: var(--xc-primary);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.15s ease;
+  transition: background-color 150ms var(--xc-ease);
 }
 
 .inline-action:hover {
@@ -362,64 +306,71 @@ async function handleLogin() {
   height: 44px;
   margin-top: 8px;
   border: 0;
-  border-radius: 11px;
+  border-radius: 8px;
   font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  background: linear-gradient(180deg, #1b6fe8 0%, #1460d1 100%);
-  box-shadow: 0 8px 20px -8px rgb(20 100 216 / 55%);
-  transition: transform 0.14s ease, box-shadow 0.18s ease, filter 0.18s ease;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  background: var(--xc-primary);
+  color: #ffffff;
+  transition: background-color 150ms var(--xc-ease), transform 120ms var(--xc-ease);
 }
 
 .login-submit:hover {
-  filter: brightness(1.04);
-  box-shadow: 0 10px 24px -8px rgb(20 100 216 / 65%);
+  background: var(--xc-primary-hover);
 }
 
 .login-submit:active {
-  transform: translateY(1px);
+  transform: scale(0.985);
+}
+
+:global(html.dark) .login-submit {
+  background: #ededec;
+  color: #141514;
+}
+
+:global(html.dark) .login-submit:hover {
+  background: #ffffff;
 }
 
 .card-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 22px;
+  margin-top: 24px;
   padding-top: 16px;
-  border-top: 1px solid color-mix(in srgb, var(--xc-border) 75%, transparent);
-  font-size: 12.5px;
+  border-top: 1px solid var(--xc-border);
+  font-size: 12px;
   color: var(--xc-text-muted);
 }
 
 .tenant-indicator {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 
 .status-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--xc-positive);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--xc-positive) 18%, transparent);
 }
 
 .tenant-indicator strong {
   color: var(--xc-text);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .switch-btn {
   border: 0;
   padding: 4px 8px;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
   color: var(--xc-text-secondary);
   font: inherit;
   font-weight: 500;
   cursor: pointer;
-  transition: color 0.15s ease, background-color 0.15s ease;
+  transition: color 150ms var(--xc-ease), background-color 150ms var(--xc-ease);
 }
 
 .switch-btn:hover {
@@ -428,15 +379,14 @@ async function handleLogin() {
 }
 
 .login-footnote {
-  margin-top: 20px;
+  margin-top: 16px;
   font-size: 12px;
   color: var(--xc-text-muted);
-  letter-spacing: 0.02em;
 }
 
 .slide-fade-enter-active,
 .slide-fade-leave-active {
-  transition: opacity 0.18s ease, transform 0.18s ease;
+  transition: opacity 180ms var(--xc-ease), transform 180ms var(--xc-ease);
 }
 
 .slide-fade-enter-from,
@@ -448,7 +398,7 @@ async function handleLogin() {
 @keyframes card-enter {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -464,13 +414,12 @@ async function handleLogin() {
 
 @media (max-width: 480px) {
   .login-card {
-    padding: 28px 22px 22px;
-    border-radius: 18px;
+    padding: 24px 20px 20px;
   }
 
   .login-topbar {
-    top: 14px;
-    right: 14px;
+    top: 16px;
+    right: 16px;
   }
 }
 </style>

@@ -189,3 +189,58 @@ export const AUDIT_ACTION_MAP: Record<string, string> = {
   assign_role_permissions: "配置角色权限",
 };
 
+export interface InterestedProductGroup {
+  name: string;
+  specs: string[];
+  shortSpec: string;
+  count: number;
+}
+
+export function parseInterestedProduct(raw: string): { name: string; spec: string } {
+  const text = (raw || "").trim();
+  const m = text.match(/^(.+?)\s*[（(]([^）)]+)[）)]$/);
+  if (!m) {
+    return { name: text, spec: "" };
+  }
+  const name = m[1].trim();
+  const parts = m[2]
+    .split(/\s*·\s*/)
+    .map((s) => s.trim())
+    .filter((s) => s && s.toLowerCase() !== name.toLowerCase());
+  return { name, spec: parts.join(" · ") };
+}
+
+export function cleanInterestedProductLabel(raw: string): string {
+  const { name, spec } = parseInterestedProduct(raw);
+  return spec ? `${name}（${spec}）` : name;
+}
+
+export function groupInterestedProducts(items?: string[] | null): InterestedProductGroup[] {
+  if (!items || !items.length) return [];
+  const map = new Map<string, { name: string; specs: string[]; count: number }>();
+  for (const raw of items) {
+    const { name, spec } = parseInterestedProduct(raw);
+    if (!name) continue;
+    const existing = map.get(name);
+    if (existing) {
+      existing.count += 1;
+      if (spec && !existing.specs.includes(spec)) {
+        existing.specs.push(spec);
+      }
+    } else {
+      map.set(name, { name, specs: spec ? [spec] : [], count: 1 });
+    }
+  }
+  return Array.from(map.values()).map((g) => {
+    const firstSpec = g.specs[0] || "";
+    const shortSpec = g.specs.length === 1 ? firstSpec.split(/\s*·\s*/)[0] || "" : "";
+    return {
+      name: g.name,
+      specs: g.specs,
+      shortSpec,
+      count: g.count,
+    };
+  });
+}
+
+

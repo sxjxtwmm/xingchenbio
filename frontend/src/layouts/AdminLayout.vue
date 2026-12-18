@@ -8,7 +8,22 @@
 
     <aside id="main-navigation" class="admin-aside" ref="sidebar">
       <RouterLink class="brand" to="/dashboard" aria-label="山西星尘生物科技有限公司 首页" @click="closeMobileNav">
-        <span class="brand-mark" aria-hidden="true">✦</span>
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+            <path
+              d="M12 2.5L20 7.1V16.9L12 21.5L4 16.9V7.1L12 2.5Z"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linejoin="round"
+            />
+            <path
+              d="M12 7.5V16.5M12 12C12 9.8 13.8 8.4 16 8.4M12 14C12 12 10.2 10.8 8 10.8"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+            />
+          </svg>
+        </span>
         <span class="brand-copy">
           <span class="brand-name" title="山西星尘生物科技有限公司">山西星尘生物科技有限公司</span>
         </span>
@@ -119,6 +134,8 @@
         <el-button type="primary" :loading="savingPwd" @click="submitChangePassword">确认修改</el-button>
       </template>
     </el-dialog>
+
+    <GlobalWatermark />
   </div>
 </template>
 
@@ -130,6 +147,7 @@ import { useAuthStore } from "@/stores/auth";
 import { useAppStore } from "@/stores/app";
 import { confirmAction } from "@/utils/confirm";
 import ThemeToggle from "@/components/ThemeToggle.vue";
+import GlobalWatermark from "@/components/GlobalWatermark.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -173,7 +191,12 @@ const allMenuGroups: Array<{ title: string; items: NavMenuItem[] }> = [
     items: [
       { path: "/customers", title: "客户管理", icon: "UserFilled" },
       { path: "/follow-ups", title: "客户跟进", icon: "ChatDotRound" },
-      { path: "/suppliers", title: "供应商与报价", icon: "OfficeBuilding" },
+      {
+        path: "/suppliers",
+        title: "供应商与报价",
+        icon: "OfficeBuilding",
+        perms: ["supplier:read", "supplier:write"],
+      },
       { path: "/products", title: "原料商品库", icon: "Goods" },
     ],
   },

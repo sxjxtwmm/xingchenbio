@@ -70,7 +70,11 @@ const routes: RouteRecordRaw[] = [
         path: "suppliers",
         name: "Suppliers",
         component: () => import("@/views/partner/SupplierListView.vue"),
-        meta: { title: "供应商与报价", icon: "OfficeBuilding" },
+        meta: {
+          title: "供应商与报价",
+          icon: "OfficeBuilding",
+          perms: ["supplier:read", "supplier:write"],
+        },
       },
       {
         path: "products",

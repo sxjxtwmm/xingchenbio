@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.schemas.base import AppSchema, PaginationQuery
 
@@ -14,13 +14,20 @@ class PurchaseOrderItemInput(AppSchema):
     sku_id: int
     quote_id: int | None = None
     quantity: Decimal = Field(..., gt=0)
-    unit_price: Decimal = Field(..., ge=0)
+    unit_price: Decimal | None = Field(default=None, ge=0)
+    total_price: Decimal | None = Field(default=None, ge=0)
     remark: str = ""
+
+    @model_validator(mode="after")
+    def _require_price(self) -> "PurchaseOrderItemInput":
+        if self.total_price is None and self.unit_price is None:
+            raise ValueError("采购总价或采购单价至少填写一项")
+        return self
 
 
 class PurchaseOrderCreateSchema(AppSchema):
     supplier_id: int
-    warehouse_id: int = Field(default=0, ge=0)
+    warehouse_id: int = Field(..., gt=0, description="目标入库仓库（必填）")
     shipping_fee: Decimal = Field(default=Decimal("0.00"), ge=0)
     expect_arrive_date: date | None = None
     remark: str = ""
@@ -28,7 +35,7 @@ class PurchaseOrderCreateSchema(AppSchema):
 
 
 class PurchaseOrderUpdateSchema(AppSchema):
-    warehouse_id: int | None = Field(default=None, ge=0)
+    warehouse_id: int | None = Field(default=None, gt=0)
     shipping_fee: Decimal | None = Field(default=None, ge=0)
     expect_arrive_date: date | None = None
     remark: str | None = None
@@ -39,6 +46,9 @@ class PurchaseOrderQuerySchema(PaginationQuery):
     warehouse_id: int | None = None
     employee_id: int | None = None
     status: int | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    overdue_only: bool = False
 
 
 class PurchaseReceiveItemInput(AppSchema):
@@ -50,6 +60,12 @@ class PurchaseReceiveItemInput(AppSchema):
     weight: Decimal = Field(..., gt=0, description="货物重量（必填）")
     production_date: date | None = None
     expire_date: date | None = None
+
+    @model_validator(mode="after")
+    def _check_dates(self) -> "PurchaseReceiveItemInput":
+        if self.production_date and self.expire_date and self.production_date > self.expire_date:
+            raise ValueError("生产日期不能晚于保质期到期日")
+        return self
 
 
 class PurchaseReceiveSchema(AppSchema):

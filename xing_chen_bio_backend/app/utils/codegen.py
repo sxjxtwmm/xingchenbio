@@ -5,7 +5,7 @@ from __future__ import annotations
 import secrets
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 # 统一采用北京时间（UTC+8），避免 00:00-08:00 跨天导致单号日期落后一天
@@ -40,6 +40,57 @@ def generate_doc_no(
     return f"{clean_prefix}{date_part}{suffix}"
 
 
+def allocate_daily_seq(
+    *,
+    company_id: int,
+    inbound_type: str,
+    biz_date_str: str,
+    warehouse_code: str,
+) -> int:
+    """Atomically increment and return daily sequence across SQLite, MySQL, and PostgreSQL."""
+    from app.extensions import db
+    from app.models.inventory import InboundNoSeq
+
+    conditions = (
+        InboundNoSeq.company_id == company_id,
+        InboundNoSeq.inbound_type == inbound_type,
+        InboundNoSeq.biz_date == biz_date_str,
+        InboundNoSeq.warehouse_code == warehouse_code,
+    )
+    updated = db.session.execute(
+        update(InboundNoSeq)
+        .where(*conditions)
+        .values(current_seq=InboundNoSeq.current_seq + 1)
+        .execution_options(synchronize_session=False)
+    )
+    if updated.rowcount == 0:
+        try:
+            with db.session.begin_nested():
+                row = InboundNoSeq(
+                    company_id=company_id,
+                    inbound_type=inbound_type,
+                    biz_date=biz_date_str,
+                    warehouse_code=warehouse_code,
+                    current_seq=1,
+                )
+                db.session.add(row)
+                db.session.flush()
+            return 1
+        except IntegrityError:
+            db.session.execute(
+                update(InboundNoSeq)
+                .where(*conditions)
+                .values(current_seq=InboundNoSeq.current_seq + 1)
+                .execution_options(synchronize_session=False)
+            )
+
+    stmt = select(InboundNoSeq.current_seq).where(*conditions)
+    if db.engine.dialect.name != "sqlite":
+        stmt = stmt.with_for_update()
+    seq_val = db.session.scalar(stmt)
+    return int(seq_val or 1)
+
+
 def next_doc_no(
     *,
     company_id: int,
@@ -55,47 +106,18 @@ def next_doc_no(
     `ORD202612020001`, `PO202612020001`, `DN202612020001`, `PAY202612020001`.
     """
     from app.extensions import db
-    from app.models.inventory import InboundNoSeq
 
     clean_prefix = prefix.strip().upper()
     d = biz_date or today_cn()
     date_str = d.strftime("%Y%m%d")
     seq_type = f"DOC_{clean_prefix}"[:16]
 
-    stmt = select(InboundNoSeq).where(
-        InboundNoSeq.company_id == company_id,
-        InboundNoSeq.inbound_type == seq_type,
-        InboundNoSeq.biz_date == date_str,
-        InboundNoSeq.warehouse_code == "DOC",
+    seq = allocate_daily_seq(
+        company_id=company_id,
+        inbound_type=seq_type,
+        biz_date_str=date_str,
+        warehouse_code="DOC",
     )
-    if db.engine.dialect.name != "sqlite":
-        stmt = stmt.with_for_update()
-
-    row = db.session.scalars(stmt).first()
-    if row is None:
-        try:
-            with db.session.begin_nested():
-                row = InboundNoSeq(
-                    company_id=company_id,
-                    inbound_type=seq_type,
-                    biz_date=date_str,
-                    warehouse_code="DOC",
-                    current_seq=1,
-                )
-                db.session.add(row)
-                db.session.flush()
-            seq = 1
-        except IntegrityError:
-            row = db.session.scalars(stmt).first()
-            assert row is not None
-            row.current_seq = int(row.current_seq) + 1
-            db.session.flush()
-            seq = int(row.current_seq)
-    else:
-        row.current_seq = int(row.current_seq) + 1
-        db.session.flush()
-        seq = int(row.current_seq)
-
     if commit:
         db.session.commit()
     return f"{clean_prefix}{date_str}{seq:0{seq_width}d}"

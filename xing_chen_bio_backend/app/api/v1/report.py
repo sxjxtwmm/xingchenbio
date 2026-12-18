@@ -61,30 +61,75 @@ def sku_velocity():
 @bp.get("/sales-performance/export")
 @require_any_perm("report:read", "finance:read")
 def export_sales_performance():
+    from decimal import Decimal
+
+    start_raw = request.args.get("start_date")
+    end_raw = request.args.get("end_date")
     entity_id = request.args.get("entity_id", type=int)
     taxpayer_type = request.args.get("taxpayer_type") or None
     rows_data = _order_service.get_sales_performance(
         company_id=get_company_id(),
+        start_date=date.fromisoformat(start_raw) if start_raw else None,
+        end_date=date.fromisoformat(end_raw) if end_raw else None,
         entity_id=entity_id,
         taxpayer_type=taxpayer_type,
         ctx=get_context(),
     )
     headers = ["销售ID", "销售姓名", "订单数", "总实付", "退款额", "净销售额", "商品成本", "物流成本", "毛利"]
-    rows = [
-        [
-            r["employee_id"],
-            r["employee_name"] or "未分配",
-            r["order_count"],
-            float(r["gross_amount"]),
-            float(r["refund_amount"]),
-            float(r["net_sales_amount"]),
-            float(r["cost_amount"]),
-            float(r["shipping_cost"]),
-            float(r["gross_profit"]),
-        ]
-        for r in rows_data
+    rows = []
+    tot_orders = 0
+    tot_gross = Decimal("0.00")
+    tot_refund = Decimal("0.00")
+    tot_net = Decimal("0.00")
+    tot_cost = Decimal("0.00")
+    tot_ship = Decimal("0.00")
+    tot_gp = Decimal("0.00")
+    for r in rows_data:
+        oc = int(r["order_count"] or 0)
+        g_amt = Decimal(str(r["gross_amount"]))
+        ref_amt = Decimal(str(r["refund_amount"]))
+        net_amt = Decimal(str(r["net_sales_amount"]))
+        cost_amt = Decimal(str(r["cost_amount"]))
+        ship_amt = Decimal(str(r["shipping_cost"]))
+        gp_amt = Decimal(str(r["gross_profit"]))
+        tot_orders += oc
+        tot_gross += g_amt
+        tot_refund += ref_amt
+        tot_net += net_amt
+        tot_cost += cost_amt
+        tot_ship += ship_amt
+        tot_gp += gp_amt
+        rows.append(
+            [
+                r["employee_id"],
+                r["employee_name"] or "未分配",
+                oc,
+                float(g_amt),
+                float(ref_amt),
+                float(net_amt),
+                float(cost_amt),
+                float(ship_amt),
+                float(gp_amt),
+            ]
+        )
+    summary_row = [
+        "合计",
+        f"共 {len(rows_data)} 人",
+        tot_orders,
+        float(tot_gross),
+        float(tot_refund),
+        float(tot_net),
+        float(tot_cost),
+        float(tot_ship),
+        float(tot_gp),
     ]
-    excel_bytes = export_rows_to_excel_bytes(headers, rows, sheet_title="销售净业绩")
+    excel_bytes = export_rows_to_excel_bytes(
+        headers,
+        rows,
+        sheet_title="销售净业绩",
+        money_cols=(4, 5, 6, 7, 8, 9),
+        summary_row=summary_row,
+    )
     return send_file(
         BytesIO(excel_bytes),
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -96,10 +141,14 @@ def export_sales_performance():
 @bp.get("/customers/<int:customer_id>/statement/export")
 @require_any_perm("report:read", "finance:read", "customer:write")
 def export_customer_statement(customer_id: int):
-    period_label = request.args.get("period", today_business().strftime("%Y-%m"))
+    raw_period = (request.args.get("period") or "").strip()
+    is_all = not raw_period or raw_period.upper() == "ALL"
+    period_label = "全部历史" if is_all else raw_period
+    file_suffix = "ALL" if is_all else raw_period
     customer_name, records = _report_service.build_customer_statement_rows(
         company_id=get_company_id(),
         customer_id=customer_id,
+        period=None if is_all else raw_period,
         ctx=get_context(),
     )
     excel_bytes = render_statement_excel(customer_name, period_label, records)
@@ -107,5 +156,5 @@ def export_customer_statement(customer_id: int):
         BytesIO(excel_bytes),
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         as_attachment=True,
-        download_name=f"statement_{customer_id}_{period_label}.xlsx",
+        download_name=f"statement_{customer_id}_{file_suffix}.xlsx",
     )

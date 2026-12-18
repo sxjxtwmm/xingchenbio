@@ -23,7 +23,15 @@
               <el-option label="已发货" value="SHIPPED" />
               <el-option label="已签收" value="SIGNED" />
             </el-select>
-            <el-button type="primary" @click="searchDeliveries">查询</el-button>
+            <el-button @click="searchDeliveries">查询</el-button>
+            <el-button
+              v-if="deliveryKeyword.trim() || deliveryStatusFilter"
+              link
+              type="info"
+              @click="deliveryKeyword = ''; deliveryStatusFilter = ''; searchDeliveries()"
+            >
+              重置
+            </el-button>
           </div>
         </div>
         <el-table :data="deliveries" v-loading="deliveryLoading" stripe size="small" empty-text="暂无发货单">
@@ -70,12 +78,12 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="135" fixed="right">
+          <el-table-column label="操作" width="140" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openDeliveryDetail(row.id)">详情</el-button>
-              <el-button v-if="row.status !== 'SIGNED'" v-perm="'fulfillment:ship'" link type="success" size="small" @click="signDelivery(row.id)">
+              <el-button v-if="row.status !== 'SIGNED'" v-perm="'fulfillment:ship'" link type="primary" size="small" @click="signDelivery(row.id)">
                 确认签收
               </el-button>
+              <el-button link type="info" size="small" @click="openDeliveryDetail(row.id)">详情</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -114,9 +122,19 @@
               <el-option label="已退款" value="REFUNDED" />
               <el-option label="已拒绝" value="REJECTED" />
             </el-select>
-            <el-button type="primary" @click="searchReturns">查询</el-button>
+            <el-button @click="searchReturns">查询</el-button>
+            <el-button
+              v-if="returnKeyword.trim() || returnStatusFilter"
+              link
+              type="info"
+              @click="returnKeyword = ''; returnStatusFilter = ''; searchReturns()"
+            >
+              重置
+            </el-button>
           </div>
-          <el-button v-perm="'fulfillment:return'" type="primary" @click="openReturnDialog">登记退货入库</el-button>
+          <div class="page-toolbar-actions">
+            <el-button v-perm="'fulfillment:return'" type="primary" icon="Plus" @click="openReturnDialog">登记退货入库</el-button>
+          </div>
         </div>
         <el-table :data="returns" v-loading="returnLoading" stripe size="small" empty-text="暂无退货单">
           <el-table-column prop="return_no" label="退货单号" min-width="155" class-name="mono" />

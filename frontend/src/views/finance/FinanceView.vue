@@ -12,9 +12,12 @@
               style="width: 220px"
               @keyup.enter="searchPayments"
             />
-            <el-button type="primary" @click="searchPayments">查询</el-button>
+            <el-button @click="searchPayments">查询</el-button>
+            <el-button v-if="payKeyword" link type="info" @click="payKeyword = ''; searchPayments()">重置</el-button>
           </div>
-          <el-button v-perm="'finance:write'" type="primary" @click="openPayDialog">登记收款</el-button>
+          <div class="page-toolbar-actions">
+            <el-button v-perm="'finance:write'" type="primary" icon="Plus" @click="openPayDialog">登记收款</el-button>
+          </div>
         </div>
         <el-table :data="payments" v-loading="payLoading" stripe size="small" empty-text="暂无收款记录">
           <el-table-column prop="pay_no" label="支付流水号" min-width="155" class-name="mono" />
@@ -26,7 +29,7 @@
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="收款金额" width="115" align="right">
+          <el-table-column label="收款金额" width="115" align="right" class-name="tabular">
             <template #default="{ row }">{{ formatMoney(row.pay_amount) }}</template>
           </el-table-column>
           <el-table-column label="支付方式" width="130">
@@ -63,9 +66,12 @@
               style="width: 220px"
               @keyup.enter="searchRefunds"
             />
-            <el-button type="primary" @click="searchRefunds">查询</el-button>
+            <el-button @click="searchRefunds">查询</el-button>
+            <el-button v-if="refundKeyword" link type="info" @click="refundKeyword = ''; searchRefunds()">重置</el-button>
           </div>
-          <el-button v-perm="'finance:write'" type="primary" @click="openRefundDialog">登记退款</el-button>
+          <div class="page-toolbar-actions">
+            <el-button v-perm="'finance:write'" type="primary" icon="Plus" @click="openRefundDialog">登记退款</el-button>
+          </div>
         </div>
         <el-table :data="refunds" v-loading="refundLoading" stripe size="small" empty-text="暂无退款记录">
           <el-table-column prop="refund_no" label="退款单号" min-width="155" class-name="mono" />
@@ -77,7 +83,7 @@
           <el-table-column label="关联退货单" min-width="150" class-name="mono">
             <template #default="{ row }">{{ returnNoLabel(row.return_id) }}</template>
           </el-table-column>
-          <el-table-column label="退款金额" width="115" align="right">
+          <el-table-column label="退款金额" width="115" align="right" class-name="tabular">
             <template #default="{ row }">{{ formatMoney(row.refund_amount) }}</template>
           </el-table-column>
           <el-table-column label="状态" width="95">
@@ -119,9 +125,19 @@
               <el-option label="未结算" :value="0" />
               <el-option label="已结算" :value="1" />
             </el-select>
-            <el-button type="primary" @click="searchBrushCosts">查询</el-button>
+            <el-button @click="searchBrushCosts">查询</el-button>
+            <el-button
+              v-if="brushStatusFilter !== undefined"
+              link
+              type="info"
+              @click="brushStatusFilter = undefined; searchBrushCosts()"
+            >
+              重置
+            </el-button>
           </div>
-          <el-button v-perm="'finance:write'" type="primary" @click="openBrushDialog">录入刷单费用</el-button>
+          <div class="page-toolbar-actions">
+            <el-button v-perm="'finance:write'" type="primary" icon="Plus" @click="openBrushDialog">录入刷单费用</el-button>
+          </div>
         </div>
         <el-table :data="brushCosts" v-loading="brushLoading" stripe size="small" empty-text="暂无刷单费用记录">
           <el-table-column label="关联订单" min-width="180" show-overflow-tooltip>
@@ -129,16 +145,16 @@
               <span class="mono">{{ orderNoLabel(row.order_id) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="垫付本金" width="110" align="right">
+          <el-table-column label="垫付本金" width="110" align="right" class-name="tabular">
             <template #default="{ row }">{{ formatMoney(row.principal_amount) }}</template>
           </el-table-column>
-          <el-table-column label="佣金" width="100" align="right">
+          <el-table-column label="佣金" width="100" align="right" class-name="tabular">
             <template #default="{ row }">{{ formatMoney(row.commission_amount) }}</template>
           </el-table-column>
-          <el-table-column label="空包费" width="100" align="right">
+          <el-table-column label="空包费" width="100" align="right" class-name="tabular">
             <template #default="{ row }">{{ formatMoney(row.shipping_cost) }}</template>
           </el-table-column>
-          <el-table-column label="总费用" width="115" align="right">
+          <el-table-column label="总费用" width="115" align="right" class-name="tabular">
             <template #default="{ row }">
               <strong>{{ formatMoney(row.total_cost) }}</strong>
             </template>
@@ -152,7 +168,7 @@
           </el-table-column>
           <el-table-column label="操作" width="95" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="row.pay_status === 0" v-perm="'finance:write'" link type="success" size="small" @click="settleBrush(row.id)">
+              <el-button v-if="row.pay_status === 0" v-perm="'finance:write'" link type="primary" size="small" @click="settleBrush(row.id)">
                 确认结算
               </el-button>
             </template>

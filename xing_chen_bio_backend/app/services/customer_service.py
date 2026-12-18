@@ -150,22 +150,25 @@ class CustomerService:
             Customer.is_public_pool == 1,
             Customer.customer_type == int(CustomerType.PUBLIC_POOL),
         ]
+        non_public_cond = or_(Customer.is_public_pool == 0, Customer.is_public_pool.is_(None))
         if shop_ids:
             rel_subq = select(CustomerShopRel.customer_id).where(
                 CustomerShopRel.company_id == company_id,
                 CustomerShopRel.shop_id.in_(shop_ids),
             )
             conditions.append(
-                (Customer.is_public_pool == 0)
+                non_public_cond
                 & (
                     Customer.owner_shop_id.in_(shop_ids)
-                    | (Customer.owner_shop_id.is_(None) & Customer.id.in_(rel_subq))
+                    | (
+                        Customer.owner_shop_id.is_(None)
+                        & Customer.owner_employee_id.is_(None)
+                        & Customer.id.in_(rel_subq)
+                    )
                 )
             )
         if ctx is not None and ctx.employee_id is not None:
-            conditions.append(
-                (Customer.is_public_pool == 0) & (Customer.owner_employee_id == ctx.employee_id)
-            )
+            conditions.append(non_public_cond & (Customer.owner_employee_id == ctx.employee_id))
         return stmt.where(or_(*conditions))
 
     @classmethod
@@ -179,7 +182,7 @@ class CustomerService:
             return
         if ctx is not None and ctx.employee_id is not None and customer.owner_employee_id == ctx.employee_id:
             return
-        if customer.owner_shop_id is None and shop_ids:
+        if customer.owner_shop_id is None and customer.owner_employee_id is None and shop_ids:
             linked = db.session.scalar(
                 select(CustomerShopRel.id).where(
                     CustomerShopRel.company_id == company_id,
@@ -289,7 +292,10 @@ class CustomerService:
             d["follow_stage"] = stage_val
             next_at = c.next_follow_at.replace(tzinfo=None) if c.next_follow_at else None
             is_overdue = bool(
-                next_at is not None and next_at < now_naive and stage_val not in closed_stages
+                not cls._is_public_customer(c)
+                and next_at is not None
+                and next_at < now_naive
+                and stage_val not in closed_stages
             )
             overdue_days = max((now_naive.date() - next_at.date()).days, 0) if is_overdue and next_at else 0
             if is_overdue and overdue_days == 0:
@@ -392,6 +398,18 @@ class CustomerService:
             db.session.add(contact)
             contacts.append(contact)
 
+        AuthService.record_audit(
+            company_id=company_id,
+            module="partner",
+            action="create_customer",
+            biz_id=customer.id,
+            detail={
+                "customer_name": customer.customer_name,
+                "owner_shop_id": owner_shop_id,
+                "owner_employee_id": owner_employee_id,
+                "is_public_pool": is_public,
+            },
+        )
         db.session.commit()
         data = self._enrich_customer_dicts(company_id=company_id, customers=[customer])[0]
         data["contacts"] = [c.to_dict() for c in contacts]
@@ -536,19 +554,18 @@ class CustomerService:
                 )
             else:
                 stmt = stmt.where(Customer.customer_type == query.customer_type)
-        if query.pool_scope:
-            scope_u = query.pool_scope.strip().upper()
-            if scope_u == "PUBLIC":
-                stmt = stmt.where(
-                    (Customer.is_public_pool == 1)
-                    | (Customer.customer_type == int(CustomerType.PUBLIC_POOL))
-                )
-            elif scope_u == "PRIVATE":
-                stmt = stmt.where(
-                    Customer.is_public_pool == 0,
-                    Customer.customer_type != int(CustomerType.PUBLIC_POOL),
-                )
-        if query.owner_shop_id is not None:
+        scope_u = (query.pool_scope or "").strip().upper()
+        if scope_u == "PUBLIC":
+            stmt = stmt.where(
+                (Customer.is_public_pool == 1)
+                | (Customer.customer_type == int(CustomerType.PUBLIC_POOL))
+            )
+        elif scope_u == "PRIVATE":
+            stmt = stmt.where(
+                or_(Customer.is_public_pool == 0, Customer.is_public_pool.is_(None)),
+                Customer.customer_type != int(CustomerType.PUBLIC_POOL),
+            )
+        if query.owner_shop_id is not None and scope_u != "PUBLIC":
             stmt = stmt.where(Customer.owner_shop_id == query.owner_shop_id)
         if query.level:
             stmt = stmt.where(Customer.level == query.level)
@@ -749,6 +766,9 @@ class CustomerService:
             raise BusinessError("该客户不属于公海客户，无需认领")
 
         active_shop_ids = self._resolve_user_shop_ids(company_id, resolved_ctx)
+        if not self._can_view_all_customers(resolved_ctx) and not active_shop_ids:
+            raise PermissionDeniedError("当前员工未归属任何店铺，不可认领公海客户，请联系管理员分配归属店铺")
+
         target_shop_id: int | None = None
         if payload.shop_id is not None:
             shop = db.session.scalars(
@@ -760,19 +780,20 @@ class CustomerService:
             ).first()
             if shop is None:
                 raise NotFoundError("所选归属店铺不存在")
-            if (
-                not self._can_view_all_customers(resolved_ctx)
-                and active_shop_ids
-                and shop.id not in active_shop_ids
-            ):
+            if not self._can_view_all_customers(resolved_ctx) and shop.id not in active_shop_ids:
                 raise PermissionDeniedError("只能将公海客户认领到当前账号所属的店铺")
             target_shop_id = shop.id
         elif active_shop_ids:
             target_shop_id = active_shop_ids[0]
 
+        if target_shop_id is None:
+            raise BusinessError("请选择要认领归属的店铺")
+
+        owner_emp_id = resolved_ctx.employee_id if resolved_ctx else None
+
         customer.is_public_pool = 0
         customer.owner_shop_id = target_shop_id
-        customer.owner_employee_id = resolved_ctx.employee_id if resolved_ctx else None
+        customer.owner_employee_id = owner_emp_id
         if int(customer.customer_type or 0) == int(CustomerType.PUBLIC_POOL):
             if payload.customer_type and payload.customer_type != CustomerType.PUBLIC_POOL:
                 customer.customer_type = int(payload.customer_type)
@@ -911,6 +932,33 @@ class CustomerService:
         if rec is None:
             raise NotFoundError("跟进记录不存在")
         rec.soft_delete()
+        db.session.flush()
+
+        # Recompute Customer's last_follow_at / next_follow_at / follow_stage from remaining records
+        customer = self.customer_repo.get_by_id(rec.customer_id, company_id=company_id)
+        if customer is not None:
+            latest = db.session.scalars(
+                select(CustomerFollowUp)
+                .where(
+                    CustomerFollowUp.company_id == company_id,
+                    CustomerFollowUp.customer_id == customer.id,
+                    CustomerFollowUp.deleted_at == DELETED_AT_ZERO,
+                )
+                .order_by(CustomerFollowUp.created_at.desc(), CustomerFollowUp.id.desc())
+                .limit(1)
+            ).first()
+            if latest is not None:
+                customer.last_follow_at = self._strip_tz(latest.created_at)
+                customer.follow_stage = latest.stage
+                if latest.stage in (CustomerFollowStage.WON.value, CustomerFollowStage.LOST.value):
+                    customer.next_follow_at = None
+                else:
+                    customer.next_follow_at = self._strip_tz(latest.next_follow_at)
+            else:
+                customer.last_follow_at = None
+                customer.next_follow_at = None
+                customer.follow_stage = CustomerFollowStage.LEAD.value
+
         db.session.commit()
 
     def _enrich_follow_ups(
@@ -945,6 +993,20 @@ class CustomerService:
                 ).all()
             }
 
+        latest_fu_id_map: dict[int, int] = {
+            int(cid): int(max_id)
+            for cid, max_id in db.session.execute(
+                select(CustomerFollowUp.customer_id, func.max(CustomerFollowUp.id))
+                .where(
+                    CustomerFollowUp.company_id == company_id,
+                    CustomerFollowUp.customer_id.in_(cust_ids),
+                    CustomerFollowUp.deleted_at == DELETED_AT_ZERO,
+                )
+                .group_by(CustomerFollowUp.customer_id)
+            ).all()
+            if cid is not None and max_id is not None
+        }
+        closed_stages = {CustomerFollowStage.WON.value, CustomerFollowStage.LOST.value}
         now_naive = business_now().replace(tzinfo=None)
         result: list[dict[str, Any]] = []
         for r in records:
@@ -961,10 +1023,15 @@ class CustomerService:
                 shop_map.get(int(r.shop_id), "") if r.shop_id is not None else ""
             )
             next_at = self._strip_tz(r.next_follow_at)
+            cust_stage = (cust.follow_stage if cust else None) or CustomerFollowStage.LEAD.value
+            is_latest_for_customer = latest_fu_id_map.get(int(r.customer_id)) == int(r.id)
             d["is_next_overdue"] = bool(
-                next_at is not None
+                cust is not None
+                and not self._is_public_customer(cust)
+                and is_latest_for_customer
+                and cust_stage not in closed_stages
+                and next_at is not None
                 and next_at < now_naive
-                and r.stage not in (CustomerFollowStage.WON.value, CustomerFollowStage.LOST.value)
             )
             result.append(d)
         return result
@@ -1203,13 +1270,61 @@ class CustomerService:
         overdue_by_emp: dict[int, int] = {}
         new_cust_by_emp: dict[int, int] = {}
 
+        # Attribute newly created customers to their original creator (via AuditLog) so
+        # releasing a customer to the public pool or transferring ownership never zeroes out
+        # or misattributes the creator's new_customer_count.
+        new_cust_ids = [
+            int(c.id)
+            for c in visible_customers
+            if c.created_at and dt_start <= self._strip_tz(c.created_at) <= dt_end  # type: ignore[operator]
+        ]
+        creator_by_cust: dict[int, int] = {}
+        if new_cust_ids:
+            biz_id_strs = [str(cid) for cid in new_cust_ids]
+            create_logs = db.session.scalars(
+                select(AuditLog).where(
+                    AuditLog.company_id == company_id,
+                    AuditLog.module == "partner",
+                    AuditLog.action.in_(["create_customer", "release_customer_to_pool"]),
+                    AuditLog.biz_id.in_(biz_id_strs),
+                ).order_by(AuditLog.id.asc())
+            ).all()
+            release_fallback_by_cust: dict[int, int] = {}
+            for lg in create_logs:
+                try:
+                    cid = int(lg.biz_id)
+                except (TypeError, ValueError):
+                    continue
+                if lg.action == "create_customer" and lg.operator_id is not None:
+                    creator_by_cust.setdefault(cid, int(lg.operator_id))
+                elif lg.action == "release_customer_to_pool":
+                    emp_fallback: int | None = None
+                    if lg.detail_json:
+                        try:
+                            parsed = json.loads(lg.detail_json)
+                            if isinstance(parsed, dict) and parsed.get("prev_owner_employee_id"):
+                                emp_fallback = int(parsed["prev_owner_employee_id"])
+                        except Exception:
+                            pass
+                    if emp_fallback is None and lg.operator_id is not None:
+                        emp_fallback = int(lg.operator_id)
+                    if emp_fallback is not None:
+                        release_fallback_by_cust.setdefault(cid, emp_fallback)
+            for cid, fallback_eid in release_fallback_by_cust.items():
+                creator_by_cust.setdefault(cid, fallback_eid)
+
         for c in visible_customers:
             stage_val = c.follow_stage or CustomerFollowStage.LEAD.value
             if c.created_at and dt_start <= self._strip_tz(c.created_at) <= dt_end:  # type: ignore[operator]
                 new_customers_total += 1
-                if c.owner_employee_id is not None:
-                    eid = int(c.owner_employee_id)
-                    new_cust_by_emp[eid] = new_cust_by_emp.get(eid, 0) + 1
+                creator_eid = creator_by_cust.get(int(c.id))
+                if creator_eid is None and c.owner_employee_id is not None:
+                    creator_eid = int(c.owner_employee_id)
+                if creator_eid is not None:
+                    new_cust_by_emp[creator_eid] = new_cust_by_emp.get(creator_eid, 0) + 1
+            # Public pool customers have no active owner; exclude from private follow-up KPIs
+            if self._is_public_customer(c):
+                continue
             if stage_val in closed_stages:
                 continue
             next_at = self._strip_tz(c.next_follow_at)
@@ -1270,8 +1385,8 @@ class CustomerService:
                     "follow_up_count": 0,
                     "touched_customer_ids": set(),
                     "new_customer_count": new_cust_by_emp.get(eid, 0),
-                    "quoted_or_sampling_count": 0,
-                    "won_count": 0,
+                    "quoted_or_sampling_customer_ids": set(),
+                    "won_customer_ids": set(),
                     "release_count": 0,
                     "claim_count": 0,
                     "overdue_customer_count": overdue_by_emp.get(eid, 0),
@@ -1309,9 +1424,9 @@ class CustomerService:
             st["follow_up_count"] += 1
             st["touched_customer_ids"].add(int(r.customer_id))
             if r.stage in (CustomerFollowStage.QUOTED.value, CustomerFollowStage.SAMPLING.value):
-                st["quoted_or_sampling_count"] += 1
+                st["quoted_or_sampling_customer_ids"].add(int(r.customer_id))
             if r.stage == CustomerFollowStage.WON.value:
-                st["won_count"] += 1
+                st["won_customer_ids"].add(int(r.customer_id))
             ts = self._strip_tz(r.created_at)
             if ts is not None and (st["last_follow_at"] is None or ts > st["last_follow_at"]):
                 st["last_follow_at"] = ts
@@ -1319,6 +1434,23 @@ class CustomerService:
         for lg in pool_audits:
             if lg.operator_id is None:
                 continue
+            if shop_id is not None:
+                audit_shop_id: int | None = None
+                if lg.detail_json:
+                    try:
+                        parsed = json.loads(lg.detail_json)
+                        if isinstance(parsed, dict):
+                            raw_sid = (
+                                parsed.get("owner_shop_id")
+                                if lg.action == "claim_customer_from_pool"
+                                else parsed.get("prev_owner_shop_id")
+                            )
+                            if raw_sid is not None:
+                                audit_shop_id = int(raw_sid)
+                    except Exception:
+                        audit_shop_id = None
+                if audit_shop_id != shop_id:
+                    continue
             eid = int(lg.operator_id)
             if not can_all and resolved_ctx and eid != resolved_ctx.employee_id:
                 continue
@@ -1345,8 +1477,8 @@ class CustomerService:
                     "follow_up_count": st["follow_up_count"],
                     "touched_customer_count": len(st["touched_customer_ids"]),
                     "new_customer_count": st["new_customer_count"],
-                    "quoted_or_sampling_count": st["quoted_or_sampling_count"],
-                    "won_count": st["won_count"],
+                    "quoted_or_sampling_count": len(st["quoted_or_sampling_customer_ids"]),
+                    "won_count": len(st["won_customer_ids"]),
                     "release_count": st["release_count"],
                     "claim_count": st["claim_count"],
                     "overdue_customer_count": st["overdue_customer_count"],
@@ -1764,6 +1896,10 @@ class CustomerService:
         return sup.to_dict()
 
     def delete_supplier(self, *, company_id: int, supplier_id: int) -> None:
+        from app.core.constants import PurchaseStatus
+        from app.models.inventory import InventoryBatch
+        from app.models.purchase import PurchaseOrder
+
         sup = db.session.scalars(
             select(Supplier).where(
                 Supplier.id == supplier_id,
@@ -1773,8 +1909,41 @@ class CustomerService:
         ).first()
         if sup is None:
             raise NotFoundError("租户私有供应商不存在（全局共享供应商禁止跨租户删除）")
+
+        remaining_stock = db.session.scalar(
+            select(func.coalesce(func.sum(InventoryBatch.stock_qty), 0)).where(
+                InventoryBatch.company_id == company_id,
+                InventoryBatch.supplier_id == supplier_id,
+                InventoryBatch.deleted_at == DELETED_AT_ZERO,
+            )
+        )
+        if Decimal(remaining_stock or 0) > 0:
+            raise BusinessError(
+                f"该供应商仍有在库批次库存（{Decimal(remaining_stock):.2f}），请先出库或报废清零后再删除"
+            )
+
+        open_po_cnt = db.session.scalar(
+            select(func.count(PurchaseOrder.id)).where(
+                PurchaseOrder.company_id == company_id,
+                PurchaseOrder.supplier_id == supplier_id,
+                PurchaseOrder.deleted_at == DELETED_AT_ZERO,
+                PurchaseOrder.status.in_(
+                    (PurchaseStatus.PENDING_INBOUND.value, PurchaseStatus.PARTIAL_INBOUND.value)
+                ),
+            )
+        )
+        if open_po_cnt:
+            raise BusinessError("该供应商存在未完成入库的在途采购单，请先收货完结或取消采购单后再删除")
+
         sup.status = 0
         sup.soft_delete()
+        AuthService.record_audit(
+            company_id=company_id,
+            module="partner",
+            action="delete_supplier",
+            biz_id=sup.id,
+            detail={"supplier_code": sup.supplier_code, "supplier_name": sup.supplier_name},
+        )
         db.session.commit()
 
     def create_supplier_quote(

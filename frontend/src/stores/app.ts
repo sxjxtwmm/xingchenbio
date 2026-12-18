@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { orgApi } from "@/api/org";
 import { partnerApi } from "@/api/partner";
 import { productApi } from "@/api/product";
+import { useAuthStore } from "@/stores/auth";
 import type {
   Customer,
   Employee,
@@ -133,6 +134,15 @@ export const useAppStore = defineStore("app", () => {
   }
 
   async function loadBaseOptions() {
+    const authStore = useAuthStore();
+    const canLoadSuppliers = authStore.hasAnyPerm([
+      "supplier:read",
+      "supplier:write",
+      "purchase:read",
+      "purchase:write",
+      "inventory:write",
+      "fulfillment:ship",
+    ]);
     const [entityList, shopList, whList, empList, customerRes, supplierRes, skuList] =
       await Promise.all([
         orgApi.listEntities().catch(() => [] as LegalEntity[]),
@@ -140,7 +150,9 @@ export const useAppStore = defineStore("app", () => {
         orgApi.listWarehouses().catch(() => [] as Warehouse[]),
         orgApi.listEmployees().catch(() => [] as Employee[]),
         partnerApi.listCustomers({ page: 1, page_size: 100 }).catch(() => ({ items: [] as Customer[] })),
-        partnerApi.listSuppliers({ page: 1, page_size: 100 }).catch(() => ({ items: [] as Supplier[] })),
+        canLoadSuppliers
+          ? partnerApi.listSuppliers({ page: 1, page_size: 100 }).catch(() => ({ items: [] as Supplier[] }))
+          : Promise.resolve({ items: [] as Supplier[] }),
         productApi.listSkuCostCatalog().catch(() => [] as SkuCostItem[]),
       ]);
     entities.value = entityList;

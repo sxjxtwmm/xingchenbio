@@ -303,6 +303,8 @@ def export_monthly_statement(statement_id: int):
         {
             "order_no": r["order_no"],
             "order_date": r["order_date"],
+            "order_amount": float(r["pay_amount"]),
+            "refund_amount": float(r["refund_amount"]),
             "receivable_amount": float(r["receivable_amount"]),
             "paid_amount": float(r["paid_amount"]),
             "unpaid_amount": float(r["unpaid_amount"]),

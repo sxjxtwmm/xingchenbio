@@ -7,7 +7,9 @@
           <div class="page-toolbar-left">
             <el-button @click="loadRbac">刷新</el-button>
           </div>
-          <el-button type="primary" @click="openCreateUser">新建登录账号</el-button>
+          <div class="page-toolbar-actions">
+            <el-button type="primary" icon="Plus" @click="openCreateUser">新建登录账号</el-button>
+          </div>
         </div>
         <el-table :data="users" v-loading="loading" stripe size="small" empty-text="暂无登录账号">
           <el-table-column prop="id" label="ID" width="65" />
@@ -47,12 +49,13 @@
           <el-table-column label="最近登录" width="160">
             <template #default="{ row }">{{ formatDateTime(row.last_login_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="215" fixed="right">
+          <el-table-column label="操作" width="220" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openEditUser(row)">编辑/改密</el-button>
               <el-button v-if="!row.is_super_admin" link type="primary" size="small" @click="openAssignRoles(row)">
                 分配角色
               </el-button>
+              <el-button link type="info" size="small" @click="openEditUser(row)">编辑/改密</el-button>
+              <span v-if="!row.is_super_admin" class="action-sep" aria-hidden="true" />
               <el-button v-if="!row.is_super_admin" link type="danger" size="small" @click="removeUser(row.id)">
                 删除
               </el-button>
@@ -66,9 +69,11 @@
         <div class="page-toolbar">
           <div class="page-toolbar-left">
             <el-button @click="loadRbac">刷新</el-button>
-            <el-button :loading="seedingRoles" @click="seedPresets">初始化预设岗位角色</el-button>
           </div>
-          <el-button type="primary" @click="openCreateRole">新建角色</el-button>
+          <div class="page-toolbar-actions">
+            <el-button :loading="seedingRoles" @click="seedPresets">初始化预设岗位角色</el-button>
+            <el-button type="primary" icon="Plus" @click="openCreateRole">新建角色</el-button>
+          </div>
         </div>
         <el-table :data="roles" v-loading="loading" stripe size="small" empty-text="暂无角色">
           <el-table-column prop="id" label="ID" width="65" />
@@ -89,10 +94,11 @@
           <el-table-column prop="remark" label="备注" min-width="150" show-overflow-tooltip>
             <template #default="{ row }">{{ row.remark || "-" }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="205" fixed="right">
+          <el-table-column label="操作" width="210" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openEditRole(row)">编辑</el-button>
-              <el-button link type="success" size="small" @click="openAssignPerms(row)">配置权限</el-button>
+              <el-button link type="primary" size="small" @click="openAssignPerms(row)">配置权限</el-button>
+              <el-button link type="info" size="small" @click="openEditRole(row)">编辑</el-button>
+              <span class="action-sep" aria-hidden="true" />
               <el-button link type="danger" size="small" @click="removeRole(row.id)">删除</el-button>
             </template>
           </el-table-column>
@@ -119,9 +125,19 @@
               style="width: 210px"
               @keyup.enter="searchAudits"
             />
-            <el-button type="primary" @click="searchAudits">查询</el-button>
+            <el-button @click="searchAudits">查询</el-button>
+            <el-button
+              v-if="auditModuleFilter || auditActionFilter"
+              link
+              type="info"
+              @click="auditModuleFilter = ''; auditActionFilter = ''; searchAudits()"
+            >
+              重置
+            </el-button>
           </div>
-          <el-button @click="loadAudits">刷新</el-button>
+          <div class="page-toolbar-actions">
+            <el-button @click="loadAudits">刷新</el-button>
+          </div>
         </div>
         <el-table :data="audits" v-loading="auditLoading" stripe size="small" empty-text="暂无审计日志">
           <el-table-column prop="id" label="ID" width="70" />

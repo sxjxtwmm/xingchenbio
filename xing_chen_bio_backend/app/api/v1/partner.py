@@ -304,7 +304,14 @@ def create_supplier():
 
 
 @bp.get("/suppliers")
-@require_auth
+@require_any_perm(
+    "supplier:read",
+    "supplier:write",
+    "purchase:read",
+    "purchase:write",
+    "inventory:write",
+    "fulfillment:ship",
+)
 @validate_query(SupplierQuerySchema)
 def list_suppliers():
     query: SupplierQuerySchema = g.query
@@ -313,7 +320,14 @@ def list_suppliers():
 
 
 @bp.get("/suppliers/<int:supplier_id>")
-@require_auth
+@require_any_perm(
+    "supplier:read",
+    "supplier:write",
+    "purchase:read",
+    "purchase:write",
+    "inventory:write",
+    "fulfillment:ship",
+)
 def get_supplier(supplier_id: int):
     return ok(_service.get_supplier_detail(company_id=get_company_id(), supplier_id=supplier_id))
 
@@ -349,7 +363,14 @@ def add_supplier_contact(supplier_id: int):
 
 
 @bp.get("/suppliers/<int:supplier_id>/contacts")
-@require_auth
+@require_any_perm(
+    "supplier:read",
+    "supplier:write",
+    "purchase:read",
+    "purchase:write",
+    "inventory:write",
+    "fulfillment:ship",
+)
 def list_supplier_contacts(supplier_id: int):
     data = _service.list_contacts(
         company_id=get_company_id(),

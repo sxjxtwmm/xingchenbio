@@ -21,9 +21,19 @@
               <el-option label="一般纳税人" value="GENERAL" />
               <el-option label="小规模" value="SMALL_SCALE" />
             </el-select>
-            <el-button type="primary" @click="searchSuppliers">查询</el-button>
+            <el-button @click="searchSuppliers">查询</el-button>
+            <el-button
+              v-if="keyword || taxpayerFilter"
+              link
+              type="info"
+              @click="keyword = ''; taxpayerFilter = ''; searchSuppliers()"
+            >
+              重置
+            </el-button>
           </div>
-          <el-button v-perm="'supplier:write'" type="primary" @click="openCreateSupplier">新增供应商</el-button>
+          <div class="page-toolbar-actions">
+            <el-button v-perm="'supplier:write'" type="primary" icon="Plus" @click="openCreateSupplier">新增供应商</el-button>
+          </div>
         </div>
 
         <el-table :data="suppliers" v-loading="loadingSuppliers" stripe size="small" empty-text="暂无供应商档案">
@@ -55,10 +65,11 @@
           <el-table-column prop="contact_phone" label="联系电话" width="130" />
           <el-table-column prop="bank_name" label="开户行" width="150" show-overflow-tooltip />
           <el-table-column prop="credit_code" label="信用代码" width="160" class-name="mono" />
-          <el-table-column label="操作" width="180" fixed="right">
+          <el-table-column label="操作" width="185" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openSupplierContacts(row)">多联系人</el-button>
               <el-button v-perm="'supplier:write'" link type="primary" size="small" @click="openEditSupplier(row)">编辑</el-button>
+              <el-button link type="info" size="small" @click="openSupplierContacts(row)">多联系人</el-button>
+              <span v-perm="'supplier:write'" class="action-sep" aria-hidden="true" />
               <el-button v-perm="'supplier:write'" link type="danger" size="small" @click="removeSupplier(row.id)">删除</el-button>
             </template>
           </el-table-column>
@@ -115,9 +126,19 @@
               />
             </el-select>
             <el-checkbox v-model="activeOnly" @change="searchQuotes">仅看当前有效报价</el-checkbox>
-            <el-button type="primary" @click="searchQuotes">查询</el-button>
+            <el-button @click="searchQuotes">查询</el-button>
+            <el-button
+              v-if="quoteKeyword || quoteSupplierFilter !== undefined || quoteSkuFilter !== undefined || !activeOnly"
+              link
+              type="info"
+              @click="quoteKeyword = ''; quoteSupplierFilter = undefined; quoteSkuFilter = undefined; activeOnly = true; searchQuotes()"
+            >
+              重置
+            </el-button>
           </div>
-          <el-button v-perm="'supplier:write'" type="primary" @click="openQuoteDialog">登记供应商报价</el-button>
+          <div class="page-toolbar-actions">
+            <el-button v-perm="'supplier:write'" type="primary" icon="Plus" @click="openQuoteDialog">登记供应商报价</el-button>
+          </div>
         </div>
 
         <el-table :data="quotes" v-loading="loadingQuotes" stripe size="small" empty-text="暂无供应商报价">
@@ -128,13 +149,13 @@
           <el-table-column label="原料 / SKU" min-width="190" show-overflow-tooltip>
             <template #default="{ row }">{{ appStore.skuLabel(row.sku_id) }}</template>
           </el-table-column>
-          <el-table-column label="报价单价" width="110" align="right">
+          <el-table-column label="报价单价" width="110" align="right" class-name="tabular">
             <template #default="{ row }">{{ formatMoney(row.quote_price) }}</template>
           </el-table-column>
           <el-table-column label="含税" width="70">
             <template #default="{ row }">{{ row.is_tax_included === 1 ? "含税" : "不含" }}</template>
           </el-table-column>
-          <el-table-column prop="min_order_qty" label="MOQ" width="80" align="right" />
+          <el-table-column prop="min_order_qty" label="MOQ" width="80" align="right" class-name="tabular" />
           <el-table-column prop="valid_start_date" label="生效日" width="105" />
           <el-table-column prop="valid_end_date" label="截止日" width="105">
             <template #default="{ row }">{{ row.valid_end_date || "长期有效" }}</template>
@@ -149,11 +170,12 @@
           <el-table-column prop="remark" label="备注" min-width="120" show-overflow-tooltip>
             <template #default="{ row }">{{ row.remark || "-" }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="115" fixed="right">
+          <el-table-column label="操作" width="120" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="row.status === 1" v-perm="'supplier:write'" link type="primary" size="small" @click="openEditQuote(row)">
+              <el-button v-if="row.status === 1" v-perm="'supplier:write'" link type="info" size="small" @click="openEditQuote(row)">
                 编辑
               </el-button>
+              <span v-if="row.status === 1" v-perm="'supplier:write'" class="action-sep" aria-hidden="true" />
               <el-button v-if="row.status === 1" v-perm="'supplier:write'" link type="danger" size="small" @click="voidQuote(row.id)">
                 作废
               </el-button>

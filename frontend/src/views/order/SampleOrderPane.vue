@@ -22,11 +22,21 @@
           <el-option label="已完成" value="FINISHED" />
           <el-option label="已取消" value="CANCELLED" />
         </el-select>
-        <el-button type="primary" @click="searchSamples">查询</el-button>
+        <el-button @click="searchSamples">查询</el-button>
+        <el-button
+          v-if="sampleKeyword.trim() || sampleStatusFilter"
+          link
+          type="info"
+          @click="sampleKeyword = ''; sampleStatusFilter = ''; searchSamples()"
+        >
+          重置
+        </el-button>
       </div>
-      <el-button v-perm="'fulfillment:sample'" type="primary" @click="openSampleDialog">
-        新建打样申请
-      </el-button>
+      <div class="page-toolbar-actions">
+        <el-button v-perm="'fulfillment:sample'" type="primary" icon="Plus" @click="openSampleDialog">
+          新建打样申请
+        </el-button>
+      </div>
     </div>
 
     <el-table :data="samples" v-loading="sampleLoading" stripe size="small" empty-text="暂无打样申请">
@@ -56,9 +66,8 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="180" fixed="right">
+      <el-table-column label="操作" width="185" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" size="small" @click="openSampleDetail(row.id)">详情</el-button>
           <el-button
             v-if="row.status === 'INIT'"
             v-perm="'fulfillment:sample'"
@@ -73,22 +82,25 @@
             v-if="row.status === 'SHIPPED'"
             v-perm="'fulfillment:sample'"
             link
-            type="success"
+            type="primary"
             size="small"
             @click="setSampleStatus(row.id, 'FINISHED')"
           >
             完成
           </el-button>
-          <el-button
-            v-if="['INIT', 'PROCESSING', 'SHIPPED'].includes(row.status)"
-            v-perm="'fulfillment:sample'"
-            link
-            type="danger"
-            size="small"
-            @click="cancelSample(row)"
-          >
-            取消
-          </el-button>
+          <el-button link type="info" size="small" @click="openSampleDetail(row.id)">详情</el-button>
+          <template v-if="['INIT', 'PROCESSING', 'SHIPPED'].includes(row.status)">
+            <span class="action-sep" aria-hidden="true" />
+            <el-button
+              v-perm="'fulfillment:sample'"
+              link
+              type="danger"
+              size="small"
+              @click="cancelSample(row)"
+            >
+              取消
+            </el-button>
+          </template>
         </template>
       </el-table-column>
     </el-table>
@@ -119,10 +131,28 @@
               <CustomerPicker
                 v-model="sampleForm.customer_id"
                 placeholder="点击分页搜索选择客户"
+                @change="onSampleCustomerChange"
               />
             </el-form-item>
           </el-col>
         </el-row>
+
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="收货人">
+              <el-input v-model="sampleForm.consignee" placeholder="选填，选择客户后可自动带出" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="收货电话">
+              <el-input v-model="sampleForm.consignee_phone" placeholder="选填" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+
+        <el-form-item label="收货地址">
+          <AddressInput v-model="sampleForm.consignee_address" layout="inline" />
+        </el-form-item>
 
         <el-row :gutter="12">
           <el-col :span="12">
@@ -265,7 +295,11 @@
             {{ appStore.shopName(activeSample.shop_id, activeSample.shop_name) }}
           </el-descriptions-item>
           <el-descriptions-item label="样品费合计">{{ formatMoney(activeSample.sample_fee) }}</el-descriptions-item>
+          <el-descriptions-item label="收货人 / 电话">
+            {{ activeSample.consignee || "-" }} {{ activeSample.consignee_phone || "" }}
+          </el-descriptions-item>
           <el-descriptions-item label="快递单号">{{ activeSample.tracking_no || "-" }}</el-descriptions-item>
+          <el-descriptions-item label="收货地址" :span="2">{{ activeSample.consignee_address || "-" }}</el-descriptions-item>
           <el-descriptions-item label="创建时间">{{ formatDateTime(activeSample.created_at) }}</el-descriptions-item>
           <el-descriptions-item label="备注">{{ activeSample.remark || "-" }}</el-descriptions-item>
         </el-descriptions>
@@ -309,10 +343,11 @@ import { fulfillmentApi } from "@/api/fulfillment";
 import { productApi } from "@/api/product";
 import { useAppStore } from "@/stores/app";
 import { confirmAction } from "@/utils/confirm";
+import AddressInput from "@/components/AddressInput.vue";
 import CustomerPicker from "@/components/CustomerPicker.vue";
 import SkuPickerDialog from "@/components/SkuPickerDialog.vue";
 import SpecQtyInput from "@/components/SpecQtyInput.vue";
-import type { SampleItem, SampleOrder, SkuCostItem } from "@/types/api";
+import type { Customer, SampleItem, SampleOrder, SkuCostItem } from "@/types/api";
 import { formatDateTime, formatMoney, SAMPLE_STATUS_MAP } from "@/utils/format";
 
 interface SampleItemDraft {
@@ -349,10 +384,23 @@ const sampleForm = reactive({
   shop_id: undefined as number | undefined,
   customer_id: undefined as number | undefined,
   warehouse_id: undefined as number | undefined,
+  consignee: "",
+  consignee_phone: "",
+  consignee_address: "",
   tracking_no: "",
   remark: "",
   items: [] as SampleItemDraft[],
 });
+
+function onSampleCustomerChange(cust: Customer | null) {
+  if (!cust) return;
+  if (!sampleForm.consignee && cust.contact_person) {
+    sampleForm.consignee = cust.contact_person;
+  }
+  if (!sampleForm.consignee_phone && cust.phone) {
+    sampleForm.consignee_phone = cust.phone;
+  }
+}
 
 const sampleSkuMap = computed(() => {
   const m = new Map<number, SkuCostItem>();
@@ -440,6 +488,9 @@ async function openSampleDialog() {
   sampleForm.shop_id = appStore.shops[0]?.id;
   sampleForm.customer_id = undefined;
   sampleForm.warehouse_id = appStore.warehouses[0]?.id;
+  sampleForm.consignee = "";
+  sampleForm.consignee_phone = "";
+  sampleForm.consignee_address = "";
   sampleForm.tracking_no = "";
   sampleForm.remark = "";
   sampleForm.items = [];
@@ -511,6 +562,9 @@ async function submitSample() {
       shop_id: sampleForm.shop_id,
       customer_id: sampleForm.customer_id,
       warehouse_id: sampleForm.warehouse_id,
+      consignee: sampleForm.consignee.trim(),
+      consignee_phone: sampleForm.consignee_phone.trim(),
+      consignee_address: sampleForm.consignee_address.trim(),
       sample_fee: Number(totalFee.toFixed(2)),
       tracking_no: sampleForm.tracking_no,
       remark: sampleForm.remark,

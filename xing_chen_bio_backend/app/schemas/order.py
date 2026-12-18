@@ -29,7 +29,7 @@ from app.schemas.base import AppSchema, PaginationQuery
 
 class OrderItemInput(AppSchema):
     sku_id: int
-    quantity: Decimal = Field(..., gt=0)
+    quantity: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
     unit: str = Field(default="", max_length=20, description="数量单位，如 g / kg / ml / L，支持自由填写")
     unit_price: Decimal | None = Field(default=None, ge=0)
     markup_amount: Decimal | None = Field(
@@ -199,6 +199,7 @@ class SalesReturnItemInput(AppSchema):
     order_item_id: int
     batch_id: int | None = None
     return_qty: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
+    # 注：return_qty 以订单单位计量，实物换算数量由服务端按换算系数计算
     return_type: ReturnType = ReturnType.RETURN_AND_REFUND
     quality_status: QualityStatus = QualityStatus.GOOD_RESTOCK
 
@@ -229,7 +230,7 @@ class SalesReturnQuerySchema(PaginationQuery):
 
 class SampleItemInput(AppSchema):
     sku_id: int
-    quantity: Decimal = Field(..., gt=0)
+    quantity: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
     unit: str = Field(default="", max_length=20, description="样品单位，如 g / ml / kg / L，支持自由填写")
     sample_fee: Decimal = Field(default=Decimal("0.00"))
     batch_id: int | None = None
@@ -284,10 +285,18 @@ class SampleQuerySchema(PaginationQuery):
 
 class PaymentCreateSchema(AppSchema):
     order_id: int
-    pay_amount: Decimal = Field(..., gt=0)
+    pay_amount: Decimal = Field(..., ge=Decimal("0.01"))
     pay_method: str = "bank_transfer"
     third_party_no: str = ""
     remark: str = ""
+
+    @field_validator("pay_amount")
+    @classmethod
+    def _validate_pay_amount_scale(cls, value: Decimal) -> Decimal:
+        dec = Decimal(str(value))
+        if dec != dec.quantize(Decimal("0.01")):
+            raise ValueError("收款金额最多保留 2 位小数")
+        return dec.quantize(Decimal("0.01"))
 
 
 class PaymentQuerySchema(PaginationQuery):
@@ -298,10 +307,18 @@ class PaymentQuerySchema(PaginationQuery):
 class RefundCreateSchema(AppSchema):
     order_id: int
     return_id: int | None = None
-    refund_amount: Decimal = Field(..., gt=0)
+    refund_amount: Decimal = Field(..., ge=Decimal("0.01"))
     refund_method: str = "bank_transfer"
     third_party_no: str = ""
     remark: str = ""
+
+    @field_validator("refund_amount")
+    @classmethod
+    def _validate_refund_amount_scale(cls, value: Decimal) -> Decimal:
+        dec = Decimal(str(value))
+        if dec != dec.quantize(Decimal("0.01")):
+            raise ValueError("退款金额最多保留 2 位小数")
+        return dec.quantize(Decimal("0.01"))
 
 
 class RefundQuerySchema(PaginationQuery):
@@ -341,7 +358,15 @@ class MonthlyStatementQuerySchema(PaginationQuery):
 
 
 class MonthlyStatementSettleSchema(AppSchema):
-    pay_amount: Decimal = Field(..., gt=0, description="本次打款金额")
+    pay_amount: Decimal = Field(..., ge=Decimal("0.01"), description="本次打款金额")
     pay_method: str = Field(default="bank_transfer", max_length=20)
     third_party_no: str = Field(default="", max_length=64)
     remark: str = Field(default="", max_length=255)
+
+    @field_validator("pay_amount")
+    @classmethod
+    def _validate_settle_amount_scale(cls, value: Decimal) -> Decimal:
+        dec = Decimal(str(value))
+        if dec != dec.quantize(Decimal("0.01")):
+            raise ValueError("核销收款金额最多保留 2 位小数")
+        return dec.quantize(Decimal("0.01"))

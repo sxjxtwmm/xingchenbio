@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from datetime import datetime, time
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.core.constants import (
     DELETED_AT_ZERO,
@@ -32,6 +33,7 @@ from app.schemas.purchase import (
 from app.services.auth_service import AuthService
 from app.services.inventory_service import InventoryService
 from app.utils.codegen import next_doc_no
+from app.utils.date_util import today_business
 
 
 class PurchaseService:
@@ -101,6 +103,27 @@ class PurchaseService:
             ).all()
             warehouse_map = {int(wid): str(name) for wid, name in wh_rows if name}
 
+        po_ids = [r.id for r in rows]
+        item_progress: dict[int, tuple[int, int]] = {}
+        if po_ids:
+            for pid, qty, in_qty in db.session.execute(
+                select(
+                    PurchaseOrderItem.purchase_id,
+                    PurchaseOrderItem.quantity,
+                    PurchaseOrderItem.inbound_qty,
+                ).where(
+                    PurchaseOrderItem.company_id == company_id,
+                    PurchaseOrderItem.purchase_id.in_(po_ids),
+                    PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
+                )
+            ).all():
+                tot_cnt, rec_cnt = item_progress.get(int(pid), (0, 0))
+                tot_cnt += 1
+                if Decimal(in_qty or 0) >= Decimal(qty or 0) and Decimal(qty or 0) > 0:
+                    rec_cnt += 1
+                item_progress[int(pid)] = (tot_cnt, rec_cnt)
+
+        today = today_business()
         result: list[dict[str, Any]] = []
         for r in rows:
             d = r.to_dict()
@@ -108,6 +131,16 @@ class PurchaseService:
                 d["purchaser_name"] = emp_map[r.employee_id]
             d["supplier_name"] = supplier_map.get(r.supplier_id, "") if r.supplier_id else ""
             d["warehouse_name"] = warehouse_map.get(r.warehouse_id, "") if r.warehouse_id else ""
+            tot_cnt, rec_cnt = item_progress.get(int(r.id), (0, 0))
+            d["item_count"] = tot_cnt
+            d["received_item_count"] = rec_cnt
+            is_open = r.status in {
+                PurchaseStatus.PENDING_INBOUND.value,
+                PurchaseStatus.PARTIAL_INBOUND.value,
+            }
+            is_overdue = bool(is_open and r.expect_arrive_date and r.expect_arrive_date < today)
+            d["is_overdue"] = is_overdue
+            d["overdue_days"] = (today - r.expect_arrive_date).days if is_overdue and r.expect_arrive_date else 0
             result.append(d)
         return result
 
@@ -149,6 +182,50 @@ class PurchaseService:
         if missing:
             raise NotFoundError(f"采购 SKU 不存在或已删除: {', '.join(str(s) for s in missing)}")
 
+        quote_ids = {int(i.quote_id) for i in payload.items if i.quote_id is not None}
+        if quote_ids:
+            quote_map = {
+                int(q.id): q
+                for q in db.session.scalars(
+                    select(SupplierQuote).where(
+                        SupplierQuote.id.in_(quote_ids),
+                        SupplierQuote.company_id == company_id,
+                        SupplierQuote.deleted_at == DELETED_AT_ZERO,
+                    )
+                ).all()
+            }
+            for item_in in payload.items:
+                if item_in.quote_id is None:
+                    continue
+                q = quote_map.get(int(item_in.quote_id))
+                if q is None:
+                    raise NotFoundError(f"关联供应商报价 #{item_in.quote_id} 不存在或已删除")
+                if int(q.supplier_id) != int(payload.supplier_id) or int(q.sku_id) != int(item_in.sku_id):
+                    raise BusinessError(
+                        f"报价单 #{item_in.quote_id} 与当前供应商或原料 SKU 不匹配"
+                    )
+
+    def _get_po_locked(self, *, company_id: int, po_id: int) -> PurchaseOrder:
+        conditions = (
+            PurchaseOrder.id == po_id,
+            PurchaseOrder.company_id == company_id,
+            PurchaseOrder.deleted_at == DELETED_AT_ZERO,
+        )
+        stmt = select(PurchaseOrder).where(*conditions)
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(
+                update(PurchaseOrder)
+                .where(*conditions)
+                .values(updated_at=PurchaseOrder.updated_at)
+                .execution_options(synchronize_session=False)
+            )
+        else:
+            stmt = stmt.with_for_update()
+        po = db.session.scalars(stmt).first()
+        if po is None:
+            raise NotFoundError("采购单不存在")
+        return po
+
     def create_purchase_order(
         self,
         *,
@@ -163,57 +240,77 @@ class PurchaseService:
             username=username,
         )
         self._assert_purchase_targets(company_id=company_id, payload=payload)
-        po = PurchaseOrder(
-            company_id=company_id,
-            purchase_no=next_doc_no(company_id=company_id, prefix=DocPrefix.PURCHASE.value),
-            supplier_id=payload.supplier_id,
-            warehouse_id=payload.warehouse_id,
-            employee_id=employee_id,
-            purchaser_name=purchaser_name,
-            shipping_fee=payload.shipping_fee,
-            status=PurchaseStatus.PENDING_INBOUND.value,
-            expect_arrive_date=payload.expect_arrive_date,
-            remark=payload.remark,
-        )
-        db.session.add(po)
-        db.session.flush()
-
-        total = Decimal("0.00")
-        items: list[PurchaseOrderItem] = []
-        for item_in in payload.items:
-            total_price = (item_in.quantity * item_in.unit_price).quantize(Decimal("0.01"))
-            total += total_price
-            item = PurchaseOrderItem(
+        try:
+            po = PurchaseOrder(
                 company_id=company_id,
-                purchase_id=po.id,
-                sku_id=item_in.sku_id,
-                quote_id=item_in.quote_id,
-                quantity=item_in.quantity,
-                unit_price=item_in.unit_price,
-                total_price=total_price,
-                inbound_qty=Decimal("0.0000"),
-                remark=item_in.remark,
+                purchase_no=next_doc_no(company_id=company_id, prefix=DocPrefix.PURCHASE.value),
+                supplier_id=payload.supplier_id,
+                warehouse_id=payload.warehouse_id,
+                employee_id=employee_id,
+                purchaser_name=purchaser_name,
+                shipping_fee=Decimal(payload.shipping_fee).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                ),
+                status=PurchaseStatus.PENDING_INBOUND.value,
+                expect_arrive_date=payload.expect_arrive_date,
+                remark=payload.remark,
             )
-            db.session.add(item)
-            items.append(item)
+            db.session.add(po)
+            db.session.flush()
 
-        po.total_amount = total
-        AuthService.record_audit(
-            company_id=company_id,
-            operator_id=employee_id,
-            module="purchase",
-            action="create",
-            biz_id=po.id,
-            detail={
-                "purchase_no": po.purchase_no,
-                "supplier_id": po.supplier_id,
-                "warehouse_id": po.warehouse_id,
-                "total_amount": str(po.total_amount),
-                "shipping_fee": str(po.shipping_fee or Decimal("0.00")),
-                "item_count": len(items),
-            },
-        )
-        db.session.commit()
+            total = Decimal("0.00")
+            items: list[PurchaseOrderItem] = []
+            for item_in in payload.items:
+                qty_dec = Decimal(item_in.quantity)
+                if item_in.total_price is not None:
+                    total_price = Decimal(item_in.total_price).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
+                    unit_price = (total_price / qty_dec).quantize(
+                        Decimal("0.0001"), rounding=ROUND_HALF_UP
+                    )
+                else:
+                    unit_price = Decimal(item_in.unit_price or Decimal("0")).quantize(
+                        Decimal("0.0001"), rounding=ROUND_HALF_UP
+                    )
+                    total_price = (qty_dec * unit_price).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
+                total += total_price
+                item = PurchaseOrderItem(
+                    company_id=company_id,
+                    purchase_id=po.id,
+                    sku_id=item_in.sku_id,
+                    quote_id=item_in.quote_id,
+                    quantity=qty_dec,
+                    unit_price=unit_price,
+                    total_price=total_price,
+                    inbound_qty=Decimal("0.0000"),
+                    remark=item_in.remark,
+                )
+                db.session.add(item)
+                items.append(item)
+
+            po.total_amount = total
+            AuthService.record_audit(
+                company_id=company_id,
+                operator_id=employee_id,
+                module="purchase",
+                action="create",
+                biz_id=po.id,
+                detail={
+                    "purchase_no": po.purchase_no,
+                    "supplier_id": po.supplier_id,
+                    "warehouse_id": po.warehouse_id,
+                    "total_amount": str(po.total_amount),
+                    "shipping_fee": str(po.shipping_fee or Decimal("0.00")),
+                    "item_count": len(items),
+                },
+            )
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
 
         res = self._enrich_purchase_orders(company_id=company_id, rows=[po])[0]
         res["items"] = [i.to_dict() for i in items]
@@ -237,11 +334,49 @@ class PurchaseService:
             stmt = stmt.where(PurchaseOrder.employee_id == query.employee_id)
         if query.status is not None:
             stmt = stmt.where(PurchaseOrder.status == query.status)
+        if query.start_date is not None:
+            stmt = stmt.where(
+                PurchaseOrder.created_at >= datetime.combine(query.start_date, time.min)
+            )
+        if query.end_date is not None:
+            stmt = stmt.where(
+                PurchaseOrder.created_at <= datetime.combine(query.end_date, time.max)
+            )
+        if query.overdue_only:
+            stmt = stmt.where(
+                PurchaseOrder.status.in_(
+                    (PurchaseStatus.PENDING_INBOUND.value, PurchaseStatus.PARTIAL_INBOUND.value)
+                ),
+                PurchaseOrder.expect_arrive_date.is_not(None),
+                PurchaseOrder.expect_arrive_date < today_business(),
+            )
         if query.keyword:
             like = f"%{query.keyword}%"
+            sup_match_ids = select(Supplier.id).where(
+                Supplier.company_id.in_((company_id, GLOBAL_COMPANY_ID)),
+                Supplier.deleted_at == DELETED_AT_ZERO,
+                (Supplier.supplier_name.ilike(like) | Supplier.supplier_code.ilike(like)),
+            )
+            sku_match_po_ids = (
+                select(PurchaseOrderItem.purchase_id)
+                .join(ProductSku, ProductSku.id == PurchaseOrderItem.sku_id)
+                .join(Product, Product.id == ProductSku.product_id)
+                .where(
+                    PurchaseOrderItem.company_id == company_id,
+                    PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
+                    (
+                        ProductSku.sku_code.ilike(like)
+                        | Product.product_name.ilike(like)
+                        | ProductSku.cas_no.ilike(like)
+                    ),
+                )
+            )
             stmt = stmt.where(
                 PurchaseOrder.purchase_no.ilike(like)
                 | PurchaseOrder.purchaser_name.ilike(like)
+                | PurchaseOrder.remark.ilike(like)
+                | PurchaseOrder.supplier_id.in_(sup_match_ids)
+                | PurchaseOrder.id.in_(sku_match_po_ids)
             )
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
@@ -328,23 +463,24 @@ class PurchaseService:
         po_id: int,
         payload: PurchaseOrderUpdateSchema,
     ) -> dict[str, Any]:
-        po = db.session.scalars(
-            select(PurchaseOrder).where(
-                PurchaseOrder.id == po_id,
-                PurchaseOrder.company_id == company_id,
-                PurchaseOrder.deleted_at == DELETED_AT_ZERO,
-            )
-        ).first()
-        if po is None:
-            raise NotFoundError("采购单不存在")
+        po = self._get_po_locked(company_id=company_id, po_id=po_id)
         if po.status in {PurchaseStatus.ALL_INBOUND.value, PurchaseStatus.CANCELLED.value}:
             raise BusinessError("已完成入库或已取消的采购单不允许编辑")
-        if (
-            payload.warehouse_id is not None
-            and payload.warehouse_id != po.warehouse_id
-            and po.status == PurchaseStatus.PARTIAL_INBOUND.value
-        ):
-            raise BusinessError("已有入库记录的采购单不允许修改收货仓库")
+        if payload.warehouse_id is not None and payload.warehouse_id != po.warehouse_id:
+            if po.status == PurchaseStatus.PARTIAL_INBOUND.value:
+                raise BusinessError("已有入库记录的采购单不允许修改收货仓库")
+            if payload.warehouse_id > 0:
+                warehouse = db.session.scalars(
+                    select(Warehouse).where(
+                        Warehouse.id == payload.warehouse_id,
+                        Warehouse.company_id == company_id,
+                        Warehouse.deleted_at == DELETED_AT_ZERO,
+                    )
+                ).first()
+                if warehouse is None:
+                    raise NotFoundError(f"收货仓库 #{payload.warehouse_id} 不存在或已删除")
+        if payload.shipping_fee is not None and po.status == PurchaseStatus.PARTIAL_INBOUND.value:
+            raise BusinessError("已部分入库的采购单不允许修改运费，以免批次分摊成本失真")
         updates = payload.model_dump(exclude_none=True)
         for k, v in updates.items():
             setattr(po, k, v)
@@ -359,15 +495,7 @@ class PurchaseService:
         return po.to_dict()
 
     def cancel_purchase_order(self, *, company_id: int, po_id: int) -> dict[str, Any]:
-        po = db.session.scalars(
-            select(PurchaseOrder).where(
-                PurchaseOrder.id == po_id,
-                PurchaseOrder.company_id == company_id,
-                PurchaseOrder.deleted_at == DELETED_AT_ZERO,
-            )
-        ).first()
-        if po is None:
-            raise NotFoundError("采购单不存在")
+        po = self._get_po_locked(company_id=company_id, po_id=po_id)
         if po.status != PurchaseStatus.PENDING_INBOUND.value:
             raise BusinessError("仅待入库状态的采购单可直接取消")
         po.status = PurchaseStatus.CANCELLED.value
@@ -382,15 +510,7 @@ class PurchaseService:
         return po.to_dict()
 
     def delete_purchase_order(self, *, company_id: int, po_id: int) -> None:
-        po = db.session.scalars(
-            select(PurchaseOrder).where(
-                PurchaseOrder.id == po_id,
-                PurchaseOrder.company_id == company_id,
-                PurchaseOrder.deleted_at == DELETED_AT_ZERO,
-            )
-        ).first()
-        if po is None:
-            raise NotFoundError("采购单不存在")
+        po = self._get_po_locked(company_id=company_id, po_id=po_id)
         if po.status in {PurchaseStatus.PARTIAL_INBOUND.value, PurchaseStatus.ALL_INBOUND.value}:
             raise BusinessError("已有入库记录的采购单不允许删除")
         po.soft_delete()
@@ -420,37 +540,31 @@ class PurchaseService:
         payload: PurchaseReceiveSchema,
         operator_id: int | None = None,
     ) -> dict[str, Any]:
-        po = db.session.scalars(
-            select(PurchaseOrder)
-            .where(
-                PurchaseOrder.id == po_id,
-                PurchaseOrder.company_id == company_id,
-                PurchaseOrder.deleted_at == DELETED_AT_ZERO,
-            )
-            .with_for_update()
-        ).first()
-        if po is None:
-            raise NotFoundError("采购单不存在")
+        po = self._get_po_locked(company_id=company_id, po_id=po_id)
         if po.status == PurchaseStatus.CANCELLED.value:
             raise BusinessError("已取消的采购单不能入库")
+        if po.status == PurchaseStatus.ALL_INBOUND.value:
+            raise BusinessError("该采购单已全部入库，不能重复入库")
 
-        po_items = {
-            item.id: item
-            for item in db.session.scalars(
-                select(PurchaseOrderItem).where(
-                    PurchaseOrderItem.purchase_id == po.id,
-                    PurchaseOrderItem.company_id == company_id,
-                    PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
-                )
-            ).all()
-        }
+        item_stmt = select(PurchaseOrderItem).where(
+            PurchaseOrderItem.purchase_id == po.id,
+            PurchaseOrderItem.company_id == company_id,
+            PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
+        )
+        if db.engine.dialect.name != "sqlite":
+            item_stmt = item_stmt.with_for_update()
+        po_items = {item.id: item for item in db.session.scalars(item_stmt).all()}
 
         created_batches: list[dict[str, Any]] = []
         inbound_no = ""
-        # 采购运费按货款金额比例摊入批次成本，否则单位成本偏低、毛利被系统性高估
+        # 采购运费按货款金额比例摊入批次成本；若为 0 元赠品采购单，按数量比例分摊确保运费不丢失
         goods_total = sum(
             (Decimal(i.quantity or 0) * Decimal(i.unit_price or 0) for i in po_items.values()),
             Decimal("0.00"),
+        )
+        qty_total = sum(
+            (Decimal(i.quantity or 0) for i in po_items.values()),
+            Decimal("0.0000"),
         )
         freight_total = Decimal(po.shipping_fee or Decimal("0.00"))
         freight_allocated = Decimal("0.00")
@@ -472,17 +586,22 @@ class PurchaseService:
                 po_item.inbound_qty = new_inbound
 
                 unit_cost = Decimal(po_item.unit_price)
-                if freight_total > 0 and goods_total > 0:
-                    # 仅按"本次入库金额"占采购单货款的比例分摊，分多次入库也不会重复摊运费
-                    share = (
-                        freight_total
-                        * (Decimal(rec.inbound_qty) * unit_cost / goods_total)
-                    ).quantize(Decimal("0.0001"))
+                if freight_total > 0 and Decimal(rec.inbound_qty) > 0:
+                    if goods_total > 0:
+                        share = (
+                            freight_total
+                            * (Decimal(rec.inbound_qty) * unit_cost / goods_total)
+                        ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                    elif qty_total > 0:
+                        share = (
+                            freight_total * (Decimal(rec.inbound_qty) / qty_total)
+                        ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                    else:
+                        share = Decimal("0.0000")
                     freight_allocated += share
-                    if Decimal(rec.inbound_qty) > 0:
-                        unit_cost = (unit_cost + share / Decimal(rec.inbound_qty)).quantize(
-                            Decimal("0.0001")
-                        )
+                    unit_cost = (unit_cost + share / Decimal(rec.inbound_qty)).quantize(
+                        Decimal("0.0001"), rounding=ROUND_HALF_UP
+                    )
 
                 batch_dict = self.inventory_service.inbound_batch(
                     company_id=company_id,

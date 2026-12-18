@@ -54,11 +54,21 @@
           <el-option label="已结清" value="SETTLED" />
         </el-select>
         <el-checkbox v-model="overdueOnly" @change="searchStatements">仅看逾期</el-checkbox>
-        <el-button type="primary" @click="searchStatements">查询</el-button>
+        <el-button @click="searchStatements">查询</el-button>
+        <el-button
+          v-if="periodFilter || customerFilter !== undefined || statusFilter || overdueOnly"
+          link
+          type="info"
+          @click="periodFilter = ''; customerFilter = undefined; statusFilter = ''; overdueOnly = false; searchStatements()"
+        >
+          重置
+        </el-button>
       </div>
-      <el-button v-perm="'finance:write'" type="primary" @click="openGenerateDialog">
-        一键生成月结账单
-      </el-button>
+      <div class="page-toolbar-actions">
+        <el-button v-perm="'finance:write'" type="primary" icon="Plus" @click="openGenerateDialog">
+          一键生成月结账单
+        </el-button>
+      </div>
     </div>
 
     <!-- Statement Table -->
@@ -68,16 +78,16 @@
       <el-table-column label="月结客户" min-width="150" show-overflow-tooltip>
         <template #default="{ row }">{{ row.customer_name || appStore.customerName(row.customer_id) }}</template>
       </el-table-column>
-      <el-table-column prop="order_count" label="订单数" width="70" align="right" />
-      <el-table-column label="应收总额" width="110" align="right">
+      <el-table-column prop="order_count" label="订单数" width="70" align="right" class-name="tabular" />
+      <el-table-column label="应收总额" width="110" align="right" class-name="tabular">
         <template #default="{ row }">{{ formatMoney(row.receivable_amount) }}</template>
       </el-table-column>
-      <el-table-column label="已收金额" width="110" align="right">
+      <el-table-column label="已收金额" width="110" align="right" class-name="tabular">
         <template #default="{ row }">
           <span style="color: var(--xc-positive)">{{ formatMoney(row.paid_amount) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="待收余额" width="115" align="right">
+      <el-table-column label="待收余额" width="115" align="right" class-name="tabular">
         <template #default="{ row }">
           <strong :style="{ color: Number(row.unpaid_amount) > 0 ? 'var(--xc-negative)' : 'var(--xc-positive)' }">
             {{ formatMoney(row.unpaid_amount) }}
@@ -101,7 +111,16 @@
       </el-table-column>
       <el-table-column label="操作" width="235" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" size="small" @click="openDetail(row.id)">明细</el-button>
+          <el-button
+            v-if="row.status !== 'SETTLED' && Number(row.unpaid_amount) > 0"
+            v-perm="'finance:write'"
+            link
+            type="primary"
+            size="small"
+            @click="openSettleDialog(row)"
+          >
+            月结收款
+          </el-button>
           <el-button
             v-if="row.status === 'DRAFT'"
             v-perm="'finance:write'"
@@ -112,17 +131,8 @@
           >
             确认对账
           </el-button>
-          <el-button
-            v-if="row.status !== 'SETTLED' && Number(row.unpaid_amount) > 0"
-            v-perm="'finance:write'"
-            link
-            type="success"
-            size="small"
-            @click="openSettleDialog(row)"
-          >
-            月结收款
-          </el-button>
-          <el-button link type="primary" size="small" @click="exportExcel(row)">导出</el-button>
+          <el-button link type="info" size="small" @click="openDetail(row.id)">明细</el-button>
+          <el-button link type="info" size="small" @click="exportExcel(row)">导出</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -461,14 +471,15 @@ onMounted(loadStatements);
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 12px 16px;
+  padding: 14px 16px;
   border: 1px solid var(--xc-border);
-  border-radius: 12px;
-  background: var(--xc-surface-muted);
+  border-radius: var(--xc-radius-md);
+  background: var(--xc-card-bg);
 }
 
 .stmt-kpi-card.is-danger {
-  border-color: color-mix(in srgb, var(--xc-negative) 35%, var(--xc-border));
+  border-color: color-mix(in srgb, var(--xc-negative) 38%, var(--xc-border));
+  background: color-mix(in srgb, var(--xc-negative) 4%, var(--xc-card-bg));
 }
 
 .stmt-kpi-card.is-danger .stmt-kpi-value {
@@ -477,11 +488,15 @@ onMounted(loadStatements);
 
 .stmt-kpi-label {
   font-size: 12px;
+  font-weight: 500;
   color: var(--xc-text-muted);
 }
 
 .stmt-kpi-value {
-  font-size: 18px;
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
   color: var(--xc-text);
 }
 
