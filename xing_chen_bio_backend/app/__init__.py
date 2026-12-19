@@ -77,14 +77,16 @@ def create_app(
 
 
 def create_local_app() -> Flask:
-    """Initialize the persistent SQLite database for the local Flask server."""
+    """Initialize the local Flask app (uses DATABASE_URL from .env if set, else SQLite)."""
     from scripts.init_dicts import seed_global_dicts
 
+    db_uri = os.getenv("DATABASE_URL", "").strip() or "sqlite:///xingchen_bio_dev.db"
+    redis_url = os.getenv("REDIS_URL", "")
     app = create_app(
         "development",
         config_overrides={
-            "SQLALCHEMY_DATABASE_URI": "sqlite:///xingchen_bio_dev.db",
-            "REDIS_URL": "",
+            "SQLALCHEMY_DATABASE_URI": db_uri,
+            "REDIS_URL": redis_url,
         },
     )
     with app.app_context():
@@ -92,57 +94,58 @@ def create_local_app() -> Flask:
         from app.services.auth_service import AuthService
 
         db.create_all()
-        # Idempotent local SQLite column migration for `product_sku.cas_no` & `product_sku.mesh_size`
-        sku_cols = {
-            row[1] for row in db.session.execute(text("PRAGMA table_info(product_sku)")).all()
-        }
-        migrated_sku = False
-        if "cas_no" not in sku_cols:
-            db.session.execute(text("ALTER TABLE product_sku ADD COLUMN cas_no VARCHAR(64) DEFAULT ''"))
-            db.session.execute(
-                text(
-                    "UPDATE product_sku SET cas_no = COALESCE(("
-                    "SELECT p.cas_no FROM product p WHERE p.id = product_sku.product_id"
-                    "), '') WHERE cas_no IS NULL OR cas_no = ''"
+        if db_uri.startswith("sqlite"):
+            # Idempotent local SQLite column migration for `product_sku` & `product`
+            sku_cols = {
+                row[1] for row in db.session.execute(text("PRAGMA table_info(product_sku)")).all()
+            }
+            migrated_sku = False
+            if "cas_no" not in sku_cols:
+                db.session.execute(text("ALTER TABLE product_sku ADD COLUMN cas_no VARCHAR(64) DEFAULT ''"))
+                db.session.execute(
+                    text(
+                        "UPDATE product_sku SET cas_no = COALESCE(("
+                        "SELECT p.cas_no FROM product p WHERE p.id = product_sku.product_id"
+                        "), '') WHERE cas_no IS NULL OR cas_no = ''"
+                    )
                 )
-            )
-            migrated_sku = True
-        if "mesh_size" not in sku_cols:
-            db.session.execute(text("ALTER TABLE product_sku ADD COLUMN mesh_size VARCHAR(32) DEFAULT ''"))
-            db.session.execute(
-                text(
-                    "UPDATE product_sku SET mesh_size = COALESCE(("
-                    "SELECT p.mesh_size FROM product p WHERE p.id = product_sku.product_id"
-                    "), '') WHERE mesh_size IS NULL OR mesh_size = ''"
+                migrated_sku = True
+            if "mesh_size" not in sku_cols:
+                db.session.execute(text("ALTER TABLE product_sku ADD COLUMN mesh_size VARCHAR(32) DEFAULT ''"))
+                db.session.execute(
+                    text(
+                        "UPDATE product_sku SET mesh_size = COALESCE(("
+                        "SELECT p.mesh_size FROM product p WHERE p.id = product_sku.product_id"
+                        "), '') WHERE mesh_size IS NULL OR mesh_size = ''"
+                    )
                 )
-            )
-            migrated_sku = True
-        if "extraction_method" not in sku_cols:
-            db.session.execute(
-                text("ALTER TABLE product_sku ADD COLUMN extraction_method VARCHAR(64) DEFAULT ''")
-            )
-            migrated_sku = True
-        if "grade" not in sku_cols:
-            db.session.execute(text("ALTER TABLE product_sku ADD COLUMN grade VARCHAR(32) DEFAULT ''"))
-            migrated_sku = True
-        if "test_method" not in sku_cols:
-            db.session.execute(
-                text("ALTER TABLE product_sku ADD COLUMN test_method VARCHAR(32) DEFAULT ''")
-            )
-            migrated_sku = True
-        spu_cols = {
-            row[1] for row in db.session.execute(text("PRAGMA table_info(product)")).all()
-        }
-        if "grade" not in spu_cols:
-            db.session.execute(text("ALTER TABLE product ADD COLUMN grade VARCHAR(32) DEFAULT ''"))
-            migrated_sku = True
-        if "test_method" not in spu_cols:
-            db.session.execute(
-                text("ALTER TABLE product ADD COLUMN test_method VARCHAR(32) DEFAULT ''")
-            )
-            migrated_sku = True
-        if migrated_sku:
-            db.session.commit()
+                migrated_sku = True
+            if "extraction_method" not in sku_cols:
+                db.session.execute(
+                    text("ALTER TABLE product_sku ADD COLUMN extraction_method VARCHAR(64) DEFAULT ''")
+                )
+                migrated_sku = True
+            if "grade" not in sku_cols:
+                db.session.execute(text("ALTER TABLE product_sku ADD COLUMN grade VARCHAR(32) DEFAULT ''"))
+                migrated_sku = True
+            if "test_method" not in sku_cols:
+                db.session.execute(
+                    text("ALTER TABLE product_sku ADD COLUMN test_method VARCHAR(32) DEFAULT ''")
+                )
+                migrated_sku = True
+            spu_cols = {
+                row[1] for row in db.session.execute(text("PRAGMA table_info(product)")).all()
+            }
+            if "grade" not in spu_cols:
+                db.session.execute(text("ALTER TABLE product ADD COLUMN grade VARCHAR(32) DEFAULT ''"))
+                migrated_sku = True
+            if "test_method" not in spu_cols:
+                db.session.execute(
+                    text("ALTER TABLE product ADD COLUMN test_method VARCHAR(32) DEFAULT ''")
+                )
+                migrated_sku = True
+            if migrated_sku:
+                db.session.commit()
         seed_global_dicts()
         AuthService.ensure_builtin_permissions()
     return app

@@ -1,4 +1,4 @@
-"""Auth & RBAC extension models (sql/01_migration_b2b_extensions.sql)."""
+"""Auth & RBAC models (sql/00_schema_xing_chen_bio.sql)."""
 
 from __future__ import annotations
 

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import logging
+import os
 from logging.config import fileConfig
 
 from alembic import context
 from flask import current_app
+from sqlalchemy import create_engine
 
 config = context.config
 
@@ -17,6 +19,9 @@ logger = logging.getLogger("alembic.env")
 
 
 def get_engine():
+    migration_url = os.getenv("MIGRATION_DATABASE_URL", "").strip()
+    if migration_url:
+        return create_engine(migration_url)
     try:
         return current_app.extensions["migrate"].db.get_engine()
     except (TypeError, AttributeError):

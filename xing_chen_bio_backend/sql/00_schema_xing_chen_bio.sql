@@ -1,11 +1,8 @@
-/*
- Navicat Premium Dump SQL
- Source Server         : Stardust Biology
- Source Server Type    : MySQL
- Source Server Version : 90701 (9.7.1)
- Source Schema         : xing_chen_bio
- File Encoding         : 65001
-*/
+-- =============================================================================
+-- 星尘生物（XingChen Bio）完整数据库建表脚本（MySQL 8.0 / 9.x）
+-- 已合并基础业务表、RBAC 权限与审计表、B2B 扩展字段及月结对账单表（共 39 张表）
+-- 软删除约定：deleted_at NOT NULL DEFAULT '1970-01-01 00:00:00'
+-- =============================================================================
 
 CREATE DATABASE IF NOT EXISTS `xing_chen_bio`
   DEFAULT CHARACTER SET utf8mb4
@@ -16,6 +13,86 @@ USE `xing_chen_bio`;
 SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
 
+DROP TABLE IF EXISTS `auth_audit_log`;
+CREATE TABLE `auth_audit_log` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `company_id` bigint unsigned NOT NULL,
+  `operator_id` bigint unsigned DEFAULT NULL,
+  `module` varchar(64) NOT NULL,
+  `action` varchar(64) NOT NULL,
+  `biz_id` varchar(64) DEFAULT '',
+  `trace_id` varchar(64) DEFAULT '',
+  `detail_json` text,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_audit_company_mod` (`company_id`,`module`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='关键业务审计日志表';
+DROP TABLE IF EXISTS `auth_permission`;
+CREATE TABLE `auth_permission` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '权限ID',
+  `perm_code` varchar(128) NOT NULL COMMENT '权限编码如 order:write',
+  `perm_name` varchar(128) NOT NULL COMMENT '权限名称',
+  `resource` varchar(64) NOT NULL COMMENT '资源模块',
+  `action` varchar(32) NOT NULL COMMENT '操作类型',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_auth_perm_code` (`perm_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='权限字典表';
+DROP TABLE IF EXISTS `auth_role`;
+CREATE TABLE `auth_role` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '角色ID',
+  `company_id` bigint unsigned NOT NULL COMMENT '归属租户ID',
+  `role_code` varchar(64) NOT NULL COMMENT '角色编码',
+  `role_name` varchar(64) NOT NULL COMMENT '角色名称',
+  `data_scope` varchar(20) NOT NULL DEFAULT 'SELF' COMMENT '数据权限 SELF/SHOP/COMPANY',
+  `remark` varchar(255) DEFAULT '' COMMENT '备注',
+  `deleted_at` datetime NOT NULL DEFAULT '1970-01-01 00:00:00',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_auth_role_code` (`company_id`,`role_code`,`deleted_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='角色表';
+DROP TABLE IF EXISTS `auth_role_permission`;
+CREATE TABLE `auth_role_permission` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `company_id` bigint unsigned NOT NULL,
+  `role_id` bigint unsigned NOT NULL,
+  `permission_id` bigint unsigned NOT NULL,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_auth_role_perm` (`company_id`,`role_id`,`permission_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='角色权限关联表';
+DROP TABLE IF EXISTS `auth_user_account`;
+CREATE TABLE `auth_user_account` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '账号ID',
+  `company_id` bigint unsigned NOT NULL COMMENT '归属租户ID',
+  `username` varchar(64) NOT NULL COMMENT '登录用户名',
+  `password_hash` varchar(255) NOT NULL COMMENT '密码哈希',
+  `employee_id` bigint unsigned DEFAULT NULL COMMENT '关联员工ID',
+  `is_super_admin` tinyint unsigned NOT NULL DEFAULT '0' COMMENT '是否租户超级管理员 0否 1是',
+  `data_scope` varchar(20) NOT NULL DEFAULT 'SELF' COMMENT '数据权限 SELF本人/SHOP本店铺/COMPANY全公司',
+  `status` tinyint unsigned NOT NULL DEFAULT '1' COMMENT '1正常 0停用',
+  `token_version` int unsigned NOT NULL DEFAULT '1' COMMENT '令牌版本号(改密/停用/改权时自增以立即吊销旧Token)',
+  `failed_login_count` int unsigned NOT NULL DEFAULT '0' COMMENT '连续登录失败次数',
+  `locked_until` datetime DEFAULT NULL COMMENT '账号临时锁定截止时间',
+  `last_login_at` datetime DEFAULT NULL COMMENT '最近登录时间',
+  `deleted_at` datetime NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT '删除时间',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_auth_user_company_name` (`company_id`,`username`,`deleted_at`),
+  KEY `idx_auth_user_emp` (`company_id`,`employee_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='系统登录账号表';
+DROP TABLE IF EXISTS `auth_user_role`;
+CREATE TABLE `auth_user_role` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `company_id` bigint unsigned NOT NULL,
+  `user_id` bigint unsigned NOT NULL,
+  `role_id` bigint unsigned NOT NULL,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_auth_user_role` (`company_id`,`user_id`,`role_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户角色关联表';
 DROP TABLE IF EXISTS `brush_order_cost`;
 CREATE TABLE `brush_order_cost` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录ID',
@@ -35,7 +112,6 @@ CREATE TABLE `brush_order_cost` (
   UNIQUE KEY `uk_boc_company_order` (`company_id`,`order_id`),
   KEY `idx_boc_company_shop_pay` (`company_id`,`shop_id`,`pay_status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='刷单运营费用表';
-
 DROP TABLE IF EXISTS `company`;
 CREATE TABLE `company` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '租户公司ID',
@@ -55,7 +131,6 @@ CREATE TABLE `company` (
   UNIQUE KEY `uk_company_code` (`company_code`,`deleted_at`),
   KEY `idx_company_taxno` (`tax_no`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='租户总公司表';
-
 DROP TABLE IF EXISTS `company_contact`;
 CREATE TABLE `company_contact` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '联系人ID',
@@ -72,7 +147,6 @@ CREATE TABLE `company_contact` (
   PRIMARY KEY (`id`),
   KEY `idx_cc_company_rel` (`company_id`,`rel_type`,`rel_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='客户/供应商联系人表';
-
 DROP TABLE IF EXISTS `customer`;
 CREATE TABLE `customer` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '客户ID',
@@ -84,16 +158,47 @@ CREATE TABLE `customer` (
   `contact_person` varchar(50) DEFAULT '' COMMENT '对接联系人',
   `phone` varchar(20) DEFAULT '' COMMENT '联系电话',
   `level` varchar(20) DEFAULT 'NORMAL' COMMENT '客户等级 NORMAL/VIP/SVIP',
+  `owner_shop_id` bigint unsigned DEFAULT NULL COMMENT '归属店铺ID（默认建档人归属店铺，公海客户为NULL）',
+  `owner_employee_id` bigint unsigned DEFAULT NULL COMMENT '归属业务员ID（公海客户为NULL）',
+  `is_public_pool` tinyint unsigned NOT NULL DEFAULT '0' COMMENT '是否公海客户：0私有/店铺客户，1公海客户',
+  `interested_products` varchar(1000) DEFAULT '' COMMENT '客户关注的商品列表（JSON数组）',
+  `follow_stage` varchar(20) DEFAULT 'LEAD' COMMENT '当前跟进阶段',
+  `last_follow_at` datetime DEFAULT NULL COMMENT '最近跟进时间',
+  `next_follow_at` datetime DEFAULT NULL COMMENT '下次计划跟进时间',
   `order_count` int unsigned DEFAULT '0' COMMENT '累计成交订单数',
+  `settlement_type` varchar(20) NOT NULL DEFAULT 'PREPAID' COMMENT '结算方式：PREPAID现结/MONTHLY月结',
+  `monthly_due_day` tinyint unsigned NOT NULL DEFAULT '15' COMMENT '月结次月还款日(1-28)',
+  `credit_limit` decimal(14,2) NOT NULL DEFAULT '0.00' COMMENT '信用额度',
   `status` tinyint unsigned DEFAULT '1' COMMENT '1正常 0停用',
   `deleted_at` datetime NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT '删除时间',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`),
   KEY `idx_customer_company_phone` (`company_id`,`phone`),
-  KEY `idx_customer_company_taxno` (`company_id`,`credit_code`)
+  KEY `idx_customer_company_taxno` (`company_id`,`credit_code`),
+  KEY `idx_customer_company_pool_shop` (`company_id`,`is_public_pool`,`owner_shop_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='客户信息表';
-
+DROP TABLE IF EXISTS `customer_follow_up`;
+CREATE TABLE `customer_follow_up` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `company_id` bigint unsigned NOT NULL,
+  `customer_id` bigint unsigned NOT NULL COMMENT '客户ID',
+  `shop_id` bigint unsigned DEFAULT NULL COMMENT '跟进时客户归属店铺ID',
+  `employee_id` bigint unsigned DEFAULT NULL COMMENT '跟进业务员ID',
+  `follow_type` varchar(20) NOT NULL DEFAULT 'WECHAT' COMMENT '跟进方式：PHONE/WECHAT/QUOTE/SAMPLE/VISIT/PAYMENT/OTHER',
+  `stage` varchar(20) NOT NULL DEFAULT 'CONTACTING' COMMENT '跟进阶段：LEAD/CONTACTING/QUOTED/SAMPLING/NEGOTIATING/WON/LOST',
+  `content` varchar(2000) NOT NULL COMMENT '本次沟通纪要',
+  `next_follow_at` datetime DEFAULT NULL COMMENT '下次计划跟进时间',
+  `next_plan` varchar(500) DEFAULT '' COMMENT '下一步行动计划',
+  `deleted_at` datetime NOT NULL DEFAULT '1970-01-01 00:00:00',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_cfu_company_customer_time` (`company_id`,`customer_id`,`created_at`),
+  KEY `idx_cfu_company_emp_time` (`company_id`,`employee_id`,`created_at`),
+  KEY `idx_cfu_company_shop_time` (`company_id`,`shop_id`,`created_at`),
+  KEY `idx_cfu_company_next` (`company_id`,`next_follow_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='客户跟进记录表';
 DROP TABLE IF EXISTS `customer_shop_rel`;
 CREATE TABLE `customer_shop_rel` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '主键',
@@ -105,7 +210,6 @@ CREATE TABLE `customer_shop_rel` (
   UNIQUE KEY `uk_customer_shop` (`company_id`,`customer_id`,`shop_id`),
   KEY `idx_csr_company_shop` (`company_id`,`shop_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='客户店铺关联表';
-
 DROP TABLE IF EXISTS `delivery_item`;
 CREATE TABLE `delivery_item` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '发货明细ID',
@@ -114,7 +218,10 @@ CREATE TABLE `delivery_item` (
   `shop_id` bigint unsigned NOT NULL COMMENT '归属店铺ID',
   `delivery_id` bigint unsigned NOT NULL COMMENT '发货单ID',
   `order_item_id` bigint unsigned NOT NULL COMMENT '订单明细ID',
+  `sku_id` bigint unsigned DEFAULT NULL COMMENT '仓库实发SKU ID（空则默认同订单明细SKU）',
   `quantity` decimal(14,4) NOT NULL COMMENT '本次发货数量',
+  `unit` varchar(20) DEFAULT '' COMMENT '仓库实发单位（如 g/kg/ml/L/袋/瓶）',
+  `order_fulfill_qty` decimal(14,4) DEFAULT NULL COMMENT '折算抵扣订单明细数量（空则默认等于quantity）',
   `remark` varchar(255) DEFAULT '' COMMENT '本批明细货物说明/备注',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   PRIMARY KEY (`id`),
@@ -122,7 +229,6 @@ CREATE TABLE `delivery_item` (
   KEY `idx_di_company_item` (`company_id`,`order_item_id`),
   KEY `idx_di_company_delivery` (`company_id`,`delivery_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='发货单明细表';
-
 DROP TABLE IF EXISTS `delivery_note`;
 CREATE TABLE `delivery_note` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '发货单ID',
@@ -150,7 +256,6 @@ CREATE TABLE `delivery_note` (
   KEY `idx_dn_company_warehouse_status` (`company_id`,`warehouse_id`,`status`),
   KEY `idx_dn_company_supplier_status` (`company_id`,`supplier_id`,`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='发货单主表';
-
 DROP TABLE IF EXISTS `employee`;
 CREATE TABLE `employee` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '员工ID',
@@ -168,7 +273,6 @@ CREATE TABLE `employee` (
   KEY `idx_emp_company_status` (`company_id`,`status`),
   KEY `idx_emp_company_phone` (`company_id`,`phone`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='员工信息表';
-
 DROP TABLE IF EXISTS `employee_shop_charge`;
 CREATE TABLE `employee_shop_charge` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '主键ID',
@@ -187,13 +291,27 @@ CREATE TABLE `employee_shop_charge` (
   KEY `idx_company_emp` (`company_id`,`employee_id`,`is_valid`),
   KEY `idx_company_shop` (`company_id`,`shop_id`,`is_valid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='员工店铺负责关联表';
-
+DROP TABLE IF EXISTS `inbound_no_seq`;
+CREATE TABLE `inbound_no_seq` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `company_id` bigint unsigned NOT NULL,
+  `inbound_type` varchar(16) NOT NULL COMMENT '入库类型码: CG/XT/TH/SC',
+  `biz_date` varchar(8) NOT NULL COMMENT '入库日期 YYYYMMDD',
+  `warehouse_code` varchar(32) NOT NULL COMMENT '仓库编码',
+  `current_seq` int unsigned NOT NULL DEFAULT '0' COMMENT '当日流水号',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_inbound_no_seq` (`company_id`,`inbound_type`,`biz_date`,`warehouse_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='入库单号每日分仓分类型流水计数器';
 DROP TABLE IF EXISTS `inventory_batch`;
 CREATE TABLE `inventory_batch` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '批次ID',
   `company_id` bigint unsigned NOT NULL COMMENT '归属租户ID',
   `warehouse_id` bigint unsigned NOT NULL DEFAULT '0' COMMENT '仓库ID',
   `sku_id` bigint unsigned NOT NULL COMMENT 'SKU ID',
+  `inbound_no` varchar(64) DEFAULT '' COMMENT '入库单号，如 CG20261202-WK-0001',
+  `inbound_type` varchar(16) DEFAULT 'CG' COMMENT '入库类型码: CG采购/XT调拨/TH退货/SC生产投料回库',
   `batch_no` varchar(64) NOT NULL COMMENT '批次编号',
   `supplier_id` bigint unsigned NOT NULL COMMENT '供货供应商ID',
   `purchase_order_id` bigint unsigned DEFAULT NULL COMMENT '来源采购单ID',
@@ -220,7 +338,6 @@ CREATE TABLE `inventory_batch` (
   KEY `idx_batch_company_po` (`company_id`,`purchase_order_id`),
   CONSTRAINT `chk_batch_qty` CHECK (((`stock_qty` >= 0) and (`available_qty` >= 0) and (`locked_qty` >= 0) and (`stock_qty` = (`available_qty` + `locked_qty`))))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='库存批次明细表';
-
 DROP TABLE IF EXISTS `inventory_log`;
 CREATE TABLE `inventory_log` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '流水ID',
@@ -232,6 +349,7 @@ CREATE TABLE `inventory_log` (
   `change_qty` decimal(14,4) NOT NULL COMMENT '变动数量，正增负减',
   `after_qty` decimal(14,4) NOT NULL DEFAULT '0.0000' COMMENT '变动后库存',
   `type` varchar(20) NOT NULL COMMENT '类型：IN入库/OUT出库/LOCK锁定/UNLOCK解锁/RETURN退货回库',
+  `inbound_no` varchar(64) DEFAULT '' COMMENT '关联入库单号',
   `ref_type` varchar(20) DEFAULT '' COMMENT '关联单据类型：ORDER/PURCHASE/RETURN',
   `ref_id` bigint unsigned DEFAULT NULL COMMENT '关联单据ID',
   `operator_id` bigint unsigned DEFAULT NULL COMMENT '操作人ID',
@@ -243,14 +361,67 @@ CREATE TABLE `inventory_log` (
   KEY `idx_log_company_batch` (`company_id`,`batch_id`),
   KEY `idx_log_company_wh_sku_time` (`company_id`,`warehouse_id`,`sku_id`,`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='库存变动流水表（永久留存）';
-
+DROP TABLE IF EXISTS `legal_entity`;
+CREATE TABLE `legal_entity` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '经营主体ID',
+  `company_id` bigint unsigned NOT NULL COMMENT '归属集团租户ID',
+  `entity_code` varchar(64) DEFAULT '' COMMENT '主体编码',
+  `entity_name` varchar(255) NOT NULL COMMENT '公司全称/营业执照名称',
+  `short_name` varchar(100) DEFAULT '' COMMENT '公司简称',
+  `taxpayer_type` varchar(20) NOT NULL DEFAULT 'SMALL_SCALE' COMMENT '纳税人资质：GENERAL一般纳税人 / SMALL_SCALE小规模',
+  `tax_no` varchar(50) DEFAULT '' COMMENT '统一社会信用代码/税号',
+  `legal_person` varchar(50) DEFAULT '' COMMENT '法定代表人',
+  `bank_name` varchar(100) DEFAULT '' COMMENT '开户银行',
+  `bank_account` varchar(50) DEFAULT '' COMMENT '对公账号',
+  `bank_cnaps` varchar(20) DEFAULT '' COMMENT '联行号',
+  `contact_person` varchar(50) DEFAULT '' COMMENT '联系人',
+  `contact_phone` varchar(20) DEFAULT '' COMMENT '联系电话',
+  `address` varchar(255) DEFAULT '' COMMENT '注册/办公地址',
+  `remark` varchar(255) DEFAULT '' COMMENT '备注',
+  `status` tinyint unsigned DEFAULT '1' COMMENT '1正常 0停用',
+  `deleted_at` datetime NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT '删除时间',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_entity_company_taxpayer` (`company_id`,`taxpayer_type`),
+  KEY `idx_entity_company_taxno` (`company_id`,`tax_no`),
+  KEY `idx_entity_company_status` (`company_id`,`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='集团下属经营主体/公司档案表';
+DROP TABLE IF EXISTS `monthly_statement`;
+CREATE TABLE `monthly_statement` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '对账单ID',
+  `company_id` bigint unsigned NOT NULL COMMENT '归属租户ID',
+  `statement_no` varchar(32) NOT NULL COMMENT '对账单号',
+  `customer_id` bigint unsigned NOT NULL COMMENT '客户ID',
+  `period` varchar(7) NOT NULL COMMENT '账期 YYYY-MM',
+  `order_count` int NOT NULL DEFAULT '0' COMMENT '订单数量',
+  `total_amount` decimal(14,2) NOT NULL DEFAULT '0.00' COMMENT '账期订单总额',
+  `refund_amount` decimal(14,2) NOT NULL DEFAULT '0.00' COMMENT '账期退款总额',
+  `receivable_amount` decimal(14,2) NOT NULL DEFAULT '0.00' COMMENT '应收金额',
+  `paid_amount` decimal(14,2) NOT NULL DEFAULT '0.00' COMMENT '已收金额',
+  `unpaid_amount` decimal(14,2) NOT NULL DEFAULT '0.00' COMMENT '未收金额',
+  `due_date` date NOT NULL COMMENT '到期还款日',
+  `status` varchar(20) NOT NULL DEFAULT 'DRAFT' COMMENT '状态：DRAFT/CONFIRMED/PARTIAL/SETTLED',
+  `remark` varchar(500) DEFAULT '' COMMENT '备注',
+  `confirmed_at` datetime DEFAULT NULL COMMENT '确认时间',
+  `settled_at` datetime DEFAULT NULL COMMENT '结清时间',
+  `deleted_at` datetime NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT '删除时间',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_ms_company_no` (`company_id`,`statement_no`,`deleted_at`),
+  KEY `idx_ms_customer_id` (`customer_id`),
+  KEY `idx_ms_company_customer_period` (`company_id`,`customer_id`,`period`),
+  KEY `idx_ms_company_status_due` (`company_id`,`status`,`due_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='月结对账单主表';
 DROP TABLE IF EXISTS `order_info`;
 CREATE TABLE `order_info` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '订单ID',
   `company_id` bigint unsigned NOT NULL COMMENT '归属租户ID',
   `shop_id` bigint unsigned NOT NULL COMMENT '来源店铺ID',
+  `order_channel` varchar(20) DEFAULT 'OFFLINE' COMMENT '订单渠道：ONLINE线上 / OFFLINE线下',
   `platform_order_no` varchar(64) DEFAULT '' COMMENT '第三方平台订单号',
-  `order_no` varchar(32) NOT NULL COMMENT '系统内部订单号',
+  `order_no` varchar(64) NOT NULL COMMENT '订单号（线上=平台单号，线下=系统自动生成）',
   `order_type` varchar(20) DEFAULT 'NORMAL' COMMENT '订单类型 NORMAL正常/BRUSH刷单',
   `customer_id` bigint unsigned DEFAULT NULL COMMENT '客户ID',
   `employee_id` bigint unsigned DEFAULT NULL COMMENT '销售员/业务员ID',
@@ -260,6 +431,9 @@ CREATE TABLE `order_info` (
   `pay_amount` decimal(14,2) NOT NULL DEFAULT '0.00' COMMENT '实付金额',
   `order_status` varchar(20) DEFAULT 'PAID' COMMENT '订单状态 PAID已付款/PARTIAL_DELIVERED部分发货/DELIVERED已发货/FINISHED已完结/CANCELLED已取消',
   `pay_status` tinyint unsigned DEFAULT '1' COMMENT '支付状态 0未付 1已付',
+  `settlement_type` varchar(20) NOT NULL DEFAULT 'PREPAID' COMMENT '结算方式：PREPAID现结/MONTHLY月结',
+  `due_date` date DEFAULT NULL COMMENT '月结应收截止日',
+  `statement_id` bigint unsigned DEFAULT NULL COMMENT '归属月结对账单ID',
   `is_exclude_stat` tinyint unsigned DEFAULT '0' COMMENT '是否排除统计 0否 1是（刷单）',
   `remark` varchar(500) DEFAULT '' COMMENT '订单备注',
   `pay_time` datetime DEFAULT NULL COMMENT '付款时间',
@@ -276,9 +450,9 @@ CREATE TABLE `order_info` (
   KEY `idx_order_company_platformno` (`company_id`,`platform_order_no`),
   KEY `idx_order_company_customer` (`company_id`,`customer_id`),
   KEY `idx_order_company_ctime` (`company_id`,`created_at`),
-  KEY `idx_order_company_employee` (`company_id`,`employee_id`)
+  KEY `idx_order_company_employee` (`company_id`,`employee_id`),
+  KEY `idx_order_statement_id` (`statement_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='销售订单主表';
-
 DROP TABLE IF EXISTS `order_item`;
 CREATE TABLE `order_item` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '明细ID',
@@ -286,7 +460,10 @@ CREATE TABLE `order_item` (
   `order_id` bigint unsigned NOT NULL COMMENT '订单ID',
   `sku_id` bigint unsigned NOT NULL COMMENT 'SKU ID',
   `quantity` decimal(14,4) NOT NULL COMMENT '购买数量',
+  `unit` varchar(20) DEFAULT '' COMMENT '数量单位（如 g/kg/ml/L，可自由填写）',
   `unit_price` decimal(14,4) NOT NULL COMMENT '成交单价',
+  `cost_price_snapshot` decimal(14,4) NOT NULL DEFAULT '0.0000' COMMENT '下单时成本价快照（固化留存，不随后续采购/报价变动）',
+  `cost_source` varchar(20) NOT NULL DEFAULT '' COMMENT '成本快照来源：BATCH库存批次 / QUOTE供应商报价 / PURCHASE历史采购 / MANUAL手工',
   `total_price` decimal(14,2) NOT NULL COMMENT '明细总价',
   `deleted_at` datetime NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT '删除时间',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -295,7 +472,6 @@ CREATE TABLE `order_item` (
   KEY `idx_oi_company_order` (`company_id`,`order_id`),
   KEY `idx_oi_company_sku` (`company_id`,`sku_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='销售订单明细表';
-
 DROP TABLE IF EXISTS `order_item_batch`;
 CREATE TABLE `order_item_batch` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '出库关联ID',
@@ -313,7 +489,6 @@ CREATE TABLE `order_item_batch` (
   KEY `idx_oib_company_batch` (`company_id`,`batch_id`),
   KEY `idx_oib_company_delivery_item` (`company_id`,`delivery_item_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='订单出库批次关联表';
-
 DROP TABLE IF EXISTS `order_payment`;
 CREATE TABLE `order_payment` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '支付记录ID',
@@ -334,7 +509,6 @@ CREATE TABLE `order_payment` (
   KEY `idx_pay_company_third` (`company_id`,`third_party_no`),
   KEY `idx_pay_company_time` (`company_id`,`pay_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='订单支付流水表（永久留存）';
-
 DROP TABLE IF EXISTS `product`;
 CREATE TABLE `product` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '商品SPU ID',
@@ -346,6 +520,8 @@ CREATE TABLE `product` (
   `cas_no` varchar(64) DEFAULT '' COMMENT 'CAS号',
   `category` varchar(100) DEFAULT '' COMMENT '一级商品分类',
   `subcategory` varchar(64) DEFAULT '' COMMENT '二级商品分类',
+  `grade` varchar(32) DEFAULT '' COMMENT '等级/级别',
+  `test_method` varchar(32) DEFAULT '' COMMENT '检测方法',
   `status` tinyint unsigned DEFAULT '1' COMMENT '1上架 0下架',
   `deleted_at` datetime NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT '删除时间',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -355,7 +531,6 @@ CREATE TABLE `product` (
   KEY `idx_product_company_cas` (`company_id`,`cas_no`),
   KEY `idx_product_company_cat` (`company_id`,`category`,`subcategory`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='商品SPU主表';
-
 DROP TABLE IF EXISTS `product_sku`;
 CREATE TABLE `product_sku` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT 'SKU ID',
@@ -363,10 +538,15 @@ CREATE TABLE `product_sku` (
   `product_id` bigint unsigned NOT NULL COMMENT '关联SPU ID',
   `package_size` varchar(50) NOT NULL COMMENT '包装规格',
   `sku_code` varchar(100) NOT NULL COMMENT 'SKU编码',
+  `cas_no` varchar(64) DEFAULT '' COMMENT 'CAS号',
+  `mesh_size` varchar(32) DEFAULT '' COMMENT '目数',
   `base_unit` varchar(20) NOT NULL DEFAULT 'kg' COMMENT '基础计量单位 kg/g/L/mL',
   `aux_unit` varchar(20) DEFAULT '' COMMENT '包装辅助单位 桶/瓶/袋',
   `unit_conversion` decimal(14,4) NOT NULL DEFAULT '1.0000' COMMENT '辅助单位换算为基础单位的系数',
   `product_color` varchar(60) DEFAULT '' COMMENT '产品颜色',
+  `extraction_method` varchar(64) DEFAULT '' COMMENT '提取工艺',
+  `grade` varchar(32) DEFAULT '' COMMENT '等级/级别',
+  `test_method` varchar(32) DEFAULT '' COMMENT '检测方法',
   `purity` decimal(5,2) DEFAULT NULL COMMENT '产品纯度百分比',
   `status` tinyint unsigned DEFAULT '1' COMMENT '1启用 0停用',
   `deleted_at` datetime NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT '删除时间',
@@ -375,9 +555,9 @@ CREATE TABLE `product_sku` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_sku_company_code` (`company_id`,`sku_code`,`deleted_at`),
   KEY `idx_sku_company_product` (`company_id`,`product_id`),
+  KEY `idx_sku_company_cas` (`company_id`,`cas_no`),
   CONSTRAINT `chk_sku_purity` CHECK (((`purity` is null) or ((`purity` >= 0) and (`purity` <= 100))))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='商品SKU规格表';
-
 DROP TABLE IF EXISTS `purchase_order`;
 CREATE TABLE `purchase_order` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '采购单ID',
@@ -401,7 +581,6 @@ CREATE TABLE `purchase_order` (
   KEY `idx_po_company_employee` (`company_id`,`employee_id`),
   KEY `idx_po_company_status_ctime` (`company_id`,`status`,`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='采购订单主表';
-
 DROP TABLE IF EXISTS `purchase_order_item`;
 CREATE TABLE `purchase_order_item` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '采购明细ID',
@@ -421,7 +600,6 @@ CREATE TABLE `purchase_order_item` (
   KEY `idx_poi_company_po` (`company_id`,`purchase_id`),
   KEY `idx_poi_company_sku` (`company_id`,`sku_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='采购订单明细表';
-
 DROP TABLE IF EXISTS `refund`;
 CREATE TABLE `refund` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '退款ID',
@@ -443,7 +621,6 @@ CREATE TABLE `refund` (
   KEY `idx_refund_company_return` (`company_id`,`return_id`),
   KEY `idx_refund_company_time` (`company_id`,`refund_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='退款流水表（永久留存）';
-
 DROP TABLE IF EXISTS `sales_return_item`;
 CREATE TABLE `sales_return_item` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '退货明细ID',
@@ -464,7 +641,6 @@ CREATE TABLE `sales_return_item` (
   KEY `idx_sri_company_return` (`company_id`,`return_id`),
   KEY `idx_sri_company_batch` (`company_id`,`batch_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='退货商品明细表';
-
 DROP TABLE IF EXISTS `sales_return_note`;
 CREATE TABLE `sales_return_note` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '退货单ID',
@@ -489,7 +665,6 @@ CREATE TABLE `sales_return_note` (
   KEY `idx_return_company_customer` (`company_id`,`customer_id`),
   KEY `idx_return_company_shop_status` (`company_id`,`shop_id`,`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='销售退货入库单';
-
 DROP TABLE IF EXISTS `sample_item`;
 CREATE TABLE `sample_item` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '打样明细ID',
@@ -499,13 +674,13 @@ CREATE TABLE `sample_item` (
   `sku_id` bigint unsigned NOT NULL COMMENT '样品SKU ID',
   `batch_id` bigint unsigned DEFAULT NULL COMMENT '样品出库批次ID',
   `quantity` decimal(14,4) NOT NULL COMMENT '样品数量',
+  `unit` varchar(20) DEFAULT '' COMMENT '样品单位（如 g/ml/kg/L，可自由填写）',
   `sample_fee` decimal(14,2) NOT NULL DEFAULT '0.00' COMMENT '单品样品费(元，最小为0)',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   PRIMARY KEY (`id`),
   KEY `idx_si_company_order` (`company_id`,`sample_order_id`),
   KEY `idx_si_company_sku` (`company_id`,`sku_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='打样单明细表';
-
 DROP TABLE IF EXISTS `sample_order`;
 CREATE TABLE `sample_order` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '打样单ID',
@@ -535,11 +710,11 @@ CREATE TABLE `sample_order` (
   KEY `idx_sample_company_tracking` (`company_id`,`tracking_no`),
   KEY `idx_sample_company_employee` (`company_id`,`employee_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='客户打样申请表';
-
 DROP TABLE IF EXISTS `shop`;
 CREATE TABLE `shop` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '店铺ID',
   `company_id` bigint unsigned NOT NULL COMMENT '归属租户ID',
+  `entity_id` bigint unsigned DEFAULT NULL COMMENT '归属经营主体/公司ID',
   `shop_name` varchar(100) NOT NULL COMMENT '店铺名称',
   `platform` varchar(50) NOT NULL COMMENT '平台：1688/TMALL/DOUYIN/OFFLINE',
   `shop_url` varchar(255) DEFAULT '' COMMENT '店铺主页链接',
@@ -548,9 +723,9 @@ CREATE TABLE `shop` (
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`),
-  KEY `idx_shop_company` (`company_id`)
+  KEY `idx_shop_company` (`company_id`),
+  KEY `idx_shop_company_entity` (`company_id`,`entity_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='销售店铺渠道表';
-
 DROP TABLE IF EXISTS `supplier`;
 CREATE TABLE `supplier` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '供应商ID',
@@ -575,7 +750,6 @@ CREATE TABLE `supplier` (
   KEY `idx_supplier_company_taxno` (`company_id`,`credit_code`),
   KEY `idx_supplier_company_status` (`company_id`,`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='供应商信息表';
-
 DROP TABLE IF EXISTS `supplier_quote`;
 CREATE TABLE `supplier_quote` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '报价ID',
@@ -599,7 +773,6 @@ CREATE TABLE `supplier_quote` (
   KEY `idx_quote_company_supplier_sku` (`company_id`,`supplier_id`,`sku_id`),
   KEY `idx_quote_company_sku_valid` (`company_id`,`sku_id`,`status`,`valid_start_date`,`valid_end_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='供应商SKU报价台账';
-
 DROP TABLE IF EXISTS `sys_dict`;
 CREATE TABLE `sys_dict` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '字典ID',
@@ -618,7 +791,6 @@ CREATE TABLE `sys_dict` (
   UNIQUE KEY `uk_dict_company_type_code` (`company_id`,`dict_type`,`dict_code`,`deleted_at`),
   KEY `idx_dict_company_type_sort` (`company_id`,`dict_type`,`status`,`sort`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='系统字典表';
-
 DROP TABLE IF EXISTS `warehouse`;
 CREATE TABLE `warehouse` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '仓库ID',

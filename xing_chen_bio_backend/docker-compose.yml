@@ -1,14 +1,17 @@
 services:
   mysql:
-    image: mysql:9.1
+    image: mysql:8.4
     container_name: xingchen-mysql
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-xingchen123}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请先在 .env.prod 中设置 MYSQL_ROOT_PASSWORD}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-xing_chen_bio}
+      MYSQL_USER: ${MYSQL_USER:-xingchen_app}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请先在 .env.prod 中设置 MYSQL_PASSWORD}
       TZ: Asia/Shanghai
     ports:
-      - "3306:3306"
+      # 仅绑定本机回环地址，禁止局域网/公网直连数据库；本机备份或 MCP 可通过 127.0.0.1 访问
+      - "127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306"
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_0900_ai_ci
@@ -16,17 +19,54 @@ services:
       - mysql_data:/var/lib/mysql
       - ./sql:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p${MYSQL_ROOT_PASSWORD:-xingchen123}"]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD"]
       interval: 10s
       timeout: 5s
       retries: 10
 
+  api:
+    build: .
+    container_name: xingchen-api
+    restart: unless-stopped
+    environment:
+      FLASK_ENV: ${FLASK_ENV:-production}
+      SECRET_KEY: ${SECRET_KEY:?请先在 .env.prod 中设置 SECRET_KEY}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?请先在 .env.prod 中设置 JWT_SECRET_KEY}
+      ALLOW_TENANT_BOOTSTRAP: ${ALLOW_TENANT_BOOTSTRAP:-false}
+      BOOTSTRAP_SECRET: ${BOOTSTRAP_SECRET:-}
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-xingchen_app}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-xing_chen_bio}?charset=utf8mb4
+      REDIS_URL: ${REDIS_URL:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      TZ: Asia/Shanghai
+    volumes:
+      - ./logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5000/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  frontend:
+    build: ../frontend
+    container_name: xingchen-frontend
+    restart: unless-stopped
+    ports:
+      # 统一入口：前端静态资源 + /api/ 反向代理
+      - "${FRONTEND_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # 可选异步服务：仅在需要定时拉单 / 异步导出时用 `docker compose --profile async up -d` 启动
   redis:
     image: redis:7-alpine
     container_name: xingchen-redis
+    profiles: ["async"]
     restart: unless-stopped
-    ports:
-      - "6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -35,55 +75,26 @@ services:
       timeout: 3s
       retries: 5
 
-  api:
-    build: .
-    container_name: xingchen-api
-    restart: unless-stopped
-    environment:
-      FLASK_ENV: ${FLASK_ENV:-production}
-      SECRET_KEY: ${SECRET_KEY:-please-set-strong-secret-key}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-please-set-strong-jwt-secret-key-32bytes!}
-      ALLOW_TENANT_BOOTSTRAP: ${ALLOW_TENANT_BOOTSTRAP:-false}
-      BOOTSTRAP_SECRET: ${BOOTSTRAP_SECRET:-}
-      DATABASE_URL: mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:-xingchen123}@mysql:3306/${MYSQL_DATABASE:-xing_chen_bio}?charset=utf8mb4
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/2
-    ports:
-      - "5000:5000"
-    depends_on:
-      mysql:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-
   worker:
     build: .
     container_name: xingchen-worker
+    profiles: ["async"]
     restart: unless-stopped
     environment:
       FLASK_ENV: ${FLASK_ENV:-production}
-      SECRET_KEY: ${SECRET_KEY:-please-set-strong-secret-key}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-please-set-strong-jwt-secret-key-32bytes!}
-      DATABASE_URL: mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:-xingchen123}@mysql:3306/${MYSQL_DATABASE:-xing_chen_bio}?charset=utf8mb4
+      SECRET_KEY: ${SECRET_KEY}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-xingchen_app}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-xing_chen_bio}?charset=utf8mb4
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
+      TZ: Asia/Shanghai
     command: celery -A app.tasks.celery_app:celery worker --loglevel=info -B
     depends_on:
       mysql:
         condition: service_healthy
       redis:
         condition: service_healthy
-
-  frontend:
-    build: ../frontend
-    container_name: xingchen-frontend
-    restart: unless-stopped
-    ports:
-      - "8080:80"
-    depends_on:
-      - api
 
 volumes:
   mysql_data:

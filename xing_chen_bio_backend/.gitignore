@@ -5,6 +5,8 @@ __pycache__/
 venv/
 ENV/
 .env
+.env.prod
+.env.local
 logs/
 *.log
 .pytest_cache/
