@@ -9,7 +9,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.core.constants import (
     DELETED_AT_ZERO,
@@ -287,6 +287,10 @@ class InventoryService:
             if payload.expire_date is not None:
                 batch.expire_date = payload.expire_date
 
+        if batch.expire_date is not None and batch.expire_date < today_business():
+            raise BusinessError(
+                f"批号「{effective_batch_no}」在库批次已过期（{batch.expire_date}），不能继续合入可售库存"
+            )
         if batch.production_date is None and payload.production_date is not None:
             batch.production_date = payload.production_date
         if batch.expire_date is None and payload.expire_date is not None:
@@ -394,7 +398,9 @@ class InventoryService:
                     )
                     db.session.add(batch)
                     db.session.flush()
-            except IntegrityError:
+            except (IntegrityError, OperationalError) as exc:
+                if isinstance(exc, OperationalError) and "1213" not in str(exc) and "deadlock" not in str(exc).lower():
+                    raise
                 self._sqlite_lock_batches(*batch_conds)
                 batch = db.session.scalars(
                     select(InventoryBatch)
@@ -1008,26 +1014,43 @@ class InventoryService:
                 for_update=True,
             )
             if target_batch is None:
-                before_qty = Decimal("0.0000")
-                target_batch = InventoryBatch(
-                    company_id=company_id,
-                    warehouse_id=batch.warehouse_id,
-                    sku_id=batch.sku_id,
-                    inbound_no=inbound_no,
-                    inbound_type=InboundType.TH.value,
-                    batch_no=q_batch_no,
-                    supplier_id=batch.supplier_id,
-                    purchase_order_id=batch.purchase_order_id,
-                    purchase_item_id=batch.purchase_item_id,
-                    production_date=batch.production_date,
-                    expire_date=batch.expire_date,
-                    purchase_price=batch.purchase_price,
-                    stock_qty=qty,
-                    available_qty=Decimal("0.0000"),
-                    locked_qty=qty,
-                )
-                db.session.add(target_batch)
-                db.session.flush()
+                try:
+                    with db.session.begin_nested():
+                        before_qty = Decimal("0.0000")
+                        target_batch = InventoryBatch(
+                            company_id=company_id,
+                            warehouse_id=batch.warehouse_id,
+                            sku_id=batch.sku_id,
+                            inbound_no=inbound_no,
+                            inbound_type=InboundType.TH.value,
+                            batch_no=q_batch_no,
+                            supplier_id=batch.supplier_id,
+                            purchase_order_id=batch.purchase_order_id,
+                            purchase_item_id=batch.purchase_item_id,
+                            production_date=batch.production_date,
+                            expire_date=batch.expire_date,
+                            purchase_price=batch.purchase_price,
+                            stock_qty=qty,
+                            available_qty=Decimal("0.0000"),
+                            locked_qty=qty,
+                        )
+                        db.session.add(target_batch)
+                        db.session.flush()
+                except (IntegrityError, OperationalError) as exc:
+                    if isinstance(exc, OperationalError) and "1213" not in str(exc) and "deadlock" not in str(exc).lower():
+                        raise
+                    target_batch = self.repo.get_batch_by_key(
+                        company_id=company_id,
+                        warehouse_id=batch.warehouse_id,
+                        sku_id=batch.sku_id,
+                        batch_no=q_batch_no,
+                        for_update=True,
+                    )
+                    if target_batch is None:
+                        raise
+                    before_qty = Decimal(target_batch.stock_qty)
+                    target_batch.stock_qty = before_qty + qty
+                    target_batch.locked_qty = Decimal(target_batch.locked_qty) + qty
             else:
                 before_qty = Decimal(target_batch.stock_qty)
                 target_batch.stock_qty = before_qty + qty

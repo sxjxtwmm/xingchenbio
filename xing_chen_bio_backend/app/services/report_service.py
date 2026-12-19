@@ -654,8 +654,16 @@ class ReportService:
             ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             net_base_qty = max(base_qty - ret_base_qty, Decimal("0.0000"))
             snap_cost = Decimal(r["cost_price_snapshot"] or Decimal("0"))
-            bucket["total_qty"] += base_qty
-            bucket["sales_amount"] += Decimal(r["total_price"] or Decimal("0"))
+            gross_sales = Decimal(r["total_price"] or Decimal("0"))
+            net_sales = (
+                (gross_sales * net_base_qty / base_qty).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                if base_qty > Decimal("0")
+                else Decimal("0.00")
+            )
+            bucket["total_qty"] += net_base_qty
+            bucket["sales_amount"] += net_sales
             bucket["cost_amount"] += net_base_qty * snap_cost
 
         results: list[dict[str, Any]] = []

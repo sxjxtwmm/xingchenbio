@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hmac
+
 from flask import Blueprint, current_app, g, request
 from flask_jwt_extended import get_jwt, get_jwt_identity, jwt_required
 from sqlalchemy import func, select
@@ -44,7 +46,7 @@ def bootstrap_tenant():
         or 0
     )
     if existing_companies > 0 and not allow:
-        if not secret or header_secret != secret:
+        if not secret or not hmac.compare_digest(header_secret, secret):
             raise PermissionDeniedError("系统已完成初始化，已禁止公开创建新租户")
     body: RegisterCompanyAdminRequest = g.body
     data = AuthService.bootstrap_company_admin(**body.model_dump())

@@ -15,12 +15,12 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from app.core.constants import DELETED_AT_ZERO, GLOBAL_COMPANY_ID
+from app.core.constants import DELETED_AT_ZERO, GLOBAL_COMPANY_ID, PurchaseStatus
 from app.extensions import db
 from app.models.inventory import InventoryBatch
 from app.models.partner import SupplierQuote
 from app.models.product import Product, ProductSku
-from app.models.purchase import PurchaseOrderItem
+from app.models.purchase import PurchaseOrder, PurchaseOrderItem
 from app.utils.date_util import today_business
 
 
@@ -116,13 +116,17 @@ def resolve_sku_costs_batch(
 
     remaining = [sid for sid in unique_ids if sid not in resolved]
     if remaining:
-        # 3. Latest historical purchase price per remaining SKU (1 SQL)
+        # 3. Latest historical purchase price per remaining SKU (excluding cancelled POs)
         po_rows = db.session.execute(
             select(PurchaseOrderItem.sku_id, PurchaseOrderItem.unit_price)
+            .join(PurchaseOrder, PurchaseOrder.id == PurchaseOrderItem.purchase_id)
             .where(
                 PurchaseOrderItem.company_id == company_id,
                 PurchaseOrderItem.sku_id.in_(remaining),
                 PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
+                PurchaseOrder.company_id == company_id,
+                PurchaseOrder.deleted_at == DELETED_AT_ZERO,
+                PurchaseOrder.status != PurchaseStatus.CANCELLED.value,
             )
             .order_by(PurchaseOrderItem.sku_id.asc(), PurchaseOrderItem.id.desc())
         ).all()
@@ -176,6 +180,7 @@ def list_sku_cost_catalog(
             ProductSku.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
             ProductSku.deleted_at == DELETED_AT_ZERO,
             ProductSku.status == 1,
+            Product.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
             Product.deleted_at == DELETED_AT_ZERO,
         )
         .order_by(ProductSku.id.desc())

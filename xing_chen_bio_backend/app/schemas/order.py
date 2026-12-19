@@ -152,8 +152,8 @@ class DeliveryCreateSchema(AppSchema):
 
     @model_validator(mode="after")
     def _validate_drop_ship(self) -> DeliveryCreateSchema:
-        if self.delivery_type == DeliveryType.DROP_SHIP and self.supplier_id is None:
-            raise ValueError("供应商代发 (DROP_SHIP) 时必须填写 supplier_id")
+        if self.delivery_type == DeliveryType.DROP_SHIP and (self.supplier_id is None or self.supplier_id <= 0):
+            raise ValueError("供应商代发 (DROP_SHIP) 时必须填写有效的 supplier_id")
         if self.delivery_type == DeliveryType.SELF and self.warehouse_id <= 0:
             raise ValueError("自仓发货 (SELF) 时必须选择出库仓库")
         return self
@@ -171,8 +171,8 @@ class DeliveryPackageInput(AppSchema):
 
     @model_validator(mode="after")
     def _validate_package(self) -> DeliveryPackageInput:
-        if self.delivery_type == DeliveryType.DROP_SHIP and self.supplier_id is None:
-            raise ValueError("供应商代发 (DROP_SHIP) 时必须填写 supplier_id")
+        if self.delivery_type == DeliveryType.DROP_SHIP and (self.supplier_id is None or self.supplier_id <= 0):
+            raise ValueError("供应商代发 (DROP_SHIP) 时必须填写有效的 supplier_id")
         if self.delivery_type == DeliveryType.SELF and self.warehouse_id <= 0:
             raise ValueError("自仓发货 (SELF) 时必须选择出库仓库")
         return self

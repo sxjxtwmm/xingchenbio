@@ -314,6 +314,16 @@ def create_sku():
     if body.is_global and not get_context().is_super_admin:
         raise PermissionDeniedError("仅管理员可创建全局共享 SKU")
     cid = GLOBAL_COMPANY_ID if body.is_global else get_company_id()
+    allowed_spu_cids = [GLOBAL_COMPANY_ID] if body.is_global else [GLOBAL_COMPANY_ID, get_company_id()]
+    spu = db.session.scalars(
+        select(Product).where(
+            Product.id == body.product_id,
+            Product.company_id.in_(allowed_spu_cids),
+            Product.deleted_at == DELETED_AT_ZERO,
+        )
+    ).first()
+    if spu is None:
+        raise NotFoundError("关联商品 SPU 不存在或无权引用")
     sku = ProductSku(company_id=cid, status=1, **body.model_dump(exclude={"is_global"}))
     db.session.add(sku)
     db.session.commit()
@@ -450,6 +460,15 @@ def sku_cost_catalog():
 @require_auth
 def sku_cost_snapshot(sku_id: int):
     """Preview current cost price snapshot for a single SKU before quoting."""
+    sku_exists = db.session.scalar(
+        select(ProductSku.id).where(
+            ProductSku.id == sku_id,
+            ProductSku.company_id.in_([GLOBAL_COMPANY_ID, get_company_id()]),
+            ProductSku.deleted_at == DELETED_AT_ZERO,
+        )
+    )
+    if sku_exists is None:
+        raise NotFoundError("SKU 不存在")
     warehouse_id = request.args.get("warehouse_id", type=int)
     snap = resolve_sku_current_cost(
         company_id=get_company_id(),

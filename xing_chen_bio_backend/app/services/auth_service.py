@@ -254,7 +254,7 @@ class AuthService:
     def verify_active_session(
         cls, *, user_id: int, token_version: int | None
     ) -> dict[str, Any]:
-        """Verify user & linked employee are active and token_version matches; return live claims."""
+        """Verify user, company, lock status & linked employee are active and token_version matches."""
         user = db.session.scalars(
             select(UserAccount).where(
                 UserAccount.id == user_id,
@@ -264,8 +264,19 @@ class AuthService:
         ).first()
         if user is None:
             raise AuthError("账号不存在或已停用，请重新登录")
-        if token_version is not None and int(user.token_version or 1) != int(token_version):
+        if user.locked_until is not None and user.locked_until > datetime.now().replace(microsecond=0):
+            raise AuthError("账号已被临时锁定，请稍后再试或联系管理员解锁")
+        if token_version is None or int(user.token_version or 1) != int(token_version):
             raise AuthError("登录状态已失效（密码或账号状态已变更），请重新登录")
+        company = db.session.scalars(
+            select(Company).where(
+                Company.id == user.company_id,
+                Company.status == 1,
+                Company.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if company is None:
+            raise AuthError("公司账号已停用或不存在")
         if user.employee_id is not None:
             emp = db.session.scalars(
                 select(Employee).where(
@@ -393,6 +404,8 @@ class AuthService:
         ).first()
         if user is None:
             raise AuthError("用户不存在或已禁用")
+        if user.locked_until is not None and user.locked_until > datetime.now().replace(microsecond=0):
+            raise AuthError("账号已被临时锁定，请稍后再试")
 
         company = db.session.scalars(
             select(Company).where(
@@ -407,7 +420,7 @@ class AuthService:
         if token_claims is not None:
             token_tv = token_claims.get("token_version")
             current_tv = int(user.token_version or 1)
-            if token_tv is not None and int(token_tv) != current_tv:
+            if token_tv is None or int(token_tv) != current_tv:
                 raise AuthError("登录状态已失效，请重新登录")
 
         if user.employee_id is not None:
@@ -494,6 +507,17 @@ class AuthService:
             )
             if len(valid_roles) != len(unique_role_ids):
                 raise NotFoundError("所选角色不存在或不属于当前公司")
+
+        if payload.employee_id is not None:
+            emp_exists = db.session.scalar(
+                select(Employee.id).where(
+                    Employee.id == payload.employee_id,
+                    Employee.company_id == company_id,
+                    Employee.deleted_at == DELETED_AT_ZERO,
+                )
+            )
+            if emp_exists is None:
+                raise NotFoundError("关联员工不存在或不属于当前公司")
 
         user = UserAccount(
             company_id=company_id,
@@ -583,6 +607,15 @@ class AuthService:
 
         bump_version = False
         if payload.employee_id is not None:
+            emp_exists = db.session.scalar(
+                select(Employee.id).where(
+                    Employee.id == payload.employee_id,
+                    Employee.company_id == company_id,
+                    Employee.deleted_at == DELETED_AT_ZERO,
+                )
+            )
+            if emp_exists is None:
+                raise NotFoundError("关联员工不存在或不属于当前公司")
             user.employee_id = payload.employee_id
         if payload.data_scope is not None:
             user.data_scope = payload.data_scope.value
@@ -901,3 +934,5 @@ class AuthService:
         if ctx.data_scope == DataScope.SELF.value:
             if ctx.employee_id is None or employee_id != ctx.employee_id:
                 raise PermissionDeniedError("无权访问非本人归属的业务单据")
+            return
+        raise PermissionDeniedError("未知的数据权限范围，已拒绝访问")

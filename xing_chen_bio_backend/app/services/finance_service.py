@@ -191,7 +191,7 @@ class FinanceService:
         elif paid_amount > Decimal("0.00"):
             st.status = StatementStatus.PARTIAL.value
             st.settled_at = None
-        elif st.status == StatementStatus.SETTLED.value:
+        elif st.status in (StatementStatus.SETTLED.value, StatementStatus.PARTIAL.value):
             st.status = StatementStatus.CONFIRMED.value
             st.settled_at = None
         return st
@@ -231,12 +231,14 @@ class FinanceService:
             )
             or Decimal("0.00")
         )
-        # 可收额度按"净收款"计算，退款后允许重新收款且不会超收
+        # 可收额度按"净收款"计算：月结账单内按净应收(pay_amount - already_refunded)封顶防跨单窜账；普通单按应付总额封顶(允许退款后重收，同时拦截¥0单超收)
+        order_receivable = max(order_payable - already_refunded, Decimal("0.00"))
+        pay_cap = order_receivable if order.statement_id is not None else order_payable
         net_paid_before = already_paid - already_refunded
-        if order_payable > Decimal("0.00") and net_paid_before + payload.pay_amount > order_payable:
-            remaining = max(order_payable - net_paid_before, Decimal("0.00"))
+        if net_paid_before + payload.pay_amount > pay_cap:
+            remaining = max(pay_cap - net_paid_before, Decimal("0.00"))
             raise BusinessError(
-                f"累计净收款金额 ({net_paid_before + payload.pay_amount:.2f}) 不能超过订单应付金额 ({order_payable:.2f})，当前剩余可收 {remaining:.2f}"
+                f"累计净收款金额 ({net_paid_before + payload.pay_amount:.2f}) 不能超过订单可收上限 ({pay_cap:.2f})，当前剩余可收 {remaining:.2f}"
             )
 
         now = datetime.now().replace(microsecond=0)
@@ -255,7 +257,7 @@ class FinanceService:
         db.session.flush()
 
         net_paid_after = net_paid_before + payload.pay_amount
-        if net_paid_after >= order_payable:
+        if order_receivable > Decimal("0.00") and net_paid_after >= order_receivable:
             order.pay_status = OrderPayStatus.PAID.value
             order.pay_time = now
         else:
@@ -939,6 +941,8 @@ class FinanceService:
         st = self._get_statement_locked(company_id=company_id, statement_id=statement_id)
         if st is None:
             raise NotFoundError("月结账单不存在")
+        if st.status == StatementStatus.DRAFT.value:
+            raise BusinessError("草稿状态的月结账单需先确认后再核销收款")
         if st.status == StatementStatus.SETTLED.value or Decimal(st.unpaid_amount) <= Decimal("0.00"):
             raise BusinessError("该月结账单已全部结清")
 

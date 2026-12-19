@@ -698,6 +698,10 @@ class OrderService:
 
             total = Decimal("0.00")
             items: list[OrderItem] = []
+            order_sku_meta = self._load_sku_meta(
+                company_id=company_id,
+                sku_ids={int(it.sku_id) for it in payload.items},
+            )
             for item_in in payload.items:
                 # Always freeze authoritative live cost snapshot on order creation (never linked dynamically)
                 snap = resolve_sku_current_cost(company_id=company_id, sku_id=item_in.sku_id)
@@ -713,10 +717,19 @@ class OrderService:
                     cost_snapshot = Decimal("0.0000")
                     cost_source = "NONE"
 
+                item_unit = (item_in.unit or "").strip()[:20]
                 if item_in.unit_price is not None:
                     unit_price = item_in.unit_price
                 else:
-                    unit_price = (cost_snapshot + (item_in.markup_amount or Decimal("0"))).quantize(
+                    sku_base_unit = order_sku_meta.get(int(item_in.sku_id), {}).get("base_unit", "")
+                    try:
+                        unit_scale = self._convert_unit_qty(Decimal("1"), item_unit, sku_base_unit)
+                    except BusinessError:
+                        unit_scale = Decimal("1")
+                    scaled_cost = (cost_snapshot * unit_scale).quantize(
+                        Decimal("0.0001"), rounding=ROUND_HALF_UP
+                    )
+                    unit_price = (scaled_cost + (item_in.markup_amount or Decimal("0"))).quantize(
                         Decimal("0.0001"), rounding=ROUND_HALF_UP
                     )
                     if unit_price < 0:
@@ -1045,11 +1058,18 @@ class OrderService:
             if remaining_qty > 0:
                 all_items_shipped = False
 
-            unit_markup = (Decimal(i.unit_price) - Decimal(i.cost_price_snapshot)).quantize(
-                Decimal("0.0001")
+            try:
+                unit_scale = self._convert_unit_qty(Decimal("1"), i.unit or "", meta.get("base_unit", ""))
+            except BusinessError:
+                unit_scale = Decimal("1")
+            unit_cost_in_order_unit = (Decimal(i.cost_price_snapshot) * unit_scale).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP
             )
-            line_cost = (Decimal(i.quantity) * Decimal(i.cost_price_snapshot)).quantize(
-                Decimal("0.01")
+            unit_markup = (Decimal(i.unit_price) - unit_cost_in_order_unit).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP
+            )
+            line_cost = (Decimal(i.quantity) * unit_scale * Decimal(i.cost_price_snapshot)).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
             )
             snapshot_cost_total += line_cost
             d["unit_markup"] = unit_markup
@@ -1588,6 +1608,8 @@ class OrderService:
         )
         if order.order_status == OrderStatus.CANCELLED.value:
             raise BusinessError("已取消订单不能发货")
+        if order.order_status == OrderStatus.DELIVERED.value:
+            raise BusinessError("已全部发货的订单不能继续发货")
         if order.order_status == OrderStatus.FINISHED.value:
             raise BusinessError("已完结订单不能继续发货")
         self._validate_delivery_targets(
@@ -1640,6 +1662,8 @@ class OrderService:
                 shipped_qty = shipped_map.get(o_item.id, Decimal("0"))
                 remaining = max(Decimal(o_item.quantity) - shipped_qty, Decimal("0"))
                 req_unit = (req_it.unit or "").strip()[:20]
+                if not req_unit and effective_sku_id == int(o_item.sku_id):
+                    req_unit = (o_item.unit or "").strip()[:20]
                 fulfill_qty = self._calc_delivery_fulfill_qty(
                     req_qty=req_it.quantity,
                     req_unit=req_unit,
@@ -1841,6 +1865,8 @@ class OrderService:
         )
         if order.order_status == OrderStatus.CANCELLED.value:
             raise BusinessError("已取消订单不能发货")
+        if order.order_status == OrderStatus.DELIVERED.value:
+            raise BusinessError("已全部发货的订单不能继续发货")
         if order.order_status == OrderStatus.FINISHED.value:
             raise BusinessError("已完结订单不能继续发货")
         self._validate_delivery_targets(
@@ -1896,6 +1922,8 @@ class OrderService:
                 shipped_qty = shipped_map.get(o_item.id, Decimal("0"))
                 remaining = max(Decimal(o_item.quantity) - shipped_qty, Decimal("0"))
                 req_unit = (req_it.unit or "").strip()[:20]
+                if not req_unit and effective_sku_id == int(o_item.sku_id):
+                    req_unit = (o_item.unit or "").strip()[:20]
                 fulfill_qty = self._calc_delivery_fulfill_qty(
                     req_qty=req_it.quantity,
                     req_unit=req_unit,
@@ -2323,9 +2351,9 @@ class OrderService:
                         Decimal(dn_fulfill_qty) * (dn_stock_qty / dn_total_in_base)
                     ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
                 else:
-                    order_equiv_qty = batch_qty
+                    order_equiv_qty = min(batch_qty, Decimal(o_item.quantity))
             else:
-                order_equiv_qty = batch_qty
+                order_equiv_qty = min(batch_qty, Decimal(o_item.quantity))
 
             if order_equiv_qty <= Decimal("0"):
                 order_equiv_qty = batch_qty
@@ -2373,6 +2401,7 @@ class OrderService:
             )
         )
         returned: dict[int, Decimal] = defaultdict(Decimal)
+        refund_only_qty: dict[int, Decimal] = defaultdict(Decimal)
         unassigned: dict[int, Decimal] = defaultdict(Decimal)
         for item_id, batch_id, return_type, quantity in history:
             returned[item_id] += quantity
@@ -2380,6 +2409,8 @@ class OrderService:
                 balance = balances[item_id].get(batch_id)
                 matched = balance.take(quantity) if balance else Decimal("0")
                 unassigned[item_id] += quantity - matched
+            else:
+                refund_only_qty[item_id] += quantity
 
         # Older returns could all be posted against the first batch. Reserve their
         # overflow against the remaining allocations without rewriting stock history.
@@ -2388,7 +2419,7 @@ class OrderService:
                 if not remaining:
                     break
                 remaining -= balance.take(remaining)
-        return returned, balances
+        return returned, balances, refund_only_qty
 
     def create_sales_return(
         self,
@@ -2416,13 +2447,15 @@ class OrderService:
                 )
             ).all()
         }
-        returned_map, balances = self._load_return_balances(
+        returned_map, balances, refund_only_map = self._load_return_balances(
             company_id=company_id, order_id=order.id, order_items=order_items
         )
-        # 退货数量必须受"已发货且未退"约束：未发出的货无从退回，退款也不能超过已发部分
+        # 退货数量必须受"已发货且未退"约束：未发出的货无从退回，仅退款同样占用可退上限
         returnable_remaining: dict[int, Decimal] = {
-            item_id: sum(
-                (bal.remaining_qty for bal in item_balances.values()), Decimal("0")
+            item_id: max(
+                sum((bal.remaining_qty for bal in item_balances.values()), Decimal("0"))
+                - refund_only_map.get(item_id, Decimal("0")),
+                Decimal("0"),
             )
             for item_id, item_balances in balances.items()
         }
@@ -2835,6 +2868,16 @@ class OrderService:
         if customer is None:
             raise NotFoundError("打样关联客户不存在或已删除")
 
+        if payload.employee_id is not None:
+            emp_exists = db.session.scalar(
+                select(Employee.id).where(
+                    Employee.id == payload.employee_id,
+                    Employee.company_id == company_id,
+                    Employee.deleted_at == DELETED_AT_ZERO,
+                )
+            )
+            if emp_exists is None:
+                raise NotFoundError("指定跟进员工不存在或不属于当前租户")
         if payload.warehouse_id > 0:
             self._validate_delivery_targets(
                 company_id=company_id,

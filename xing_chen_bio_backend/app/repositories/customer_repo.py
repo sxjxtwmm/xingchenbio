@@ -8,7 +8,7 @@ from app.core.constants import ContactRelType
 from app.extensions import db
 from app.models.fulfillment import SalesReturnNote, SampleOrder
 from app.models.order import OrderInfo
-from app.models.partner import CompanyContact, Customer, CustomerShopRel
+from app.models.partner import CompanyContact, Customer, CustomerFollowUp, CustomerShopRel
 from app.repositories.base import BaseRepository
 
 
@@ -62,6 +62,7 @@ class CustomerRepository(BaseRepository[Customer]):
             ("orders", OrderInfo),
             ("sales_returns", SalesReturnNote),
             ("samples", SampleOrder),
+            ("follow_ups", CustomerFollowUp),
         ]:
             res = db.session.execute(
                 update(model_cls)

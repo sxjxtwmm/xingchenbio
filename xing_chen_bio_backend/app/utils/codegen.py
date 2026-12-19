@@ -6,7 +6,7 @@ import secrets
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 # 统一采用北京时间（UTC+8），避免 00:00-08:00 跨天导致单号日期落后一天
 CN_TZ = timezone(timedelta(hours=8))
@@ -57,13 +57,15 @@ def allocate_daily_seq(
         InboundNoSeq.biz_date == biz_date_str,
         InboundNoSeq.warehouse_code == warehouse_code,
     )
-    updated = db.session.execute(
-        update(InboundNoSeq)
-        .where(*conditions)
-        .values(current_seq=InboundNoSeq.current_seq + 1)
-        .execution_options(synchronize_session=False)
-    )
-    if updated.rowcount == 0:
+    for _attempt in range(3):
+        updated = db.session.execute(
+            update(InboundNoSeq)
+            .where(*conditions)
+            .values(current_seq=InboundNoSeq.current_seq + 1)
+            .execution_options(synchronize_session=False)
+        )
+        if updated.rowcount > 0:
+            break
         try:
             with db.session.begin_nested():
                 row = InboundNoSeq(
@@ -76,13 +78,11 @@ def allocate_daily_seq(
                 db.session.add(row)
                 db.session.flush()
             return 1
-        except IntegrityError:
-            db.session.execute(
-                update(InboundNoSeq)
-                .where(*conditions)
-                .values(current_seq=InboundNoSeq.current_seq + 1)
-                .execution_options(synchronize_session=False)
-            )
+        except (IntegrityError, OperationalError) as exc:
+            # Handle concurrent first-of-day insert race or MySQL InnoDB gap-lock deadlock (1213)
+            if isinstance(exc, OperationalError) and "1213" not in str(exc) and "deadlock" not in str(exc).lower():
+                raise
+            continue
 
     stmt = select(InboundNoSeq.current_seq).where(*conditions)
     if db.engine.dialect.name != "sqlite":
