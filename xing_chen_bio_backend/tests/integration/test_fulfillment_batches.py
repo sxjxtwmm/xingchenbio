@@ -131,6 +131,7 @@ def test_return_splits_remaining_quantity_across_original_batches(
         {
             "order_id": order["order_id"],
             "warehouse_id": order["warehouse_id"],
+            "auto_store": True,
             "items": [
                 {"order_item_id": order["item_id"], "return_qty": "1", "batch_id": early_batch_id},
             ],
@@ -142,6 +143,7 @@ def test_return_splits_remaining_quantity_across_original_batches(
         "/fulfillment/returns",
         {
             "order_id": order["order_id"],
+            "auto_store": True,
             "items": [{"order_item_id": order["item_id"], "return_qty": "3"}],
         },
     )
@@ -223,6 +225,7 @@ def test_legacy_return_overflow_reserves_remaining_shipment_capacity(
         {
             "order_id": order["order_id"],
             "warehouse_id": order["warehouse_id"],
+            "auto_store": True,
             "items": [
                 {"order_item_id": order["item_id"], "return_qty": "2", "batch_id": early_batch_id},
             ],
@@ -248,6 +251,7 @@ def test_legacy_return_overflow_reserves_remaining_shipment_capacity(
         "/fulfillment/returns",
         {
             "order_id": order["order_id"],
+            "auto_store": True,
             "items": [{"order_item_id": order["item_id"], "return_qty": "1"}],
         },
     )

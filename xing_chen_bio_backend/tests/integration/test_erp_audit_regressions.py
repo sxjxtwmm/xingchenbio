@@ -171,8 +171,34 @@ def test_substituted_sku_and_unit_conversion_return_and_refund_cap(client, auth_
     )
     assert ret_resp.status_code == 201
     ret_data = ret_resp.get_json()["data"]
+    assert ret_data["status"] == "APPLY"
     assert Decimal(str(ret_data["items"][0]["return_qty"])) == Decimal("0.4")
-    assert Decimal(str(ret_data["items"][0]["actual_qty"])) == Decimal("400")
+    # 未质检入库前不提前回补可售库存
+    assert Decimal(str(ret_data["items"][0]["actual_qty"])) == Decimal("0")
+    db.session.expire_all()
+    assert Decimal(db.session.get(InventoryBatch, batch_g["id"]).available_qty) == Decimal("1000.0000")
+
+    # 仓库确认签收 -> 质检入库后回补 +400g（可用变 1400g）
+    assert (
+        client.patch(
+            f"/api/v1/fulfillment/returns/{ret_data['id']}/status",
+            headers=auth_headers,
+            json={"status": "RECEIVED"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/api/v1/fulfillment/returns/{ret_data['id']}/status",
+            headers=auth_headers,
+            json={"status": "STORED"},
+        ).status_code
+        == 200
+    )
+    ret_after_store = client.get(
+        f"/api/v1/fulfillment/returns/{ret_data['id']}", headers=auth_headers
+    ).get_json()["data"]
+    assert Decimal(str(ret_after_store["items"][0]["actual_qty"])) == Decimal("400")
 
     db.session.expire_all()
     b_after_ret = db.session.get(InventoryBatch, batch_g["id"])
@@ -419,7 +445,7 @@ def test_monthly_statement_syncs_on_payment_refund_and_locks_confirmed_cancel(cl
     assert Decimal(st_detail["unpaid_amount"]) == Decimal("400.00")
     assert st_detail["status"] == "PARTIAL"
 
-    # 退款 200 -> 月结账单应收变 800，实收仍为 600（或净对账同步：退款扣减应收 800，已收 600？注意：实收 600 退了 200，净实收 400，应收 800，待收仍应为 400！）
+    # 严格财务快照：已确认账单发生事后退款时，原对账单金额与状态保留快照不被静默覆盖
     ref = client.post(
         "/api/v1/orders/refunds",
         headers=auth_headers,
@@ -427,7 +453,9 @@ def test_monthly_statement_syncs_on_payment_refund_and_locks_confirmed_cancel(cl
     )
     assert ref.status_code == 201
     st_after_ref = client.get(f"/api/v1/orders/statements/{st['id']}", headers=auth_headers).get_json()["data"]
-    assert Decimal(st_after_ref["receivable_amount"]) == Decimal("800.00")
+    assert Decimal(st_after_ref["receivable_amount"]) == Decimal("1000.00")
+    assert Decimal(st_after_ref["paid_amount"]) == Decimal("600.00")
+    assert st_after_ref["status"] == "PARTIAL"
 
 
 def test_sample_reverse_idempotency_po_locks_and_subcent_payment_guard(client, auth_headers):

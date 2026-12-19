@@ -211,6 +211,10 @@ class SalesReturnCreateSchema(AppSchema):
     tracking_no: str = ""
     return_reason: str = ""
     remark: str = ""
+    auto_store: bool = Field(
+        default=False,
+        description="是否直接质检入库（默认 False，严格走 申请 APPLY -> 签收 RECEIVED -> 质检入库 STORED 流程）",
+    )
     items: list[SalesReturnItemInput] = Field(..., min_length=1)
 
 

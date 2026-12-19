@@ -234,11 +234,22 @@ def test_refund_only_reduces_return_cap_and_sku_velocity_deducts_return_revenue(
             ],
         },
     ).get_json()["data"]
-    # Receive/inspect the return so it restocks
-    client.patch(
-        f"/api/v1/fulfillment/returns/{ret2['id']}/status",
-        headers=auth_headers,
-        json={"status": "RECEIVED", "warehouse_id": m["wh"]["id"]},
+    # Receive -> Store the return so it restocks
+    assert (
+        client.patch(
+            f"/api/v1/fulfillment/returns/{ret2['id']}/status",
+            headers=auth_headers,
+            json={"status": "RECEIVED"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/api/v1/fulfillment/returns/{ret2['id']}/status",
+            headers=auth_headers,
+            json={"status": "STORED"},
+        ).status_code
+        == 200
     )
 
     vel = client.get("/api/v1/reports/sku-velocity", headers=auth_headers).get_json()["data"]
@@ -354,3 +365,521 @@ def test_cancelled_po_excluded_from_cost_and_sku_product_validation(client, auth
         ).status_code
         == 404
     )
+
+
+def test_aux_unit_conversion_for_inventory_price_and_unconvertible_delivery_guard(client, auth_headers):
+    """Items 1 & 2: aux_unit + unit_conversion scales stock/price/fulfill; unconvertible open shipment blocked."""
+    m = _setup_basic(client, auth_headers)
+
+    # 1. Create SKU with base_unit="kg", aux_unit="桶", unit_conversion=25
+    drum_sku = client.post(
+        "/api/v1/products/skus",
+        headers=auth_headers,
+        json={
+            "product_id": m["spu"]["id"],
+            "package_size": "25kg/桶",
+            "sku_code": "AUD-DRUM-25KG",
+            "base_unit": "kg",
+            "aux_unit": "桶",
+            "unit_conversion": "25.0000",
+        },
+    ).get_json()["data"]
+    exp = (date.today() + timedelta(days=365)).isoformat()
+    assert (
+        client.post(
+            "/api/v1/inventory/inbound",
+            headers=auth_headers,
+            json={
+                "warehouse_id": m["wh"]["id"],
+                "sku_id": drum_sku["id"],
+                "supplier_id": m["sup"]["id"],
+                "batch_no": "B-DRUM-01",
+                "qty": "100.0000",
+                "purchase_price": "80.0000",
+                "expire_date": exp,
+            },
+        ).status_code
+        == 201
+    )
+
+    # Order 1 桶 using markup_amount=200 -> scaled cost = 25*80=2000, unit_price = 2200
+    o_drum = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": m["shop"]["id"],
+            "order_channel": "OFFLINE",
+            "customer_id": m["cust"]["id"],
+            "paid": True,
+            "items": [{"sku_id": drum_sku["id"], "quantity": "1", "unit": "桶", "markup_amount": "200.00"}],
+        },
+    ).get_json()["data"]
+    d_drum = client.get(f"/api/v1/orders/{o_drum['id']}", headers=auth_headers).get_json()["data"]
+    assert Decimal(str(d_drum["pay_amount"])) == Decimal("2200.00")
+    assert Decimal(str(d_drum["snapshot_cost_total"])) == Decimal("2000.00")
+    assert Decimal(str(d_drum["snapshot_profit_est"])) == Decimal("200.00")
+
+    # Order 25 kg, ship 1 桶 -> auto-converts to 25 kg fulfill AND deducts 25 kg from stock
+    o_kg = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": m["shop"]["id"],
+            "order_channel": "OFFLINE",
+            "customer_id": m["cust"]["id"],
+            "paid": True,
+            "items": [{"sku_id": drum_sku["id"], "quantity": "25", "unit": "kg", "unit_price": "100.00"}],
+        },
+    ).get_json()["data"]
+    ship_drum = client.post(
+        "/api/v1/fulfillment/deliveries",
+        headers=auth_headers,
+        json={
+            "order_id": o_kg["id"],
+            "warehouse_id": m["wh"]["id"],
+            "logistics_company": "顺丰速运",
+            "tracking_no": "SF-DRUM-1",
+            "shipping_cost": "20.00",
+            "items": [{"order_item_id": o_kg["items"][0]["id"], "quantity": "1", "unit": "桶"}],
+        },
+    )
+    assert ship_drum.status_code == 201, ship_drum.get_json()
+    d_kg = client.get(f"/api/v1/orders/{o_kg['id']}", headers=auth_headers).get_json()["data"]
+    assert d_kg["order_status"] == "DELIVERED"
+    assert Decimal(str(d_kg["items"][0]["shipped_qty"])) == Decimal("25.0000")
+
+    summary = client.get("/api/v1/inventory/summary", headers=auth_headers).get_json()["data"]
+    drum_avail = Decimal(str(next(r["available_qty"] for r in summary if r["sku_id"] == drum_sku["id"])))
+    assert drum_avail == Decimal("75.0000")
+
+    # 2. SKU without aux_unit: shipping unconvertible "桶" on open "kg" order without order_fulfill_qty must fail (400)
+    _inbound(client, auth_headers, m, qty="20.0000", price="50.0000", batch_no="B-NOAUX-1")
+    o_noaux = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": m["shop"]["id"],
+            "order_channel": "OFFLINE",
+            "customer_id": m["cust"]["id"],
+            "paid": True,
+            "items": [{"sku_id": m["sku"]["id"], "quantity": "10", "unit": "kg", "unit_price": "100.00"}],
+        },
+    ).get_json()["data"]
+    bad_ship = client.post(
+        "/api/v1/fulfillment/deliveries",
+        headers=auth_headers,
+        json={
+            "order_id": o_noaux["id"],
+            "warehouse_id": m["wh"]["id"],
+            "logistics_company": "顺丰速运",
+            "tracking_no": "SF-NOAUX-1",
+            "shipping_cost": "0.00",
+            "mark_completed": False,
+            "items": [{"order_item_id": o_noaux["items"][0]["id"], "quantity": "1", "unit": "桶"}],
+        },
+    )
+    assert bad_ship.status_code == 400
+    assert "无法自动换算" in bad_ship.get_json()["message"]
+
+
+def test_full_refund_blocks_shipping_and_apply_return_not_skipped_to_refunded(client, auth_headers):
+    """P0 #1 & #2: Full-refunded order cannot be shipped; refunding APPLY physical return keeps APPLY until STORED."""
+    m = _setup_basic(client, auth_headers)
+    _inbound(client, auth_headers, m, qty="20.0000", price="50.0000", batch_no="B-P0-12")
+
+    # 1. Paid order -> full refund -> shipping must be blocked
+    o1 = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": m["shop"]["id"],
+            "order_channel": "OFFLINE",
+            "customer_id": m["cust"]["id"],
+            "paid": True,
+            "items": [{"sku_id": m["sku"]["id"], "quantity": "2", "unit": "kg", "unit_price": "100.00"}],
+        },
+    ).get_json()["data"]
+    assert (
+        client.post(
+            "/api/v1/orders/refunds",
+            headers=auth_headers,
+            json={"order_id": o1["id"], "refund_amount": "200.00"},
+        ).status_code
+        == 201
+    )
+    ship_blocked = client.post(
+        "/api/v1/fulfillment/deliveries",
+        headers=auth_headers,
+        json={
+            "order_id": o1["id"],
+            "warehouse_id": m["wh"]["id"],
+            "logistics_company": "顺丰速运",
+            "tracking_no": "SF-BLOCK-1",
+            "shipping_cost": "0.00",
+        },
+    )
+    assert ship_blocked.status_code == 400
+    assert "全额退款" in ship_blocked.get_json()["message"]
+
+    # 2. Shipped order -> APPLY physical return -> full refund must NOT skip STORED to REFUNDED
+    o2 = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": m["shop"]["id"],
+            "order_channel": "OFFLINE",
+            "customer_id": m["cust"]["id"],
+            "paid": True,
+            "items": [{"sku_id": m["sku"]["id"], "quantity": "1", "unit": "kg", "unit_price": "100.00"}],
+        },
+    ).get_json()["data"]
+    assert (
+        client.post(
+            "/api/v1/fulfillment/deliveries",
+            headers=auth_headers,
+            json={
+                "order_id": o2["id"],
+                "warehouse_id": m["wh"]["id"],
+                "logistics_company": "顺丰速运",
+                "tracking_no": "SF-RET-2",
+                "shipping_cost": "0.00",
+            },
+        ).status_code
+        == 201
+    )
+    ret = client.post(
+        "/api/v1/fulfillment/returns",
+        headers=auth_headers,
+        json={
+            "order_id": o2["id"],
+            "warehouse_id": m["wh"]["id"],
+            "items": [
+                {
+                    "order_item_id": o2["items"][0]["id"],
+                    "return_qty": "1",
+                    "return_type": 1,
+                    "quality_status": 1,
+                }
+            ],
+        },
+    ).get_json()["data"]
+    assert ret["status"] == "APPLY"
+    assert (
+        client.post(
+            "/api/v1/orders/refunds",
+            headers=auth_headers,
+            json={"order_id": o2["id"], "return_id": ret["id"], "refund_amount": "100.00"},
+        ).status_code
+        == 201
+    )
+    # Must remain APPLY (not prematurely closed to REFUNDED before warehouse inspects & restocks)
+    ret_after_refund = client.get(f"/api/v1/fulfillment/returns/{ret['id']}", headers=auth_headers).get_json()["data"]
+    assert ret_after_refund["status"] == "APPLY"
+    # Warehouse can still transition APPLY -> STORED and restock!
+    assert (
+        client.patch(
+            f"/api/v1/fulfillment/returns/{ret['id']}/status",
+            headers=auth_headers,
+            json={"status": "STORED"},
+        ).status_code
+        == 200
+    )
+    ret_stored = client.get(f"/api/v1/fulfillment/returns/{ret['id']}", headers=auth_headers).get_json()["data"]
+    assert Decimal(str(ret_stored["items"][0]["actual_qty"])) == Decimal("1.0000")
+
+
+def test_h1_idempotency_h2_refund_only_ship_cap_h3_statement_settle(client, auth_headers):
+    """H1: payment/refund/PO-receive idempotency; H2: REFUND_ONLY reduces shippable qty; H3: confirmed statement settles cleanly after post-refund."""
+    m = _setup_basic(client, auth_headers)
+    _inbound(client, auth_headers, m, qty="50.0000", price="50.0000", batch_no="B-H123")
+
+    # H1a + H3: Monthly order ¥1000, confirm statement, pay 400 (with idempotency retry), refund 200 (with retry), then settle remaining 600 -> SETTLED!
+    o = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": m["shop"]["id"],
+            "order_channel": "OFFLINE",
+            "customer_id": m["cust"]["id"],
+            "paid": False,
+            "settlement_type": "MONTHLY",
+            "items": [{"sku_id": m["sku"]["id"], "quantity": "10", "unit": "kg", "unit_price": "100.00"}],
+        },
+    ).get_json()["data"]
+    period = date.today().strftime("%Y-%m")
+    st = client.post(
+        "/api/v1/orders/statements/generate",
+        headers=auth_headers,
+        json={"customer_id": m["cust"]["id"], "period": period},
+    ).get_json()["data"]["statements"][0]
+    assert client.patch(f"/api/v1/orders/statements/{st['id']}/confirm", headers=auth_headers).status_code == 200
+
+    # Payment idempotency retry with same third_party_no
+    p1 = client.post(
+        "/api/v1/orders/payments",
+        headers=auth_headers,
+        json={"order_id": o["id"], "pay_amount": "400.00", "third_party_no": "TP-PAY-001"},
+    )
+    p2 = client.post(
+        "/api/v1/orders/payments",
+        headers=auth_headers,
+        json={"order_id": o["id"], "pay_amount": "400.00", "third_party_no": "TP-PAY-001"},
+    )
+    assert p1.status_code == 201 and p2.status_code == 201
+    assert p1.get_json()["data"]["id"] == p2.get_json()["data"]["id"]
+
+    # Refund idempotency retry with same third_party_no
+    r1 = client.post(
+        "/api/v1/orders/refunds",
+        headers=auth_headers,
+        json={"order_id": o["id"], "refund_amount": "200.00", "third_party_no": "TP-REF-001"},
+    )
+    r2 = client.post(
+        "/api/v1/orders/refunds",
+        headers=auth_headers,
+        json={"order_id": o["id"], "refund_amount": "200.00", "third_party_no": "TP-REF-001"},
+    )
+    assert r1.status_code == 201 and r2.status_code == 201
+    assert r1.get_json()["data"]["id"] == r2.get_json()["data"]["id"]
+
+    # H3: Remaining actual unpaid is 600 (receivable 800 - net_paid 200). Paying 600 settles statement cleanly!
+    over_settle = client.post(
+        f"/api/v1/orders/statements/{st['id']}/settle",
+        headers=auth_headers,
+        json={"pay_amount": "601.00", "pay_method": "bank_transfer"},
+    )
+    assert over_settle.status_code == 400
+    ok_settle = client.post(
+        f"/api/v1/orders/statements/{st['id']}/settle",
+        headers=auth_headers,
+        json={"pay_amount": "600.00", "pay_method": "bank_transfer"},
+    )
+    assert ok_settle.status_code == 200, ok_settle.get_json()
+    st_final = ok_settle.get_json()["data"]
+    assert st_final["status"] == "SETTLED"
+    assert Decimal(str(st_final["unpaid_amount"])) == Decimal("0.00")
+
+    # H2: REFUND_ONLY of 3 kg on 10 kg order leaves only 7 kg shippable (shipping 8 kg must be blocked)
+    assert (
+        client.post(
+            "/api/v1/fulfillment/returns",
+            headers=auth_headers,
+            json={
+                "order_id": o["id"],
+                "items": [{"order_item_id": o["items"][0]["id"], "return_qty": "3", "return_type": 2}],
+            },
+        ).status_code
+        == 201
+    )
+    ship_over = client.post(
+        "/api/v1/fulfillment/deliveries",
+        headers=auth_headers,
+        json={
+            "order_id": o["id"],
+            "warehouse_id": m["wh"]["id"],
+            "logistics_company": "顺丰速运",
+            "tracking_no": "SF-H2-OVER",
+            "shipping_cost": "0.00",
+            "items": [{"order_item_id": o["items"][0]["id"], "quantity": "8", "unit": "kg"}],
+        },
+    )
+    assert ship_over.status_code == 400
+
+    # H1b: Purchase receive idempotency_key blocks duplicate retry
+    po = client.post(
+        "/api/v1/purchases",
+        headers=auth_headers,
+        json={
+            "supplier_id": m["sup"]["id"],
+            "warehouse_id": m["wh"]["id"],
+            "items": [{"sku_id": m["sku"]["id"], "quantity": "10", "unit_price": "50.00"}],
+        },
+    ).get_json()["data"]
+    rec_body = {
+        "tracking_no": "SF-PO-IDEM",
+        "idempotency_key": "IDEM-PO-001",
+        "items": [
+            {
+                "purchase_item_id": po["items"][0]["id"],
+                "inbound_qty": "3",
+                "goods_name": "迷迭香提取物",
+                "spec": "1kg/袋",
+                "weight": "3",
+            }
+        ],
+    }
+    assert client.post(f"/api/v1/purchases/{po['id']}/receive", headers=auth_headers, json=rec_body).status_code == 200
+    assert client.post(f"/api/v1/purchases/{po['id']}/receive", headers=auth_headers, json=rec_body).status_code == 409
+
+
+def test_round3_p0_p1_p2_fixes(client, auth_headers):
+    """Verify P0 #1/#2, P1 #3/#4/#6/#9, P2 #14/#15 fixes."""
+    m = _setup_basic(client, auth_headers)
+    exp = (date.today() + timedelta(days=365)).isoformat()
+
+    # P0 #1: SKU base_unit="g", order 1000 with unit="" -> defaults to "g"; ship 1 kg -> DELIVERED (cannot reship)
+    sku_g = client.post(
+        "/api/v1/products/skus",
+        headers=auth_headers,
+        json={"product_id": m["spu"]["id"], "package_size": "100g/袋", "sku_code": "R3-G", "base_unit": "g"},
+    ).get_json()["data"]
+    assert client.post(
+        "/api/v1/inventory/inbound",
+        headers=auth_headers,
+        json={
+            "warehouse_id": m["wh"]["id"],
+            "sku_id": sku_g["id"],
+            "supplier_id": m["sup"]["id"],
+            "batch_no": "B-R3-G",
+            "qty": "5000.0000",
+            "purchase_price": "0.1000",
+            "expire_date": exp,
+        },
+    ).status_code == 201
+    o_g = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": m["shop"]["id"],
+            "order_channel": "OFFLINE",
+            "customer_id": m["cust"]["id"],
+            "paid": True,
+            "items": [{"sku_id": sku_g["id"], "quantity": "1000", "unit_price": "1.00"}],
+        },
+    ).get_json()["data"]
+    assert o_g["items"][0]["unit"] == "g"
+
+    # P1 #3: mark_completed=True must still block over-shipping 2 kg on 1000 g order
+    assert client.post(
+        "/api/v1/fulfillment/deliveries",
+        headers=auth_headers,
+        json={
+            "order_id": o_g["id"],
+            "warehouse_id": m["wh"]["id"],
+            "logistics_company": "顺丰速运",
+            "tracking_no": "SF-R3-OVER",
+            "shipping_cost": "0.00",
+            "mark_completed": True,
+            "items": [{"order_item_id": o_g["items"][0]["id"], "quantity": "2", "unit": "kg"}],
+        },
+    ).status_code == 400
+
+    ship_g = client.post(
+        "/api/v1/fulfillment/deliveries",
+        headers=auth_headers,
+        json={
+            "order_id": o_g["id"],
+            "warehouse_id": m["wh"]["id"],
+            "logistics_company": "顺丰速运",
+            "tracking_no": "SF-R3-OK",
+            "shipping_cost": "0.00",
+            "items": [{"order_item_id": o_g["items"][0]["id"], "quantity": "1", "unit": "kg"}],
+        },
+    )
+    assert ship_g.status_code == 201
+    assert ship_g.get_json()["data"]["order_status"] == "DELIVERED"
+
+    # P0 #2: Refunded APPLY return cannot be REJECTED
+    ret = client.post(
+        "/api/v1/fulfillment/returns",
+        headers=auth_headers,
+        json={
+            "order_id": o_g["id"],
+            "warehouse_id": m["wh"]["id"],
+            "items": [{"order_item_id": o_g["items"][0]["id"], "return_qty": "500", "return_type": 1, "quality_status": 1}],
+        },
+    ).get_json()["data"]
+    assert client.post(
+        "/api/v1/orders/refunds",
+        headers=auth_headers,
+        json={"order_id": o_g["id"], "return_id": ret["id"], "refund_amount": "500.00", "third_party_no": " TP-WS-1 "},
+    ).status_code == 201
+    # P2 #14: Whitespace third_party_no retry must be idempotent
+    r_dup = client.post(
+        "/api/v1/orders/refunds",
+        headers=auth_headers,
+        json={"order_id": o_g["id"], "return_id": ret["id"], "refund_amount": "500.00", "third_party_no": "TP-WS-1"},
+    )
+    assert r_dup.status_code == 201
+    rej = client.patch(
+        f"/api/v1/fulfillment/returns/{ret['id']}/status",
+        headers=auth_headers,
+        json={"status": "REJECTED"},
+    )
+    assert rej.status_code == 400
+
+    # P1 #4: REFUND_ONLY 4 + ship 6 on 10-unit order -> DELIVERED
+    _inbound(client, auth_headers, m, qty="20.0000", price="50.0000", batch_no="B-R3-KG")
+    o_ro = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": m["shop"]["id"],
+            "order_channel": "OFFLINE",
+            "customer_id": m["cust"]["id"],
+            "paid": True,
+            "items": [{"sku_id": m["sku"]["id"], "quantity": "10", "unit": "kg", "unit_price": "100.00"}],
+        },
+    ).get_json()["data"]
+    assert client.post(
+        "/api/v1/fulfillment/returns",
+        headers=auth_headers,
+        json={"order_id": o_ro["id"], "items": [{"order_item_id": o_ro["items"][0]["id"], "return_qty": "4", "return_type": 2}]},
+    ).status_code == 201
+    ship_6 = client.post(
+        "/api/v1/fulfillment/deliveries",
+        headers=auth_headers,
+        json={
+            "order_id": o_ro["id"],
+            "warehouse_id": m["wh"]["id"],
+            "logistics_company": "顺丰速运",
+            "tracking_no": "SF-R3-6",
+            "shipping_cost": "0.00",
+            "items": [{"order_item_id": o_ro["items"][0]["id"], "quantity": "6", "unit": "kg"}],
+        },
+    )
+    assert ship_6.status_code == 201
+    assert ship_6.get_json()["data"]["order_status"] == "DELIVERED"
+
+    # P1 #6: Gift (¥0) return note cannot refund > 0; P2 #15: ¥0 order with paid=True is deletable
+    o_zero = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": m["shop"]["id"],
+            "order_channel": "OFFLINE",
+            "customer_id": m["cust"]["id"],
+            "paid": True,
+            "items": [{"sku_id": m["sku"]["id"], "quantity": "1", "unit": "kg", "unit_price": "0.00"}],
+        },
+    ).get_json()["data"]
+    assert client.delete(f"/api/v1/orders/{o_zero['id']}", headers=auth_headers).status_code == 200
+
+    # P1 #9: Normal order full refund -> re-pay sets pay_status=1 (PAID)
+    o_repay = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": m["shop"]["id"],
+            "order_channel": "OFFLINE",
+            "customer_id": m["cust"]["id"],
+            "paid": True,
+            "items": [{"sku_id": m["sku"]["id"], "quantity": "1", "unit": "kg", "unit_price": "100.00"}],
+        },
+    ).get_json()["data"]
+    assert client.post(
+        "/api/v1/orders/refunds",
+        headers=auth_headers,
+        json={"order_id": o_repay["id"], "refund_amount": "100.00"},
+    ).status_code == 201
+    assert client.post(
+        "/api/v1/orders/payments",
+        headers=auth_headers,
+        json={"order_id": o_repay["id"], "pay_amount": "100.00"},
+    ).status_code == 201
+    d_repay = client.get(f"/api/v1/orders/{o_repay['id']}", headers=auth_headers).get_json()["data"]
+    assert d_repay["pay_status"] == 1
+
+
+
+

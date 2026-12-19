@@ -24,6 +24,7 @@ from app.core.constants import (
     OrderType,
     PaymentRecordStatus,
     PlatformType,
+    QualityStatus,
     RefundStatus,
     ReturnStatus,
     ReturnType,
@@ -68,6 +69,7 @@ from app.services.cost_service import resolve_sku_current_cost
 from app.services.inventory_service import InventoryService
 from app.utils.codegen import next_doc_no, today_cn
 from app.utils.date_util import calc_monthly_due_date, today_business
+from app.utils.unit_util import sku_unit_scale_factor, try_sku_unit_convert
 
 
 @dataclass
@@ -232,6 +234,8 @@ class OrderService:
                 ProductSku.sku_code,
                 ProductSku.package_size,
                 ProductSku.base_unit,
+                ProductSku.aux_unit,
+                ProductSku.unit_conversion,
                 Product.product_name,
             )
             .outerjoin(Product, Product.id == ProductSku.product_id)
@@ -245,9 +249,11 @@ class OrderService:
                 "sku_code": str(sku_code or ""),
                 "package_size": str(package_size or ""),
                 "base_unit": str(base_unit or ""),
+                "aux_unit": str(aux_unit or ""),
+                "unit_conversion": Decimal(unit_conversion) if unit_conversion is not None else Decimal("1.0000"),
                 "product_name": str(product_name or ""),
             }
-            for sid, sku_code, package_size, base_unit, product_name in rows
+            for sid, sku_code, package_size, base_unit, aux_unit, unit_conversion, product_name in rows
         }
 
     def _enrich_deliveries(
@@ -717,15 +723,20 @@ class OrderService:
                     cost_snapshot = Decimal("0.0000")
                     cost_source = "NONE"
 
-                item_unit = (item_in.unit or "").strip()[:20]
+                s_meta = order_sku_meta.get(int(item_in.sku_id), {})
+                item_unit = (item_in.unit or "").strip()[:20] or str(s_meta.get("base_unit", "")).strip()[:20]
                 if item_in.unit_price is not None:
-                    unit_price = item_in.unit_price
+                    unit_price = Decimal(item_in.unit_price).quantize(
+                        Decimal("0.0001"), rounding=ROUND_HALF_UP
+                    )
                 else:
-                    sku_base_unit = order_sku_meta.get(int(item_in.sku_id), {}).get("base_unit", "")
-                    try:
-                        unit_scale = self._convert_unit_qty(Decimal("1"), item_unit, sku_base_unit)
-                    except BusinessError:
-                        unit_scale = Decimal("1")
+                    unit_scale = sku_unit_scale_factor(
+                        item_unit,
+                        s_meta.get("base_unit", ""),
+                        base_unit=s_meta.get("base_unit", ""),
+                        aux_unit=s_meta.get("aux_unit", ""),
+                        unit_conversion=s_meta.get("unit_conversion"),
+                    )
                     scaled_cost = (cost_snapshot * unit_scale).quantize(
                         Decimal("0.0001"), rounding=ROUND_HALF_UP
                     )
@@ -744,7 +755,7 @@ class OrderService:
                     order_id=order.id,
                     sku_id=item_in.sku_id,
                     quantity=item_in.quantity,
-                    unit=(item_in.unit or "").strip()[:20],
+                    unit=item_unit,
                     unit_price=unit_price,
                     cost_price_snapshot=cost_snapshot,
                     cost_source=cost_source,
@@ -755,9 +766,20 @@ class OrderService:
 
             order.pay_amount = total
 
-            # 月结风控强拦截：超授信额度或存在逾期未结款项时，普通业务员禁止下单，仅管理员或财务可放行
+            # 月结风控强拦截：先锁定客户行防并发超授信额度；超额或逾期时普通业务员禁止下单，仅管理员或财务可放行
             if resolved_settlement == SettlementType.MONTHLY.value and not is_brush:
                 from app.services.customer_service import CustomerService
+
+                if db.engine.dialect.name != "sqlite":
+                    db.session.scalars(
+                        select(Customer)
+                        .where(
+                            Customer.id == customer.id,
+                            Customer.company_id == company_id,
+                            Customer.deleted_at == DELETED_AT_ZERO,
+                        )
+                        .with_for_update()
+                    ).first()
 
                 credit = CustomerService.compute_credit_summaries(
                     company_id=company_id,
@@ -783,8 +805,8 @@ class OrderService:
                             "已拦截下单，请联系管理员或财务放行/调额"
                         )
 
-            # 报单即收款时补一条收款流水，保证订单 pay_status 与客户对账单口径一致
-            if effective_paid:
+            # 报单即收款时补一条收款流水（¥0 赠品单不生成 ¥0 流水，避免永久锁死删除）
+            if effective_paid and total > Decimal("0.00"):
                 db.session.add(
                     OrderPayment(
                         company_id=company_id,
@@ -1058,10 +1080,13 @@ class OrderService:
             if remaining_qty > 0:
                 all_items_shipped = False
 
-            try:
-                unit_scale = self._convert_unit_qty(Decimal("1"), i.unit or "", meta.get("base_unit", ""))
-            except BusinessError:
-                unit_scale = Decimal("1")
+            unit_scale = sku_unit_scale_factor(
+                i.unit or "",
+                meta.get("base_unit", ""),
+                base_unit=meta.get("base_unit", ""),
+                aux_unit=meta.get("aux_unit", ""),
+                unit_conversion=meta.get("unit_conversion"),
+            )
             unit_cost_in_order_unit = (Decimal(i.cost_price_snapshot) * unit_scale).quantize(
                 Decimal("0.0001"), rounding=ROUND_HALF_UP
             )
@@ -1268,6 +1293,16 @@ class OrderService:
         )
         if existing_delivery:
             raise BusinessError("该订单已有部分发货记录，请走退货退款流程，不能直接取消")
+        active_return_cnt = db.session.scalar(
+            select(func.count(SalesReturnNote.id)).where(
+                SalesReturnNote.company_id == company_id,
+                SalesReturnNote.order_id == order.id,
+                SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+                SalesReturnNote.status != ReturnStatus.REJECTED.value,
+            )
+        )
+        if active_return_cnt:
+            raise BusinessError("该订单存在未关闭的退货/仅退款单，请先驳回或处理退货单后再取消订单")
 
         # 已发货拦截之后再卡资金：净收款 > 0 时直接取消会让钱挂在一张已作废订单上，
         # 客户应收/预收与财务流水全部失真；必须先补退款流水（线下退款也需登记）。
@@ -1383,6 +1418,16 @@ class OrderService:
                 "该订单存在财务收款或退款流水（含下单自动收款），禁止删除以保护财务账目完整；"
                 "如确需清理，请先完成退款并保留订单作废记录"
             )
+        from app.models.order import BrushOrderCost
+
+        brush_cost_cnt = db.session.scalar(
+            select(func.count(BrushOrderCost.id)).where(
+                BrushOrderCost.company_id == company_id,
+                BrushOrderCost.order_id == order.id,
+            )
+        )
+        if brush_cost_cnt:
+            raise BusinessError("该订单已关联刷单费用记录，禁止直接删除")
 
         detached_stmt_id = self._guard_statement_before_cancel_or_delete(
             company_id=company_id, order=order, action_label="删除"
@@ -1505,16 +1550,23 @@ class OrderService:
         explicit_fulfill: Decimal | None,
         remaining: Decimal,
         label_prefix: str = "",
+        sku_meta: dict[str, Any] | None = None,
+        allow_unconvertible_zero: bool = False,
     ) -> Decimal:
         """Resolve how much of `o_item.quantity` a delivery line fulfills."""
+        if remaining <= Decimal("0"):
+            raise BusinessError(f"{label_prefix}订单明细 {o_item.id} 已无剩余待发数量，不能继续发货")
         if explicit_fulfill is not None:
             if explicit_fulfill > remaining:
                 raise BusinessError(f"{label_prefix}订单明细 {o_item.id} 折算抵扣量超过未发数量({remaining})")
             return explicit_fulfill
 
-        o_unit = (o_item.unit or "").strip().lower()
-        r_unit = (req_unit or "").strip().lower()
+        meta = sku_meta or {}
         same_sku = effective_sku_id == int(o_item.sku_id)
+        o_unit = (o_item.unit or "").strip().lower()
+        if not o_unit and same_sku:
+            o_unit = str(meta.get("base_unit", "") or "").strip().lower()
+        r_unit = (req_unit or "").strip().lower()
 
         same_metric = False
         if r_unit and o_unit:
@@ -1530,15 +1582,27 @@ class OrderService:
                 raise BusinessError(f"{label_prefix}订单明细 {o_item.id} 发货数量超过未发数量({remaining})")
             return req_qty
 
-        converted = cls._try_metric_convert(req_qty, r_unit, o_unit)
+        converted = try_sku_unit_convert(
+            req_qty,
+            r_unit,
+            o_unit,
+            base_unit=meta.get("base_unit", ""),
+            aux_unit=meta.get("aux_unit", ""),
+            unit_conversion=meta.get("unit_conversion"),
+        )
         if converted is not None:
-            if same_sku and converted > remaining:
+            if converted > remaining:
                 raise BusinessError(
-                    f"{label_prefix}订单明细 {o_item.id} 发货数量({req_qty}{req_unit}={converted}{o_item.unit})超过未发数量({remaining})"
+                    f"{label_prefix}订单明细 {o_item.id} 发货数量({req_qty}{req_unit}={converted}{o_item.unit or o_unit})超过未发数量({remaining})"
                 )
-            return min(converted, remaining) if remaining > 0 else Decimal("0.0000")
-        # Warehouse substituted product or non-convertible packaging unit: do not block shipment
-        return Decimal("0.0000")
+            return converted
+        if allow_unconvertible_zero:
+            # Explicit mark_completed=True closes the entire order immediately
+            return Decimal("0.0000")
+        raise BusinessError(
+            f"{label_prefix}订单明细 {o_item.id} 实发单位({req_unit or '未填'})与订单单位({o_item.unit or o_unit or '未填'})无法自动换算，"
+            "请显式填写折算抵扣量(order_fulfill_qty)、为SKU配置辅助单位换算系数，或勾选「标记已发齐」"
+        )
 
     def _validate_delivery_targets(
         self,
@@ -1612,6 +1676,20 @@ class OrderService:
             raise BusinessError("已全部发货的订单不能继续发货")
         if order.order_status == OrderStatus.FINISHED.value:
             raise BusinessError("已完结订单不能继续发货")
+        order_payable = Decimal(order.pay_amount or Decimal("0.00"))
+        if order_payable > Decimal("0.00"):
+            total_refunded = Decimal(
+                db.session.scalar(
+                    select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
+                        Refund.company_id == company_id,
+                        Refund.order_id == order.id,
+                        Refund.status == RefundStatus.SUCCESS.value,
+                    )
+                )
+                or Decimal("0.00")
+            )
+            if total_refunded >= order_payable:
+                raise BusinessError("该订单已全额退款，禁止继续发货")
         self._validate_delivery_targets(
             company_id=company_id,
             warehouse_ids={payload.warehouse_id} if payload.delivery_type == DeliveryType.SELF else set(),
@@ -1647,11 +1725,32 @@ class OrderService:
                 .group_by(DeliveryItem.order_item_id)
             ).all()
         }
+        # 仅退款(REFUND_ONLY)数量同样扣减可发数量，防止已退货款部分继续发货
+        for ro_item_id, ro_qty in db.session.execute(
+            select(
+                SalesReturnItem.order_item_id,
+                func.coalesce(func.sum(SalesReturnItem.return_qty), Decimal("0")),
+            )
+            .join(SalesReturnNote, SalesReturnNote.id == SalesReturnItem.return_id)
+            .where(
+                SalesReturnItem.company_id == company_id,
+                SalesReturnItem.order_item_id.in_(list(item_map.keys())),
+                SalesReturnItem.return_type == int(ReturnType.REFUND_ONLY),
+                SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+                SalesReturnNote.status != ReturnStatus.REJECTED.value,
+            )
+            .group_by(SalesReturnItem.order_item_id)
+        ).all():
+            shipped_map[ro_item_id] = shipped_map.get(ro_item_id, Decimal("0")) + Decimal(ro_qty or Decimal("0"))
 
         # (order_item, actual_sku_id, ship_qty, ship_unit, fulfill_qty, drop_cost, remark)
         ship_plan: list[tuple[OrderItem, int, Decimal, str, Decimal, Decimal, str]] = []
         custom_sku_ids: set[int] = set()
         if payload.items:
+            plan_sku_ids = {int(o.sku_id) for o in order_items} | {
+                int(req_it.sku_id) for req_it in payload.items if req_it.sku_id is not None
+            }
+            plan_sku_meta = self._load_sku_meta(company_id=company_id, sku_ids=plan_sku_ids)
             for req_it in payload.items:
                 o_item = item_map.get(req_it.order_item_id)
                 if o_item is None:
@@ -1671,6 +1770,8 @@ class OrderService:
                     o_item=o_item,
                     explicit_fulfill=req_it.order_fulfill_qty,
                     remaining=remaining,
+                    sku_meta=plan_sku_meta.get(effective_sku_id),
+                    allow_unconvertible_zero=bool(payload.mark_completed),
                 )
                 shipped_map[o_item.id] = shipped_qty + fulfill_qty
                 ship_plan.append(
@@ -1736,8 +1837,27 @@ class OrderService:
             )
 
             for o_item, actual_sku_id, ship_qty, ship_unit, fulfill_qty, drop_cost, item_remark in ship_plan:
-                sku_base_unit = ship_sku_meta.get(actual_sku_id, {}).get("base_unit", "")
-                deduct_qty = self._convert_unit_qty(ship_qty, ship_unit, sku_base_unit)
+                s_meta = ship_sku_meta.get(actual_sku_id, {})
+                sku_base_unit = s_meta.get("base_unit", "")
+                converted_deduct = try_sku_unit_convert(
+                    ship_qty,
+                    ship_unit,
+                    sku_base_unit,
+                    base_unit=sku_base_unit,
+                    aux_unit=s_meta.get("aux_unit", ""),
+                    unit_conversion=s_meta.get("unit_conversion"),
+                )
+                if (
+                    converted_deduct is None
+                    and not is_drop_ship
+                    and ship_unit
+                    and sku_base_unit
+                    and not (payload.mark_completed and actual_sku_id != int(o_item.sku_id))
+                ):
+                    raise BusinessError(
+                        f"实发单位({ship_unit})无法换算为库存基准单位({sku_base_unit})，请先为 SKU 配置辅助单位换算系数(aux_unit/unit_conversion)"
+                    )
+                deduct_qty = converted_deduct if converted_deduct is not None else ship_qty
                 dn_item = DeliveryItem(
                     company_id=company_id,
                     warehouse_id=effective_wh_id,
@@ -1815,6 +1935,24 @@ class OrderService:
                     .group_by(DeliveryItem.order_item_id)
                 ).all()
             }
+            for ro_item_id, ro_qty in db.session.execute(
+                select(
+                    SalesReturnItem.order_item_id,
+                    func.coalesce(func.sum(SalesReturnItem.return_qty), Decimal("0")),
+                )
+                .join(SalesReturnNote, SalesReturnNote.id == SalesReturnItem.return_id)
+                .where(
+                    SalesReturnItem.company_id == company_id,
+                    SalesReturnItem.order_item_id.in_(list(item_map.keys())),
+                    SalesReturnItem.return_type == int(ReturnType.REFUND_ONLY),
+                    SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+                    SalesReturnNote.status != ReturnStatus.REJECTED.value,
+                )
+                .group_by(SalesReturnItem.order_item_id)
+            ).all():
+                new_shipped_map[ro_item_id] = new_shipped_map.get(ro_item_id, Decimal("0")) + Decimal(
+                    ro_qty or Decimal("0")
+                )
             all_shipped = bool(payload.mark_completed) or all(
                 new_shipped_map.get(o_item.id, Decimal("0")) >= Decimal(o_item.quantity)
                 for o_item in order_items
@@ -1869,6 +2007,20 @@ class OrderService:
             raise BusinessError("已全部发货的订单不能继续发货")
         if order.order_status == OrderStatus.FINISHED.value:
             raise BusinessError("已完结订单不能继续发货")
+        order_payable = Decimal(order.pay_amount or Decimal("0.00"))
+        if order_payable > Decimal("0.00"):
+            total_refunded = Decimal(
+                db.session.scalar(
+                    select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
+                        Refund.company_id == company_id,
+                        Refund.order_id == order.id,
+                        Refund.status == RefundStatus.SUCCESS.value,
+                    )
+                )
+                or Decimal("0.00")
+            )
+            if total_refunded >= order_payable:
+                raise BusinessError("该订单已全额退款，禁止继续发货")
         self._validate_delivery_targets(
             company_id=company_id,
             warehouse_ids={pkg.warehouse_id for pkg in payload.packages if pkg.delivery_type == DeliveryType.SELF},
@@ -1904,12 +2056,36 @@ class OrderService:
                 .group_by(DeliveryItem.order_item_id)
             ).all()
         }
+        # 仅退款(REFUND_ONLY)数量同样扣减可发数量，防止已退货款部分继续发货
+        for ro_item_id, ro_qty in db.session.execute(
+            select(
+                SalesReturnItem.order_item_id,
+                func.coalesce(func.sum(SalesReturnItem.return_qty), Decimal("0")),
+            )
+            .join(SalesReturnNote, SalesReturnNote.id == SalesReturnItem.return_id)
+            .where(
+                SalesReturnItem.company_id == company_id,
+                SalesReturnItem.order_item_id.in_(list(item_map.keys())),
+                SalesReturnItem.return_type == int(ReturnType.REFUND_ONLY),
+                SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+                SalesReturnNote.status != ReturnStatus.REJECTED.value,
+            )
+            .group_by(SalesReturnItem.order_item_id)
+        ).all():
+            shipped_map[ro_item_id] = shipped_map.get(ro_item_id, Decimal("0")) + Decimal(ro_qty or Decimal("0"))
 
         # Pre-validate cumulative quantities across all packages in this batch
         package_plans: list[
             tuple[Any, list[tuple[OrderItem, int, Decimal, str, Decimal, Decimal, str]]]
         ] = []
         custom_sku_ids: set[int] = set()
+        batch_plan_sku_ids = {int(o.sku_id) for o in order_items} | {
+            int(req_it.sku_id)
+            for pkg in payload.packages
+            for req_it in pkg.items
+            if req_it.sku_id is not None
+        }
+        batch_plan_sku_meta = self._load_sku_meta(company_id=company_id, sku_ids=batch_plan_sku_ids)
         for pkg_idx, pkg in enumerate(payload.packages, start=1):
             pkg_items: list[tuple[OrderItem, int, Decimal, str, Decimal, Decimal, str]] = []
             for req_it in pkg.items:
@@ -1932,6 +2108,8 @@ class OrderService:
                     explicit_fulfill=req_it.order_fulfill_qty,
                     remaining=remaining,
                     label_prefix=f"包裹 {pkg_idx} ",
+                    sku_meta=batch_plan_sku_meta.get(effective_sku_id),
+                    allow_unconvertible_zero=bool(payload.mark_completed),
                 )
                 shipped_map[o_item.id] = shipped_qty + fulfill_qty
                 pkg_items.append(
@@ -1986,8 +2164,17 @@ class OrderService:
                 total_shipping_cost += Decimal(pkg.shipping_cost)
 
                 for o_item, actual_sku_id, ship_qty, ship_unit, fulfill_qty, drop_cost, item_remark in pkg_items:
-                    sku_base_unit = batch_sku_meta.get(actual_sku_id, {}).get("base_unit", "")
-                    deduct_qty = self._convert_unit_qty(ship_qty, ship_unit, sku_base_unit)
+                    s_meta = batch_sku_meta.get(actual_sku_id, {})
+                    sku_base_unit = s_meta.get("base_unit", "")
+                    converted_deduct = try_sku_unit_convert(
+                        ship_qty,
+                        ship_unit,
+                        sku_base_unit,
+                        base_unit=sku_base_unit,
+                        aux_unit=s_meta.get("aux_unit", ""),
+                        unit_conversion=s_meta.get("unit_conversion"),
+                    )
+                    deduct_qty = converted_deduct if converted_deduct is not None else ship_qty
                     dn_item = DeliveryItem(
                         company_id=company_id,
                         warehouse_id=effective_wh_id,
@@ -2061,6 +2248,24 @@ class OrderService:
                     .group_by(DeliveryItem.order_item_id)
                 ).all()
             }
+            for ro_item_id, ro_qty in db.session.execute(
+                select(
+                    SalesReturnItem.order_item_id,
+                    func.coalesce(func.sum(SalesReturnItem.return_qty), Decimal("0")),
+                )
+                .join(SalesReturnNote, SalesReturnNote.id == SalesReturnItem.return_id)
+                .where(
+                    SalesReturnItem.company_id == company_id,
+                    SalesReturnItem.order_item_id.in_(list(item_map.keys())),
+                    SalesReturnItem.return_type == int(ReturnType.REFUND_ONLY),
+                    SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+                    SalesReturnNote.status != ReturnStatus.REJECTED.value,
+                )
+                .group_by(SalesReturnItem.order_item_id)
+            ).all():
+                new_shipped_map[ro_item_id] = new_shipped_map.get(ro_item_id, Decimal("0")) + Decimal(
+                    ro_qty or Decimal("0")
+                )
             all_shipped = bool(payload.mark_completed) or all(
                 new_shipped_map.get(o_item.id, Decimal("0")) >= Decimal(o_item.quantity)
                 for o_item in order_items
@@ -2275,6 +2480,8 @@ class OrderService:
                 InventoryBatch.warehouse_id,
                 InventoryBatch.sku_id,
                 ProductSku.base_unit.label("batch_base_unit"),
+                ProductSku.aux_unit.label("batch_aux_unit"),
+                ProductSku.unit_conversion.label("batch_unit_conversion"),
                 DeliveryItem.sku_id.label("delivery_sku_id"),
                 DeliveryItem.quantity.label("delivery_qty"),
                 DeliveryItem.unit.label("delivery_unit"),
@@ -2309,6 +2516,8 @@ class OrderService:
                 warehouse_id,
                 _batch_sku_id,
                 batch_base_unit,
+                batch_aux_unit,
+                batch_unit_conversion,
                 _dn_sku_id,
                 dn_qty,
                 dn_unit,
@@ -2328,7 +2537,14 @@ class OrderService:
 
             converted_to_order: Decimal | None = None
             try:
-                converted_to_order = self._try_metric_convert(batch_qty, source_unit, o_unit)
+                converted_to_order = try_sku_unit_convert(
+                    batch_qty,
+                    source_unit,
+                    o_unit,
+                    base_unit=batch_base_unit,
+                    aux_unit=batch_aux_unit,
+                    unit_conversion=batch_unit_conversion,
+                )
             except BusinessError:
                 converted_to_order = None
 
@@ -2470,6 +2686,24 @@ class OrderService:
             if item is None:
                 raise NotFoundError(f"原订单明细 {request.order_item_id} 不存在")
             already_returned = returned_map.get(item.id, Decimal("0"))
+            if request.return_type == ReturnType.REFUND_ONLY:
+                # 仅退款不退实物，允许未发货订单按“下单量 - 已退量”申请仅退款
+                cap_qty = max(Decimal(item.quantity) - already_returned, Decimal("0"))
+                if request.return_qty > cap_qty:
+                    raise BusinessError(
+                        f"仅退款数量超出可退上限（已退 {already_returned}，"
+                        f"本次可退上限 {cap_qty}，订单数量 {item.quantity}）"
+                    )
+                returned_map[item.id] = already_returned + request.return_qty
+                returnable_remaining[item.id] = max(
+                    returnable_remaining.get(item.id, Decimal("0")) - request.return_qty,
+                    Decimal("0"),
+                )
+                return_plan[index] = [
+                    (request.batch_id, payload.warehouse_id, request.return_qty, Decimal("0.0000"))
+                ]
+                continue
+
             cap_qty = returnable_remaining.get(item.id, Decimal("0"))
             if request.return_qty > cap_qty:
                 raise BusinessError(
@@ -2478,12 +2712,6 @@ class OrderService:
                 )
             returned_map[item.id] = already_returned + request.return_qty
             returnable_remaining[item.id] = cap_qty - request.return_qty
-
-            if request.return_type == ReturnType.REFUND_ONLY:
-                return_plan[index] = [
-                    (request.batch_id, payload.warehouse_id, request.return_qty, Decimal("0.0000"))
-                ]
-                continue
 
             slices: list[tuple[int | None, int, Decimal, Decimal]] = []
             remaining = request.return_qty
@@ -2519,6 +2747,14 @@ class OrderService:
                 warehouse_id=note_warehouse_id,
                 commit=False,
             )
+            has_physical_return = any(
+                req.return_type == ReturnType.RETURN_AND_REFUND for req in payload.items
+            )
+            initial_status = (
+                ReturnStatus.STORED.value
+                if (payload.auto_store and has_physical_return)
+                else ReturnStatus.APPLY.value
+            )
             sr_note = SalesReturnNote(
                 company_id=company_id,
                 warehouse_id=note_warehouse_id,
@@ -2526,7 +2762,7 @@ class OrderService:
                 return_no=return_inbound_no,
                 order_id=order.id,
                 customer_id=order.customer_id,
-                status=ReturnStatus.STORED.value,
+                status=initial_status,
                 logistics_company=payload.logistics_company,
                 tracking_no=payload.tracking_no,
                 return_reason=payload.return_reason,
@@ -2539,7 +2775,11 @@ class OrderService:
             for index, request in enumerate(payload.items):
                 for batch_id, warehouse_id, quantity, restock_qty in return_plan[index]:
                     actual_qty = Decimal("0.0000")
-                    if request.return_type == ReturnType.RETURN_AND_REFUND and batch_id is not None:
+                    if (
+                        payload.auto_store
+                        and request.return_type == ReturnType.RETURN_AND_REFUND
+                        and batch_id is not None
+                    ):
                         self.inventory_service.restock_from_return(
                             company_id=company_id,
                             batch_id=batch_id,
@@ -2737,6 +2977,144 @@ class OrderService:
             allowed = self._RETURN_TRANSITIONS.get(note.status, set())
             if target_status not in allowed:
                 raise BusinessError(f"退货单当前状态({note.status})不允许直接变更为 {target_status}")
+            if target_status == ReturnStatus.STORED.value and note.status in {
+                ReturnStatus.APPLY.value,
+                ReturnStatus.RECEIVED.value,
+            }:
+                # 严格两步入库：仅在质检通过并转为 STORED 时执行库存回补（按 actual_qty==0 保证幂等防双倍回库）
+                sr_items = list(
+                    db.session.scalars(
+                        select(SalesReturnItem).where(
+                            SalesReturnItem.company_id == company_id,
+                            SalesReturnItem.return_id == note.id,
+                        )
+                    ).all()
+                )
+                order_items = {
+                    oi.id: oi
+                    for oi in db.session.scalars(
+                        select(OrderItem).where(
+                            OrderItem.company_id == company_id,
+                            OrderItem.order_id == note.order_id,
+                            OrderItem.deleted_at == DELETED_AT_ZERO,
+                        )
+                    ).all()
+                }
+                batch_ids = {int(it.batch_id) for it in sr_items if it.batch_id is not None}
+                batch_sku_map: dict[int, dict[str, Any]] = {}
+                if batch_ids:
+                    for bid, b_base, b_aux, b_conv in db.session.execute(
+                        select(
+                            InventoryBatch.id,
+                            ProductSku.base_unit,
+                            ProductSku.aux_unit,
+                            ProductSku.unit_conversion,
+                        )
+                        .outerjoin(ProductSku, ProductSku.id == InventoryBatch.sku_id)
+                        .where(
+                            InventoryBatch.company_id == company_id,
+                            InventoryBatch.id.in_(batch_ids),
+                        )
+                    ).all():
+                        batch_sku_map[int(bid)] = {
+                            "base_unit": str(b_base or ""),
+                            "aux_unit": str(b_aux or ""),
+                            "unit_conversion": Decimal(b_conv) if b_conv is not None else Decimal("1.0000"),
+                        }
+                # Load original OrderItemBatch / DeliveryItem ratio for custom-spec substituted shipments
+                alloc_ratio_map: dict[tuple[int, int], Decimal] = {}
+                for oi_id, bid, raw_b_qty, dn_qty, dn_unit, dn_fulfill in db.session.execute(
+                    select(
+                        OrderItemBatch.order_item_id,
+                        OrderItemBatch.batch_id,
+                        OrderItemBatch.quantity,
+                        DeliveryItem.quantity,
+                        DeliveryItem.unit,
+                        DeliveryItem.order_fulfill_qty,
+                    )
+                    .outerjoin(
+                        DeliveryItem,
+                        (DeliveryItem.id == OrderItemBatch.delivery_item_id)
+                        & (DeliveryItem.company_id == company_id),
+                    )
+                    .where(
+                        OrderItemBatch.company_id == company_id,
+                        OrderItemBatch.order_item_id.in_(list(order_items.keys()))
+                        if order_items
+                        else False,
+                    )
+                ).all():
+                    if bid is not None and dn_fulfill is not None and Decimal(dn_fulfill) > Decimal("0"):
+                        b_meta = batch_sku_map.get(int(bid), {})
+                        try:
+                            dn_in_base = try_sku_unit_convert(
+                                Decimal(dn_qty or 0),
+                                dn_unit,
+                                b_meta.get("base_unit", ""),
+                                base_unit=b_meta.get("base_unit", ""),
+                                aux_unit=b_meta.get("aux_unit", ""),
+                                unit_conversion=b_meta.get("unit_conversion"),
+                            )
+                        except BusinessError:
+                            dn_in_base = None
+                        base_denom = dn_in_base if (dn_in_base and dn_in_base > Decimal("0")) else Decimal(dn_qty or 0)
+                        if base_denom > Decimal("0") and Decimal(raw_b_qty or 0) > Decimal("0"):
+                            order_equiv = Decimal(dn_fulfill) * (Decimal(raw_b_qty) / base_denom)
+                            if order_equiv > Decimal("0"):
+                                alloc_ratio_map[(int(oi_id), int(bid))] = Decimal(raw_b_qty) / order_equiv
+
+                for sr_it in sr_items:
+                    if (
+                        int(sr_it.return_type or 0) != int(ReturnType.RETURN_AND_REFUND)
+                        or sr_it.batch_id is None
+                        or Decimal(sr_it.actual_qty or Decimal("0")) > Decimal("0")
+                    ):
+                        continue
+                    o_item = order_items.get(int(sr_it.order_item_id))
+                    b_meta = batch_sku_map.get(int(sr_it.batch_id), {})
+                    qty_dec = Decimal(sr_it.return_qty or Decimal("0"))
+                    restock_qty: Decimal | None = None
+                    if o_item is not None:
+                        try:
+                            restock_qty = try_sku_unit_convert(
+                                qty_dec,
+                                o_item.unit,
+                                b_meta.get("base_unit", ""),
+                                base_unit=b_meta.get("base_unit", ""),
+                                aux_unit=b_meta.get("aux_unit", ""),
+                                unit_conversion=b_meta.get("unit_conversion"),
+                            )
+                        except BusinessError:
+                            restock_qty = None
+                    if restock_qty is None:
+                        ratio = alloc_ratio_map.get((int(sr_it.order_item_id), int(sr_it.batch_id)), Decimal("1"))
+                        restock_qty = (qty_dec * ratio).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                    self.inventory_service.restock_from_return(
+                        company_id=company_id,
+                        batch_id=int(sr_it.batch_id),
+                        qty=restock_qty,
+                        quality_status=QualityStatus(int(sr_it.quality_status or 1)),
+                        return_id=note.id,
+                        inbound_no=note.return_no,
+                        operator_id=ctx.employee_id if ctx else None,
+                        commit=False,
+                    )
+                    sr_it.actual_qty = restock_qty
+            if target_status == ReturnStatus.REJECTED.value:
+                linked_refund_amt = Decimal(
+                    db.session.scalar(
+                        select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
+                            Refund.company_id == company_id,
+                            Refund.return_id == note.id,
+                            Refund.status == RefundStatus.SUCCESS.value,
+                        )
+                    )
+                    or Decimal("0.00")
+                )
+                if linked_refund_amt > Decimal("0.00"):
+                    raise BusinessError(
+                        f"该退货单已关联成功退款 ¥{linked_refund_amt:.2f}，禁止驳回"
+                    )
             if target_status == ReturnStatus.REFUNDED.value:
                 refunded_amount = Decimal(
                     db.session.scalar(

@@ -675,6 +675,7 @@ class InventoryService:
         ref_id: int | None = None,
         operator_id: int | None = None,
         remark: str = "",
+        commit: bool = True,
     ) -> dict[str, Any]:
         if db.engine.dialect.name == "sqlite":
             db.session.execute(
@@ -701,22 +702,24 @@ class InventoryService:
         if Decimal(batch.available_qty) < qty:
             raise StockShortageError("批次可用库存不足，无法锁定")
         before_avail = Decimal(batch.available_qty)
+        stock_snapshot = Decimal(batch.stock_qty)
         batch.available_qty = before_avail - qty
         batch.locked_qty = Decimal(batch.locked_qty) + qty
+        lock_note = f"锁定 {qty}（可用 {before_avail} -> {batch.available_qty}）"
         db.session.add(
             InventoryLog(
                 company_id=company_id,
                 warehouse_id=batch.warehouse_id,
                 batch_id=batch.id,
                 sku_id=batch.sku_id,
-                before_qty=before_avail,
-                change_qty=-qty,
-                after_qty=batch.available_qty,
+                before_qty=stock_snapshot,
+                change_qty=Decimal("0.0000"),
+                after_qty=stock_snapshot,
                 type=InventoryLogType.LOCK.value,
                 ref_type=ref_type,
                 ref_id=ref_id,
                 operator_id=operator_id,
-                remark=remark,
+                remark=f"{remark}；{lock_note}" if remark else lock_note,
             )
         )
         AuthService.record_audit(
@@ -727,7 +730,10 @@ class InventoryService:
             biz_id=batch.id,
             detail={"batch_no": batch.batch_no, "qty": str(qty), "remark": remark},
         )
-        db.session.commit()
+        if commit:
+            db.session.commit()
+        else:
+            db.session.flush()
         return batch.to_dict()
 
     def unlock_batch(
@@ -740,6 +746,7 @@ class InventoryService:
         ref_id: int | None = None,
         operator_id: int | None = None,
         remark: str = "",
+        commit: bool = True,
     ) -> dict[str, Any]:
         if db.engine.dialect.name == "sqlite":
             db.session.execute(
@@ -765,23 +772,31 @@ class InventoryService:
             raise NotFoundError("库存批次不存在")
         if Decimal(batch.locked_qty) < qty:
             raise BusinessError("解锁数量超过当前锁定数量")
+        if batch.batch_no and (batch.batch_no.endswith("-DEFECT") or batch.batch_no.endswith("-EXPIRED")):
+            raise BusinessError("次品/过期隔离批次禁止直接解锁为可售库存，请走报废或处置流程")
+        if batch.expire_date is not None and batch.expire_date < today_business():
+            raise BusinessError(f"该批次已过期（{batch.expire_date}），禁止解锁为可售库存")
         before_avail = Decimal(batch.available_qty)
+        stock_snapshot = Decimal(batch.stock_qty)
+        if before_avail + qty > stock_snapshot:
+            raise BusinessError("解锁后可用库存将超过账面总库存，请核对批次库存")
         batch.locked_qty = Decimal(batch.locked_qty) - qty
         batch.available_qty = before_avail + qty
+        unlock_note = f"解锁 {qty}（可用 {before_avail} -> {batch.available_qty}）"
         db.session.add(
             InventoryLog(
                 company_id=company_id,
                 warehouse_id=batch.warehouse_id,
                 batch_id=batch.id,
                 sku_id=batch.sku_id,
-                before_qty=before_avail,
-                change_qty=qty,
-                after_qty=batch.available_qty,
+                before_qty=stock_snapshot,
+                change_qty=Decimal("0.0000"),
+                after_qty=stock_snapshot,
                 type=InventoryLogType.UNLOCK.value,
                 ref_type=ref_type,
                 ref_id=ref_id,
                 operator_id=operator_id,
-                remark=remark,
+                remark=f"{remark}；{unlock_note}" if remark else unlock_note,
             )
         )
         AuthService.record_audit(
@@ -792,7 +807,10 @@ class InventoryService:
             biz_id=batch.id,
             detail={"batch_no": batch.batch_no, "qty": str(qty), "remark": remark},
         )
-        db.session.commit()
+        if commit:
+            db.session.commit()
+        else:
+            db.session.flush()
         return batch.to_dict()
 
     def scrap_batch(

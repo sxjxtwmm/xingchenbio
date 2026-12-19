@@ -204,8 +204,18 @@ def test_return_requires_shipped_quantity(client, auth_headers, base):
     order = _create_order(client, auth_headers, base, qty="4").get_json()["data"]
     item_id = order["items"][0]["id"]
 
-    # 未发货：仅退款退货被拒
-    resp = client.post(
+    # 未发货：退货退款(return_type=1)被拒，但仅退款(return_type=2)允许按订单量申请
+    resp_physical = client.post(
+        "/api/v1/fulfillment/returns",
+        headers=auth_headers,
+        json={
+            "order_id": order["id"],
+            "items": [{"order_item_id": item_id, "return_qty": "1", "return_type": 1}],
+        },
+    )
+    assert resp_physical.status_code == 400
+
+    resp_refund_only = client.post(
         "/api/v1/fulfillment/returns",
         headers=auth_headers,
         json={
@@ -213,9 +223,9 @@ def test_return_requires_shipped_quantity(client, auth_headers, base):
             "items": [{"order_item_id": item_id, "return_qty": "1", "return_type": 2}],
         },
     )
-    assert resp.status_code == 400
+    assert resp_refund_only.status_code == 201
 
-    # 发 2 件后：退 3 件被拒，退 2 件成功
+    # 发 2 件后：已退 1 件仅退款，物理退货可退上限为 1 件（退 2 件被拒，退 1 件成功）
     client.post(
         "/api/v1/fulfillment/deliveries",
         headers=auth_headers,
@@ -232,7 +242,7 @@ def test_return_requires_shipped_quantity(client, auth_headers, base):
         headers=auth_headers,
         json={
             "order_id": order["id"],
-            "items": [{"order_item_id": item_id, "return_qty": "3", "return_type": 2}],
+            "items": [{"order_item_id": item_id, "return_qty": "2", "return_type": 1}],
         },
     )
     assert too_many.status_code == 400
@@ -241,7 +251,7 @@ def test_return_requires_shipped_quantity(client, auth_headers, base):
         headers=auth_headers,
         json={
             "order_id": order["id"],
-            "items": [{"order_item_id": item_id, "return_qty": "2", "return_type": 2}],
+            "items": [{"order_item_id": item_id, "return_qty": "1", "return_type": 1}],
         },
     )
     assert ok_resp.status_code == 201

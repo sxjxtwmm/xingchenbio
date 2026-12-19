@@ -73,3 +73,4 @@ class PurchaseReceiveSchema(AppSchema):
     items: list[PurchaseReceiveItemInput] = Field(..., min_length=1)
     biz_date: date | None = None
     remark: str = ""
+    idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防前端超时重试导致重复入库")

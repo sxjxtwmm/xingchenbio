@@ -133,7 +133,7 @@
             </el-button>
           </div>
           <div class="page-toolbar-actions">
-            <el-button v-perm="'fulfillment:return'" type="primary" icon="Plus" @click="openReturnDialog">登记退货入库</el-button>
+            <el-button v-perm="'fulfillment:return'" type="primary" icon="Plus" @click="openReturnDialog">新建退货申请</el-button>
           </div>
         </div>
         <el-table :data="returns" v-loading="returnLoading" stripe size="small" empty-text="暂无退货单">
@@ -157,9 +157,39 @@
           <el-table-column label="申请时间" width="160">
             <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="90" fixed="right">
+          <el-table-column label="操作" width="230" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="openReturnDetail(row.id)">详情</el-button>
+              <el-button
+                v-if="row.status === 'APPLY'"
+                v-perm="'fulfillment:return'"
+                link
+                type="warning"
+                size="small"
+                @click="transitionReturn(row.id, 'RECEIVED', '确认仓库已签收该退货包裹？')"
+              >
+                确认签收
+              </el-button>
+              <el-button
+                v-if="row.status === 'APPLY' || row.status === 'RECEIVED'"
+                v-perm="'fulfillment:return'"
+                link
+                type="success"
+                size="small"
+                @click="transitionReturn(row.id, 'STORED', '确认质检通过并执行退货入库回补库存？')"
+              >
+                质检入库
+              </el-button>
+              <el-button
+                v-if="row.status === 'APPLY' || row.status === 'RECEIVED'"
+                v-perm="'fulfillment:return'"
+                link
+                type="danger"
+                size="small"
+                @click="transitionReturn(row.id, 'REJECTED', '确认驳回该退货申请？')"
+              >
+                驳回
+              </el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -176,7 +206,7 @@
     </el-tabs>
 
     <!-- Return Dialog -->
-    <el-dialog v-model="returnDialog" title="登记销售退货与质检分流" width="560px">
+    <el-dialog v-model="returnDialog" title="新建销售退货申请（审核/质检后入库）" width="560px">
       <el-form :model="returnForm" label-width="105px">
         <el-form-item label="选择原订单" required>
           <el-select
@@ -237,7 +267,7 @@
       </el-form>
       <template #footer>
         <el-button @click="returnDialog = false">取消</el-button>
-        <el-button type="primary" :loading="submittingReturn" @click="submitReturn">提交退货</el-button>
+        <el-button type="primary" :loading="submittingReturn" @click="submitReturn">提交申请</el-button>
       </template>
     </el-dialog>
 
@@ -346,6 +376,34 @@
             </template>
           </el-table-column>
         </el-table>
+        <div
+          v-if="activeReturn.status === 'APPLY' || activeReturn.status === 'RECEIVED'"
+          style="margin-top: 16px; display: flex; gap: 8px; justify-content: flex-end"
+        >
+          <el-button
+            v-if="activeReturn.status === 'APPLY'"
+            v-perm="'fulfillment:return'"
+            type="warning"
+            @click="transitionReturn(activeReturn.id, 'RECEIVED', '确认仓库已签收该退货包裹？')"
+          >
+            确认签收
+          </el-button>
+          <el-button
+            v-perm="'fulfillment:return'"
+            type="success"
+            @click="transitionReturn(activeReturn.id, 'STORED', '确认质检通过并执行退货入库回补库存？')"
+          >
+            质检确认入库
+          </el-button>
+          <el-button
+            v-perm="'fulfillment:return'"
+            type="danger"
+            plain
+            @click="transitionReturn(activeReturn.id, 'REJECTED', '确认驳回该退货申请？')"
+          >
+            驳回申请
+          </el-button>
+        </div>
       </div>
     </el-drawer>
   </div>
@@ -353,7 +411,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { fulfillmentApi } from "@/api/fulfillment";
 import { orderApi } from "@/api/order";
 import { useAppStore } from "@/stores/app";
@@ -566,12 +624,35 @@ async function submitReturn() {
       ],
     });
     returnDialog.value = false;
-    ElMessage.success("退货入库已登记");
+    ElMessage.success("退货申请已提交（待仓库签收与质检入库）");
     await loadReturns();
   } catch {
     // 统一错误提示已由 axios 响应拦截器弹出
   } finally {
     submittingReturn.value = false;
+  }
+}
+
+async function transitionReturn(id: number, targetStatus: string, confirmText: string) {
+  try {
+    await ElMessageBox.confirm(confirmText, "退货流程确认", { type: "warning" });
+  } catch {
+    return;
+  }
+  try {
+    await fulfillmentApi.updateReturnStatus(id, targetStatus);
+    const labelMap: Record<string, string> = {
+      RECEIVED: "已确认签收",
+      STORED: "质检通过并已入库回补库存",
+      REJECTED: "退货申请已驳回",
+    };
+    ElMessage.success(labelMap[targetStatus] || "状态已更新");
+    await loadReturns();
+    if (returnDetailDrawer.value && activeReturn.value?.id === id) {
+      activeReturn.value = await fulfillmentApi.getReturn(id);
+    }
+  } catch {
+    // 统一错误提示已由 axios 响应拦截器弹出
   }
 }
 

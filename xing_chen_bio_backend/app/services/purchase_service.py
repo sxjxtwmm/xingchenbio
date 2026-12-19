@@ -16,7 +16,7 @@ from app.core.constants import (
     InventoryRefType,
     PurchaseStatus,
 )
-from app.core.exceptions import BusinessError, NotFoundError
+from app.core.exceptions import BusinessError, ConflictError, NotFoundError
 from app.extensions import db
 from app.models.inventory import InventoryBatch
 from app.models.org import Employee, Warehouse
@@ -546,6 +546,22 @@ class PurchaseService:
         if po.status == PurchaseStatus.ALL_INBOUND.value:
             raise BusinessError("该采购单已全部入库，不能重复入库")
 
+        idem_key = (payload.idempotency_key or "").strip()
+        if idem_key:
+            from app.models.auth import AuditLog
+
+            dup_log = db.session.scalar(
+                select(AuditLog.id).where(
+                    AuditLog.company_id == company_id,
+                    AuditLog.module == "purchase",
+                    AuditLog.action == "receive",
+                    AuditLog.biz_id == str(po.id),
+                    AuditLog.detail_json.contains(f'"idempotency_key": "{idem_key}"'),
+                )
+            )
+            if dup_log is not None:
+                raise ConflictError(f"采购入库幂等键「{idem_key}」已处理，已拦截防重复入库")
+
         item_stmt = select(PurchaseOrderItem).where(
             PurchaseOrderItem.purchase_id == po.id,
             PurchaseOrderItem.company_id == company_id,
@@ -650,6 +666,7 @@ class PurchaseService:
                 detail={
                     "purchase_no": po.purchase_no,
                     "inbound_no": inbound_no,
+                    "idempotency_key": idem_key,
                     "batch_count": len(created_batches),
                     "all_received": all_received,
                     "freight_allocated": str(freight_allocated),

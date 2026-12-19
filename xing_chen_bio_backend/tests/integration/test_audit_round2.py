@@ -137,6 +137,16 @@ def test_return_cannot_close_refunded_before_full_amount(client, auth_headers, m
     )
     assert ret.status_code == 201
     return_id = ret.get_json()["data"]["id"]
+    assert ret.get_json()["data"]["status"] == "APPLY"
+    # 仓库质检确认入库后转为 STORED
+    assert (
+        client.patch(
+            f"/api/v1/fulfillment/returns/{return_id}/status",
+            headers=auth_headers,
+            json={"status": "STORED"},
+        ).status_code
+        == 200
+    )
 
     partial = client.post(
         "/api/v1/orders/refunds",
