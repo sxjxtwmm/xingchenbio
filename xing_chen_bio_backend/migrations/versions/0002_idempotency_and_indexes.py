@@ -68,7 +68,7 @@ def _replace_third_party_index(
     alter_nullable: bool = False,
 ) -> None:
     bind = op.get_bind()
-    _normalize_empty_third_party_no(table_name)
+    # 先放开可空，否则把 '' 归一为 NULL 会被 NOT NULL 约束拒绝
     if alter_nullable:
         with op.batch_alter_table(table_name, schema=None) as batch_op:
             batch_op.alter_column(
@@ -76,6 +76,7 @@ def _replace_third_party_index(
                 existing_type=sa.String(length=64),
                 nullable=True,
             )
+    _normalize_empty_third_party_no(table_name)
     _assert_no_duplicate_third_party_no(bind, table_name)
 
     names = _index_names(bind, table_name)
