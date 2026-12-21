@@ -7,10 +7,15 @@ from decimal import Decimal
 
 
 def _setup_basic(client, auth_headers):
+    ent = client.post(
+        "/api/v1/org/entities",
+        headers=auth_headers,
+        json={"entity_name": "审计测试主体"},
+    ).get_json()["data"]
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "审计测试店", "platform": "OFFLINE"},
+        json={"entity_id": ent["id"], "shop_name": "审计测试店", "platform": "OFFLINE"},
     ).get_json()["data"]
     wh = client.post(
         "/api/v1/org/warehouses",

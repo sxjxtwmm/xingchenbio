@@ -121,6 +121,7 @@ def fefo_deduct():
         ref_id=body.ref_id,
         operator_id=get_employee_id(),
         remark=body.remark,
+        idempotency_key=body.idempotency_key,
     )
     return ok(
         [

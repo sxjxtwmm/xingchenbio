@@ -55,10 +55,15 @@ def test_idor_and_global_catalog_write_protection(client, auth_headers):
             "address": "北京市海淀区",
         },
     ).get_json()["data"]
+    ent = client.post(
+        "/api/v1/org/entities",
+        headers=auth_headers,
+        json={"entity_name": "权限测试主体"},
+    ).get_json()["data"]
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "测试店", "platform": "OFFLINE"},
+        json={"entity_id": ent["id"], "shop_name": "测试店", "platform": "OFFLINE"},
     ).get_json()["data"]
     sku = client.post(
         "/api/v1/products/skus",
@@ -120,10 +125,15 @@ def test_idor_and_global_catalog_write_protection(client, auth_headers):
 
 def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, auth_headers):
     future_expire = (date.today() + timedelta(days=200)).isoformat()
+    ent = client.post(
+        "/api/v1/org/entities",
+        headers=auth_headers,
+        json={"entity_name": "一致性测试主体"},
+    ).get_json()["data"]
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "一致性测试店", "platform": "1688"},
+        json={"entity_id": ent["id"], "shop_name": "一致性测试店", "platform": "1688"},
     ).get_json()["data"]
     wh = client.post(
         "/api/v1/org/warehouses",

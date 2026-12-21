@@ -27,8 +27,12 @@ def _create(client, headers, path, payload):
 
 @pytest.fixture()
 def batch_order(client, auth_headers):
+    ent = _create(client, auth_headers, "/org/entities", {"entity_name": "批次退货主体"})
     shop = _create(
-        client, auth_headers, "/org/shops", {"shop_name": "批次退货店", "platform": "1688"}
+        client,
+        auth_headers,
+        "/org/shops",
+        {"entity_id": ent["id"], "shop_name": "批次退货店", "platform": "1688"},
     )
     warehouse = _create(
         client,

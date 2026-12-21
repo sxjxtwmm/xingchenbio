@@ -75,6 +75,7 @@ class OrderCreateSchema(AppSchema):
         default=None,
         description="结算方式：PREPAID 现结 / MONTHLY 月结（留空时月结客户挂账自动识别为 MONTHLY）",
     )
+    idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防止超时重试重复建单")
     remark: str = ""
     items: list[OrderItemInput] = Field(..., min_length=1)
 
@@ -158,6 +159,7 @@ class DeliveryCreateSchema(AppSchema):
         default=False,
         description="本批发货后是否直接标记订单已发齐（适用于仓库换规格/多对1配货）",
     )
+    idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防止重试重复发货扣库存")
     items: list[DeliveryItemInput] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -191,6 +193,7 @@ class DeliveryPackageInput(AppSchema):
 class DeliveryBatchCreateSchema(AppSchema):
     order_id: int
     mark_completed: bool = Field(default=False, description="本批发货后是否直接标记订单已发齐")
+    idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防止重试重复发货扣库存")
     packages: list[DeliveryPackageInput] = Field(..., min_length=1)
 
 

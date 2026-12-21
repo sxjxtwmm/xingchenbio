@@ -5,6 +5,18 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 
+def _ensure_entity_id(client, auth_headers, name: str = "默认测试主体") -> int:
+    rows = client.get("/api/v1/org/entities", headers=auth_headers).get_json()["data"]
+    if rows:
+        return int(rows[0]["id"])
+    ent = client.post(
+        "/api/v1/org/entities",
+        headers=auth_headers,
+        json={"entity_name": name},
+    ).get_json()["data"]
+    return int(ent["id"])
+
+
 def test_rbac_user_role_permission_flow(client, auth_headers):
     perms = client.get("/api/v1/auth/permissions", headers=auth_headers).get_json()["data"]
     perm = next(p for p in perms if p["perm_code"] == "order:write")
@@ -60,7 +72,7 @@ def test_drop_ship_customer_merge_and_brush_settle(client, auth_headers):
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "星尘抖音小店", "platform": "DOUYIN"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "星尘抖音小店", "platform": "DOUYIN"},
     ).get_json()["data"]
     supplier = client.post(
         "/api/v1/partners/suppliers",
@@ -263,7 +275,7 @@ def test_orders_list_pagination_default_10_and_allowed_sizes(client, auth_header
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "分页测试店铺", "platform": "OFFLINE"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "分页测试店铺", "platform": "OFFLINE"},
     ).get_json()["data"]
     spu = client.post(
         "/api/v1/products/spus",
@@ -401,7 +413,7 @@ def test_order_starts_paid_no_pending_and_includes_entity_names(client, auth_hea
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "星尘旗舰店", "platform": "TMALL"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "星尘旗舰店", "platform": "TMALL"},
     ).get_json()["data"]
     customer = client.post(
         "/api/v1/partners/customers",
@@ -458,7 +470,7 @@ def test_delivery_requires_logistics_company_enum_and_shipping_cost(client, auth
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "物流校验店", "platform": "OFFLINE"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "物流校验店", "platform": "OFFLINE"},
     ).get_json()["data"]
     supplier = client.post(
         "/api/v1/partners/suppliers",
@@ -685,7 +697,7 @@ def test_employee_profile_fields_restrict_update_and_forbid_delete(client, auth_
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "离职拦截测试店", "platform": "OFFLINE"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "离职拦截测试店", "platform": "OFFLINE"},
     ).get_json()["data"]
     charge_resigned = client.post(
         "/api/v1/org/shop-charges",
@@ -706,7 +718,7 @@ def test_sample_order_multiple_items_list_and_detail(client, auth_headers):
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "打样测试店", "platform": "1688"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "打样测试店", "platform": "1688"},
     ).get_json()["data"]
     customer = client.post(
         "/api/v1/partners/customers",
@@ -919,15 +931,16 @@ def test_purchase_receive_requires_tracking_goods_spec_and_weight(client, auth_h
 
 def test_order_requires_customer_and_platform_order_no_for_platform_shop(client, auth_headers):
     """Creating a sales order requires customer_id, and requires platform_order_no when shop is a platform."""
+    eid = _ensure_entity_id(client, auth_headers)
     platform_shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "阿里1688旗舰店", "platform": "1688"},
+        json={"entity_id": eid, "shop_name": "阿里1688旗舰店", "platform": "1688"},
     ).get_json()["data"]
     offline_shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "线下大客户部", "platform": "OFFLINE"},
+        json={"entity_id": eid, "shop_name": "线下大客户部", "platform": "OFFLINE"},
     ).get_json()["data"]
     customer = client.post(
         "/api/v1/partners/customers",
@@ -1006,7 +1019,7 @@ def test_full_and_partial_shipments_same_warehouse_and_dropship_record_exact_ite
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "分批发货测试店", "platform": "OFFLINE"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "分批发货测试店", "platform": "OFFLINE"},
     ).get_json()["data"]
     wh1 = client.post(
         "/api/v1/org/warehouses",
@@ -1260,7 +1273,7 @@ def test_batch_split_delivery_warehouse_and_dropship_in_one_order(client, auth_h
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "混合拆包测试店", "platform": "OFFLINE"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "混合拆包测试店", "platform": "OFFLINE"},
     ).get_json()["data"]
     wh = client.post(
         "/api/v1/org/warehouses",
@@ -1453,7 +1466,7 @@ def test_order_detail_warehouse_stock_map_and_descriptive_shortage_error(client,
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "库存提示店", "platform": "OFFLINE"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "库存提示店", "platform": "OFFLINE"},
     ).get_json()["data"]
     wh1 = client.post(
         "/api/v1/org/warehouses",
@@ -1549,7 +1562,7 @@ def test_zero_stock_order_ship_available_first_then_purchase_and_ship_remaining(
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "贸易先发后补店", "platform": "OFFLINE"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "贸易先发后补店", "platform": "OFFLINE"},
     ).get_json()["data"]
     wh = client.post(
         "/api/v1/org/warehouses",
@@ -1893,15 +1906,16 @@ def test_inbound_no_rule_type_date_warehouse_seq_and_daily_reset(client, auth_he
 
 def test_shop_charge_single_active_per_shop_auto_deactivates_previous(client, auth_headers):
     """Each shop can only have one active person-in-charge; assigning a new one automatically deactivates the previous record."""
+    eid = _ensure_entity_id(client, auth_headers)
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "单负责人测试店", "platform": "TMALL"},
+        json={"entity_id": eid, "shop_name": "单负责人测试店", "platform": "TMALL"},
     ).get_json()["data"]
     other_shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "另一店铺", "platform": "1688"},
+        json={"entity_id": eid, "shop_name": "另一店铺", "platform": "1688"},
     ).get_json()["data"]
     emp1 = client.post(
         "/api/v1/org/employees",
@@ -2163,7 +2177,7 @@ def test_order_channel_online_uses_platform_order_no_and_offline_auto_generates(
     shop_1688 = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "1688全渠道店铺", "platform": "1688"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "1688全渠道店铺", "platform": "1688"},
     ).get_json()["data"]
     customer = client.post(
         "/api/v1/partners/customers",
@@ -2676,7 +2690,7 @@ def test_rbac_preset_roles_live_revocation_scope_and_sensitive_read_protection(c
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "隔离测试店铺", "platform": "OFFLINE"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "隔离测试店铺", "platform": "OFFLINE"},
     ).get_json()["data"]
     cust = client.post(
         "/api/v1/partners/customers",
@@ -2786,7 +2800,7 @@ def test_sample_order_per_sku_sample_fee_and_non_negative_validation(client, aut
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "打样收费测试店", "platform": "OFFLINE"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "打样收费测试店", "platform": "OFFLINE"},
     ).get_json()["data"]
     customer = client.post(
         "/api/v1/partners/customers",
@@ -2914,7 +2928,7 @@ def test_security_refresh_revocation_fulfillment_idor_and_finance_guards(client,
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "风控测试店", "platform": "OFFLINE"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "风控测试店", "platform": "OFFLINE"},
     ).get_json()["data"]
     wh = client.post(
         "/api/v1/org/warehouses",
@@ -3194,7 +3208,7 @@ def test_hardening_lockout_state_machines_doc_seq_statement_scope_and_excel(clie
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "加固测试店", "platform": "OFFLINE"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "加固测试店", "platform": "OFFLINE"},
     ).get_json()["data"]
     wh = client.post(
         "/api/v1/org/warehouses",
@@ -3496,6 +3510,18 @@ def test_manual_batch_inbound_supports_multiple_skus_and_suppliers(client, auth_
 def test_monthly_settlement_credit_guard_and_fifo_statement_settle(client, app, auth_headers):
     """End-to-end test for natural-month credit billing, sales rep hard-block on over-limit/overdue, and FIFO settle."""
     from datetime import date, timedelta
+
+
+def _ensure_entity_id(client, auth_headers, name: str = "默认测试主体") -> int:
+    rows = client.get("/api/v1/org/entities", headers=auth_headers).get_json()["data"]
+    if rows:
+        return int(rows[0]["id"])
+    ent = client.post(
+        "/api/v1/org/entities",
+        headers=auth_headers,
+        json={"entity_name": name},
+    ).get_json()["data"]
+    return int(ent["id"])
     from app.extensions import db
     from app.models.order import OrderInfo
     from app.utils.codegen import today_cn
@@ -3509,7 +3535,7 @@ def test_monthly_settlement_credit_guard_and_fifo_statement_settle(client, app, 
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "月结测试店", "platform": "OFFLINE"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "月结测试店", "platform": "OFFLINE"},
     ).get_json()["data"]
     spu = client.post(
         "/api/v1/products/spus",
@@ -3699,15 +3725,43 @@ def test_update_shop_entity_binding_and_unbinding(client, auth_headers):
         json={"entity_name": "主体乙生物科技有限公司", "taxpayer_type": "SMALL_SCALE"},
     ).get_json()["data"]
 
-    # Create shop with empty string entity_id -> normalized to None
+    # Create shop without entity_id / empty string / 0 -> rejected (422)
+    for bad_eid in ("", None, 0):
+        bad_resp = client.post(
+            "/api/v1/org/shops",
+            headers=auth_headers,
+            json={"entity_id": bad_eid, "shop_name": "测试换主体店铺", "platform": "1688", "shop_url": ""},
+        )
+        assert bad_resp.status_code == 422
+    missing_resp = client.post(
+        "/api/v1/org/shops",
+        headers=auth_headers,
+        json={"shop_name": "测试换主体店铺", "platform": "1688", "shop_url": ""},
+    )
+    assert missing_resp.status_code == 422
+
+    # Disabled legal entity cannot bind new shop -> 400
+    ent_disabled = client.post(
+        "/api/v1/org/entities",
+        headers=auth_headers,
+        json={"entity_name": "已停用主体有限公司", "taxpayer_type": "SMALL_SCALE", "status": 0},
+    ).get_json()["data"]
+    dis_resp = client.post(
+        "/api/v1/org/shops",
+        headers=auth_headers,
+        json={"entity_id": ent_disabled["id"], "shop_name": "停用主体测试店", "platform": "1688"},
+    )
+    assert dis_resp.status_code == 400
+
+    # Create shop with valid ent1 -> 201
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"entity_id": "", "shop_name": "测试换主体店铺", "platform": "1688", "shop_url": ""},
+        json={"entity_id": ent1["id"], "shop_name": "测试换主体店铺", "platform": "1688", "shop_url": ""},
     )
     assert shop.status_code == 201
     s = shop.get_json()["data"]
-    assert s["entity_id"] is None
+    assert s["entity_id"] == ent1["id"]
 
     # Bind to ent1
     r1 = client.put(
@@ -3754,15 +3808,16 @@ def test_update_shop_entity_binding_and_unbinding(client, auth_headers):
 
 def test_customer_shop_isolation_public_pool_and_interested_products(client, auth_headers):
     # 1. Setup 2 shops
+    eid = _ensure_entity_id(client, auth_headers)
     shop_a = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "星尘A店", "platform": "1688"},
+        json={"entity_id": eid, "shop_name": "星尘A店", "platform": "1688"},
     ).get_json()["data"]
     shop_b = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "星尘B店", "platform": "1688"},
+        json={"entity_id": eid, "shop_name": "星尘B店", "platform": "1688"},
     ).get_json()["data"]
 
     # 2. Fetch preset roles (sales & sales_manager)
@@ -3917,15 +3972,16 @@ def test_customer_shop_isolation_public_pool_and_interested_products(client, aut
 
 
 def test_customer_follow_up_overdue_timeline_and_manager_supervision(client, auth_headers):
+    eid = _ensure_entity_id(client, auth_headers)
     shop_a = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "跟进A店", "platform": "1688"},
+        json={"entity_id": eid, "shop_name": "跟进A店", "platform": "1688"},
     ).get_json()["data"]
     shop_b = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "跟进B店", "platform": "1688"},
+        json={"entity_id": eid, "shop_name": "跟进B店", "platform": "1688"},
     ).get_json()["data"]
 
     roles = client.get("/api/v1/auth/roles", headers=auth_headers).get_json()["data"]
@@ -4036,7 +4092,7 @@ def test_order_and_sample_custom_units(client, auth_headers):
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "单位测试店", "platform": "OFFLINE"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "单位测试店", "platform": "OFFLINE"},
     ).get_json()["data"]
     cust = client.post(
         "/api/v1/partners/customers",
@@ -4077,7 +4133,7 @@ def test_order_and_sample_custom_units(client, auth_headers):
         (50.0, "ml"),
     ]
 
-    # Sales order with 500g & 100ml custom units
+    # 重量单位 g 可换算到基准单位 kg，允许下单并按 g 展示
     ord_resp = client.post(
         "/api/v1/orders",
         headers=auth_headers,
@@ -4088,7 +4144,6 @@ def test_order_and_sample_custom_units(client, auth_headers):
             "paid": True,
             "items": [
                 {"sku_id": sku["id"], "quantity": 500, "unit": "g", "unit_price": "1.20"},
-                {"sku_id": sku["id"], "quantity": 100, "unit": "ml", "unit_price": "2.50"},
             ],
         },
     )
@@ -4099,15 +4154,32 @@ def test_order_and_sample_custom_units(client, auth_headers):
     ).get_json()["data"]
     assert [(float(i["quantity"]), i["unit"]) for i in ord_detail["items"]] == [
         (500.0, "g"),
-        (100.0, "ml"),
     ]
+
+    # 未配置密度/体积辅助单位时，ml 与 kg 跨量纲，手工定价下单必须直接拦截，
+    # 避免绕过成本校验并生成无法出库的订单。
+    incompatible_resp = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": shop["id"],
+            "order_channel": "OFFLINE",
+            "customer_id": cust["id"],
+            "paid": True,
+            "items": [
+                {"sku_id": sku["id"], "quantity": 100, "unit": "ml", "unit_price": "2.50"},
+            ],
+        },
+    )
+    assert incompatible_resp.status_code == 400
+    assert "无法换算为库存基准单位" in incompatible_resp.get_json()["message"]
 
 
 def test_warehouse_flexible_sku_and_many_to_one_delivery(client, auth_headers):
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "灵活发货测试店", "platform": "OFFLINE"},
+        json={"entity_id": _ensure_entity_id(client, auth_headers), "shop_name": "灵活发货测试店", "platform": "OFFLINE"},
     ).get_json()["data"]
     wh = client.post(
         "/api/v1/org/warehouses",

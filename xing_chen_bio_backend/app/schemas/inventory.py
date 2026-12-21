@@ -50,6 +50,7 @@ class BatchInboundSchema(AppSchema):
     biz_date: date | None = None
     ref_type: str = InventoryRefType.PURCHASE.value
     ref_id: int | None = None
+    idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防止重试重复入库")
     remark: str = ""
 
     @field_validator("weight_unit")
@@ -78,6 +79,7 @@ class BatchInboundBatchSchema(AppSchema):
     inbound_no: str = Field(default="", max_length=64)
     biz_date: date | None = None
     ref_type: str = InventoryRefType.PURCHASE.value
+    idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防止批量入库重试")
     remark: str = Field(default="", max_length=500)
     items: list[BatchInboundLineInput] = Field(..., min_length=1)
 
@@ -88,6 +90,7 @@ class FefoDeductSchema(AppSchema):
     qty: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
     ref_type: str = InventoryRefType.ORDER.value
     ref_id: int | None = None
+    idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防止重试重复扣减库存")
     remark: str = ""
 
 

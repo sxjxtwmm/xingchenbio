@@ -7,6 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.core.constants import (
     CREDIT_MEMO_METHOD,
@@ -451,8 +452,17 @@ class FinanceService:
             third_party_no=tp_no,
             remark=payload.remark,
         )
-        db.session.add(payment)
-        db.session.flush()
+        try:
+            with db.session.begin_nested():
+                db.session.add(payment)
+                db.session.flush()
+        except IntegrityError as exc:
+            db.session.rollback()
+            if tp_no:
+                raise ConflictError(
+                    f"第三方收款流水号「{tp_no}」可能已被其他订单并发使用，数据库唯一约束已拦截重复入账"
+                ) from exc
+            raise ConflictError("收款流水号并发冲突或收款请求重复，请刷新后重试") from exc
         IdempotencyService.record_key(
             company_id=company_id,
             biz_type="order_payment",
@@ -708,8 +718,17 @@ class FinanceService:
             third_party_no=tp_no,
             remark=payload.remark,
         )
-        db.session.add(refund)
-        db.session.flush()
+        try:
+            with db.session.begin_nested():
+                db.session.add(refund)
+                db.session.flush()
+        except IntegrityError as exc:
+            db.session.rollback()
+            if tp_no:
+                raise ConflictError(
+                    f"第三方退款流水号「{tp_no}」可能已被其他订单并发使用，数据库唯一约束已拦截重复退款"
+                ) from exc
+            raise ConflictError("退款流水号并发冲突或退款请求重复，请刷新后重试") from exc
         IdempotencyService.record_key(
             company_id=company_id,
             biz_type="order_refund",

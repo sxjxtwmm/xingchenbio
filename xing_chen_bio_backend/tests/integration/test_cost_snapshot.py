@@ -8,11 +8,16 @@ from datetime import date, timedelta
 def test_sales_markup_and_immutable_cost_snapshot(client, auth_headers):
     future_expire = (date.today() + timedelta(days=300)).isoformat()
 
-    # 1. Setup shop, warehouse, supplier, SPU, SKU
+    # 1. Setup legal entity, shop, warehouse, supplier, SPU, SKU
+    ent = client.post(
+        "/api/v1/org/entities",
+        headers=auth_headers,
+        json={"entity_name": "成本测试主体"},
+    ).get_json()["data"]
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "星尘大客户部", "platform": "OFFLINE"},
+        json={"entity_id": ent["id"], "shop_name": "星尘大客户部", "platform": "OFFLINE"},
     ).get_json()["data"]
     wh = client.post(
         "/api/v1/org/warehouses",

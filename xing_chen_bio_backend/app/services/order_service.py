@@ -75,6 +75,7 @@ from app.schemas.order import (
 )
 from app.services.auth_service import AuthService
 from app.services.cost_service import resolve_sku_current_cost
+from app.services.idempotency_service import IdempotencyService
 from app.services.inventory_service import InventoryService
 from app.utils.codegen import next_doc_no, today_cn
 from app.utils.date_util import calc_monthly_due_date, today_business
@@ -630,6 +631,25 @@ class OrderService:
             ):
                 raise PermissionDeniedError("销售员不能冒名替其他员工创建销售订单")
 
+        order_fingerprint = payload.model_dump(mode="json")
+        order_fingerprint.pop("idempotency_key", None)
+        explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
+        idem_key, existing_order_id, is_explicit_idem = IdempotencyService.check_key(
+            company_id=company_id,
+            biz_type="sales_order_create",
+            explicit_key=explicit_idem_key,
+            fingerprint_payload=order_fingerprint,
+            conflict_label="销售下单",
+        )
+        if existing_order_id is not None:
+            replay_order = self.get_order_detail(
+                company_id=company_id,
+                order_id=int(existing_order_id),
+                ctx=ctx,
+            )
+            replay_order["idempotent_replay"] = True
+            return replay_order
+
         platform_order_no = (payload.platform_order_no or "").strip()
         channel = payload.order_channel or (
             OrderChannel.OFFLINE
@@ -797,10 +817,20 @@ class OrderService:
                         aux_unit=s_meta.get("aux_unit", ""),
                         unit_conversion=s_meta.get("unit_conversion"),
                     )
-                    if unit_scale is not None:
-                        scaled_cost = (cost_snapshot * unit_scale).quantize(
-                            Decimal("0.0001"), rounding=ROUND_HALF_UP
+                    if unit_scale is None:
+                        sku_label = (
+                            s_meta.get("product_name")
+                            or s_meta.get("sku_code")
+                            or f"SKU#{item_in.sku_id}"
                         )
+                        raise BusinessError(
+                            f"商品「{sku_label}」的成交单位({item_unit or '未填写'})"
+                            f"无法换算为库存基准单位({base_unit or '未配置'})，"
+                            "请核对单位或先配置辅助单位换算系数，避免低价校验失效及无法出库"
+                        )
+                    scaled_cost = (cost_snapshot * unit_scale).quantize(
+                        Decimal("0.0001"), rounding=ROUND_HALF_UP
+                    )
                 else:
                     unit_scale = sku_unit_scale_factor(
                         item_unit,
@@ -972,6 +1002,14 @@ class OrderService:
                 action="create",
                 biz_id=order.id,
                 detail=order_audit_detail,
+            )
+            IdempotencyService.record_key(
+                company_id=company_id,
+                biz_type="sales_order_create",
+                effective_key=idem_key,
+                biz_id=order.id,
+                is_explicit=is_explicit_idem,
+                conflict_label="销售下单幂等键",
             )
             db.session.commit()
         except Exception:
@@ -1825,6 +1863,25 @@ class OrderService:
         operator_id: int | None = None,
         ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
+        ship_fingerprint = payload.model_dump(mode="json")
+        ship_fingerprint.pop("idempotency_key", None)
+        explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
+        idem_key, existing_delivery_id, is_explicit_idem = IdempotencyService.check_key(
+            company_id=company_id,
+            biz_type="delivery_ship",
+            explicit_key=explicit_idem_key,
+            fingerprint_payload=ship_fingerprint,
+            conflict_label="订单发货",
+        )
+        if existing_delivery_id is not None:
+            replay_delivery = self.get_delivery_detail(
+                company_id=company_id,
+                delivery_id=int(existing_delivery_id),
+                ctx=ctx,
+            )
+            replay_delivery["idempotent_replay"] = True
+            return replay_delivery
+
         order = self._get_order_checked(
             company_id=company_id, order_id=payload.order_id, ctx=ctx, for_update=True
         )
@@ -2153,6 +2210,14 @@ class OrderService:
                     "all_shipped": all_shipped,
                 },
             )
+            IdempotencyService.record_key(
+                company_id=company_id,
+                biz_type="delivery_ship",
+                effective_key=idem_key,
+                biz_id=delivery.id,
+                is_explicit=is_explicit_idem,
+                conflict_label="发货幂等键",
+            )
             db.session.commit()
         except Exception:
             db.session.rollback()
@@ -2175,6 +2240,27 @@ class OrderService:
         ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         """Atomically create multiple deliveries for one order (e.g., item A from warehouse + item B drop-ship)."""
+        batch_fingerprint = payload.model_dump(mode="json")
+        batch_fingerprint.pop("idempotency_key", None)
+        explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
+        idem_key, existing_batch_ref, is_explicit_idem = IdempotencyService.check_key(
+            company_id=company_id,
+            biz_type="delivery_ship_batch",
+            explicit_key=explicit_idem_key,
+            fingerprint_payload=batch_fingerprint,
+            conflict_label="批量发货",
+        )
+        if existing_batch_ref is not None:
+            idem_record = IdempotencyService.get_record(
+                company_id=company_id,
+                biz_type="delivery_ship_batch",
+                effective_key=idem_key,
+            )
+            replay_batch = IdempotencyService.load_response(idem_record)
+            if replay_batch is not None:
+                replay_batch["idempotent_replay"] = True
+                return replay_batch
+
         order = self._get_order_checked(
             company_id=company_id, order_id=payload.order_id, ctx=ctx, for_update=True
         )
@@ -2490,21 +2576,30 @@ class OrderService:
                     "all_shipped": all_shipped,
                 },
             )
+            enriched = self._enrich_deliveries(company_id=company_id, deliveries=created_deliveries)
+            result = {
+                "order_id": order.id,
+                "order_no": order.order_no,
+                "order_status": order.order_status,
+                "all_shipped": all_shipped,
+                "ship_progress": "FULL" if all_shipped else "PARTIAL",
+                "delivery_count": len(enriched),
+                "deliveries": enriched,
+            }
+            IdempotencyService.record_key(
+                company_id=company_id,
+                biz_type="delivery_ship_batch",
+                effective_key=idem_key,
+                biz_id=order.id,
+                is_explicit=is_explicit_idem,
+                conflict_label="批量发货幂等键",
+                response_data=result,
+            )
             db.session.commit()
+            return result
         except Exception:
             db.session.rollback()
             raise
-
-        enriched = self._enrich_deliveries(company_id=company_id, deliveries=created_deliveries)
-        return {
-            "order_id": order.id,
-            "order_no": order.order_no,
-            "order_status": order.order_status,
-            "all_shipped": all_shipped,
-            "ship_progress": "FULL" if all_shipped else "PARTIAL",
-            "delivery_count": len(enriched),
-            "deliveries": enriched,
-        }
 
     def list_deliveries(
         self,

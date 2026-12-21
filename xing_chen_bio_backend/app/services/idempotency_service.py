@@ -20,7 +20,7 @@ from app.extensions import db
 from app.models.auth import IdempotencyRecord
 from app.models.base import _now_naive
 
-DEFAULT_AUTO_WINDOW_SECONDS = 3
+DEFAULT_AUTO_WINDOW_SECONDS = 30
 _BIZ_SLUG_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 
 
@@ -175,30 +175,69 @@ class IdempotencyService:
         return auto_key, None, False
 
     @classmethod
+    def get_record(
+        cls,
+        *,
+        company_id: int,
+        biz_type: str,
+        effective_key: str,
+    ) -> IdempotencyRecord | None:
+        """Return an existing idempotency registry row, if any."""
+        key = (effective_key or "").strip()
+        if not key:
+            return None
+        return db.session.scalars(
+            select(IdempotencyRecord).where(
+                IdempotencyRecord.company_id == company_id,
+                IdempotencyRecord.biz_type == biz_type,
+                IdempotencyRecord.idempotency_key == key,
+            )
+        ).first()
+
+    @classmethod
+    def load_response(cls, record: IdempotencyRecord | None) -> Any | None:
+        """Decode a previously stored response payload."""
+        if record is None or not record.response_json:
+            return None
+        try:
+            envelope = json.loads(record.response_json)
+        except (TypeError, ValueError):
+            return None
+        if isinstance(envelope, dict) and "data" in envelope:
+            return envelope.get("data")
+        return envelope
+
+    @classmethod
     def record_key(
         cls,
         *,
         company_id: int,
         biz_type: str,
         effective_key: str,
-        biz_id: int,
+        biz_id: int | str,
         is_explicit: bool = True,
         conflict_label: str = "幂等键",
+        response_data: Any | None = None,
     ) -> None:
         """Persist explicit or auto-fingerprint idempotency record inside current transaction."""
         key = (effective_key or "").strip()
         if not key:
             return
 
+        response_json: str | None = None
+        if response_data is not None:
+            response_json = json.dumps(
+                {"data": response_data},
+                default=_json_default,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+
         if not is_explicit:
             # Refresh expired auto-dedup record in place so future identical requests outside window work cleanly
-            existing = db.session.scalars(
-                select(IdempotencyRecord).where(
-                    IdempotencyRecord.company_id == company_id,
-                    IdempotencyRecord.biz_type == biz_type,
-                    IdempotencyRecord.idempotency_key == key,
-                )
-            ).first()
+            existing = cls.get_record(
+                company_id=company_id, biz_type=biz_type, effective_key=key
+            )
             if existing is not None:
                 window = cls._auto_window_seconds()
                 cutoff = _now_naive() - timedelta(seconds=window)
@@ -207,6 +246,7 @@ class IdempotencyService:
                         f"{conflict_label}检测到短时间内重复提交完全相同的请求，服务端已自动拦截防重"
                     )
                 existing.biz_id = str(biz_id)
+                existing.response_json = response_json
                 existing.created_at = _now_naive()
                 db.session.flush()
                 return
@@ -219,6 +259,7 @@ class IdempotencyService:
                         biz_type=biz_type,
                         idempotency_key=key,
                         biz_id=str(biz_id),
+                        response_json=response_json,
                     )
                 )
                 db.session.flush()

@@ -12,10 +12,15 @@ from app.services.inventory_service import InventoryService
 
 
 def _seed_master_data(client, auth_headers):
+    ent = client.post(
+        "/api/v1/org/entities",
+        headers=auth_headers,
+        json={"entity_name": "审计回归主体"},
+    ).get_json()["data"]
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "审计回归店铺", "platform": "OFFLINE"},
+        json={"entity_id": ent["id"], "shop_name": "审计回归店铺", "platform": "OFFLINE"},
     ).get_json()["data"]
     wh = client.post(
         "/api/v1/org/warehouses",

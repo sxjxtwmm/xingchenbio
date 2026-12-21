@@ -261,19 +261,20 @@ def delete_legal_entity(entity_id: int):
 def create_shop():
     body: ShopCreateSchema = g.body
     company_id = get_company_id()
-    if body.entity_id is not None:
-        ent = db.session.scalars(
-            select(LegalEntity).where(
-                LegalEntity.id == body.entity_id,
-                LegalEntity.company_id == company_id,
-                LegalEntity.deleted_at == DELETED_AT_ZERO,
-            )
-        ).first()
-        if ent is None:
-            raise NotFoundError("所选归属经营主体不存在")
+    ent = db.session.scalars(
+        select(LegalEntity).where(
+            LegalEntity.id == body.entity_id,
+            LegalEntity.company_id == company_id,
+            LegalEntity.deleted_at == DELETED_AT_ZERO,
+        )
+    ).first()
+    if ent is None:
+        raise NotFoundError("所选归属经营主体不存在")
+    if int(ent.status or 0) != 1:
+        raise BusinessError(f"归属经营主体「{ent.entity_name}」已停用，禁止绑定新店铺")
     shop = Shop(
         company_id=company_id,
-        entity_id=body.entity_id,
+        entity_id=ent.id,
         shop_name=body.shop_name,
         platform=body.platform.value,
         shop_url=body.shop_url,

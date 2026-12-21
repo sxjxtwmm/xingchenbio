@@ -6,7 +6,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import Date, DateTime, Index, Integer, Numeric, String, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from app.core.constants import RefundStatus, StatementStatus
 from app.models.base import (
@@ -25,8 +25,8 @@ class OrderPayment(BaseModel, TenantMixin, TimestampMixin):
     __tablename__ = "order_payment"
     __table_args__ = (
         UniqueConstraint("company_id", "pay_no", name="uk_pay_company_no"),
+        UniqueConstraint("company_id", "third_party_no", name="uk_pay_company_third"),
         Index("idx_pay_company_order", "company_id", "order_id"),
-        Index("idx_pay_company_third", "company_id", "third_party_no"),
         Index("idx_pay_company_time", "company_id", "pay_time"),
     )
 
@@ -36,8 +36,13 @@ class OrderPayment(BaseModel, TenantMixin, TimestampMixin):
     pay_method: Mapped[str | None] = mapped_column(String(20), nullable=True, default="")
     pay_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=0)
-    third_party_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
+    third_party_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
+
+    @validates("third_party_no")
+    def _normalize_third_party_no(self, _key: str, value: str | None) -> str | None:
+        value = (value or "").strip()
+        return value or None
 
 
 class Refund(BaseModel, TenantMixin, TimestampMixin):
@@ -46,6 +51,7 @@ class Refund(BaseModel, TenantMixin, TimestampMixin):
     __tablename__ = "refund"
     __table_args__ = (
         UniqueConstraint("company_id", "refund_no", name="uk_refund_company_no"),
+        UniqueConstraint("company_id", "third_party_no", name="uk_refund_company_third"),
         Index("idx_refund_company_order", "company_id", "order_id"),
         Index("idx_refund_company_return", "company_id", "return_id"),
         Index("idx_refund_company_time", "company_id", "refund_time"),
@@ -60,8 +66,13 @@ class Refund(BaseModel, TenantMixin, TimestampMixin):
     status: Mapped[str | None] = mapped_column(
         String(20), nullable=True, default=RefundStatus.PROCESSING.value
     )
-    third_party_no: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    third_party_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
+
+    @validates("third_party_no")
+    def _normalize_third_party_no(self, _key: str, value: str | None) -> str | None:
+        value = (value or "").strip()
+        return value or None
 
 
 class MonthlyStatement(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):

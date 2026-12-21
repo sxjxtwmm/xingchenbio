@@ -50,7 +50,7 @@ class LegalEntityUpdateSchema(AppSchema):
 
 
 class ShopCreateSchema(AppSchema):
-    entity_id: int | None = Field(default=None, ge=1)
+    entity_id: int = Field(..., ge=1, description="所属公司主体ID（必填）")
     shop_name: str = Field(..., min_length=1, max_length=100)
     platform: PlatformType = PlatformType.OFFLINE
     shop_url: str = ""
@@ -59,7 +59,7 @@ class ShopCreateSchema(AppSchema):
     @classmethod
     def _normalize_create_entity_id(cls, value):
         if value in ("", None, 0, "0"):
-            return None
+            raise ValueError("请选择所属公司主体")
         return value
 
 

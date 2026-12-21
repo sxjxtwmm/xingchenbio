@@ -31,6 +31,7 @@ from app.schemas.inventory import (
     BatchInboundSchema,
 )
 from app.services.auth_service import AuthService
+from app.services.idempotency_service import IdempotencyService
 from app.utils.codegen import allocate_daily_seq, format_batch_no, format_inbound_no, today_cn
 from app.utils.date_util import days_until_expiry, today_business
 from app.utils.unit_util import normalize_weight_to_kg
@@ -343,6 +344,26 @@ class InventoryService:
         operator_id: int | None = None,
         commit: bool = True,
     ) -> dict[str, Any]:
+        idem_key = ""
+        is_explicit_idem = False
+        if commit:
+            inbound_fingerprint = payload.model_dump(mode="json")
+            inbound_fingerprint.pop("idempotency_key", None)
+            explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
+            idem_key, existing_batch_id, is_explicit_idem = IdempotencyService.check_key(
+                company_id=company_id,
+                biz_type="inventory_manual_inbound",
+                explicit_key=explicit_idem_key,
+                fingerprint_payload=inbound_fingerprint,
+                conflict_label="手工入库",
+            )
+            if existing_batch_id is not None:
+                existing_batch = db.session.get(InventoryBatch, int(existing_batch_id))
+                if existing_batch is not None and existing_batch.company_id == company_id:
+                    replay = existing_batch.to_dict()
+                    replay["idempotent_replay"] = True
+                    return replay
+
         self._assert_inbound_targets(company_id=company_id, payload=payload)
         if (
             payload.expire_date is not None
@@ -481,6 +502,14 @@ class InventoryService:
                     "qty": str(payload.qty),
                 },
             )
+            IdempotencyService.record_key(
+                company_id=company_id,
+                biz_type="inventory_manual_inbound",
+                effective_key=idem_key,
+                biz_id=batch.id,
+                is_explicit=is_explicit_idem,
+                conflict_label="手工入库幂等键",
+            )
             db.session.commit()
         else:
             db.session.flush()
@@ -494,6 +523,27 @@ class InventoryService:
         operator_id: int | None = None,
     ) -> dict[str, Any]:
         """Atomically inbound multiple SKU / supplier lines under one shared inbound_no."""
+        bulk_fingerprint = payload.model_dump(mode="json")
+        bulk_fingerprint.pop("idempotency_key", None)
+        explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
+        idem_key, _, is_explicit_idem = IdempotencyService.check_key(
+            company_id=company_id,
+            biz_type="inventory_manual_inbound_bulk",
+            explicit_key=explicit_idem_key,
+            fingerprint_payload=bulk_fingerprint,
+            conflict_label="批量手工入库",
+        )
+        if explicit_idem_key:
+            idem_record = IdempotencyService.get_record(
+                company_id=company_id,
+                biz_type="inventory_manual_inbound_bulk",
+                effective_key=idem_key,
+            )
+            replay_data = IdempotencyService.load_response(idem_record)
+            if replay_data is not None:
+                replay_data["idempotent_replay"] = True
+                return replay_data
+
         try:
             shared_inbound_no = (payload.inbound_no or "").strip()
             if not shared_inbound_no:
@@ -552,18 +602,27 @@ class InventoryService:
                     "sku_ids": sorted({int(line.sku_id) for line in payload.items}),
                 },
             )
+            result = {
+                "inbound_no": shared_inbound_no,
+                "inbound_type": payload.inbound_type.value,
+                "warehouse_id": payload.warehouse_id,
+                "count": len(created_batches),
+                "batches": created_batches,
+            }
+            IdempotencyService.record_key(
+                company_id=company_id,
+                biz_type="inventory_manual_inbound_bulk",
+                effective_key=idem_key,
+                biz_id=shared_inbound_no,
+                is_explicit=is_explicit_idem,
+                conflict_label="批量入库幂等键",
+                response_data=result,
+            )
             db.session.commit()
+            return result
         except Exception:
             db.session.rollback()
             raise
-
-        return {
-            "inbound_no": shared_inbound_no,
-            "inbound_type": payload.inbound_type.value,
-            "warehouse_id": payload.warehouse_id,
-            "count": len(created_batches),
-            "batches": created_batches,
-        }
 
     @staticmethod
     def _fmt_qty(val: Decimal) -> str:
@@ -584,8 +643,51 @@ class InventoryService:
         operator_id: int | None = None,
         remark: str = "",
         commit: bool = True,
+        idempotency_key: str = "",
     ) -> list[FefoSlice]:
         """Deduct stock following FEFO with row-level locks, keeping chk_batch_qty invariant."""
+        idem_key = ""
+        is_explicit_idem = False
+        if commit:
+            deduct_fingerprint = {
+                "warehouse_id": warehouse_id,
+                "sku_id": sku_id,
+                "qty": qty,
+                "ref_type": ref_type,
+                "ref_id": ref_id,
+                "remark": remark,
+            }
+            explicit_idem_key = IdempotencyService.resolve_explicit_key(idempotency_key)
+            idem_key, _, is_explicit_idem = IdempotencyService.check_key(
+                company_id=company_id,
+                biz_type="inventory_fefo_deduct",
+                explicit_key=explicit_idem_key,
+                fingerprint_payload=deduct_fingerprint,
+                conflict_label="FEFO库存扣减",
+            )
+            if explicit_idem_key:
+                idem_record = IdempotencyService.get_record(
+                    company_id=company_id,
+                    biz_type="inventory_fefo_deduct",
+                    effective_key=idem_key,
+                )
+                replay_data = IdempotencyService.load_response(idem_record)
+                if replay_data:
+                    return [
+                        FefoSlice(
+                            batch_id=int(item["batch_id"]),
+                            batch_no=str(item.get("batch_no") or ""),
+                            qty=Decimal(str(item["qty"])),
+                            cost_price=Decimal(str(item.get("cost_price") or "0")),
+                            expire_date=(
+                                date.fromisoformat(item["expire_date"])
+                                if item.get("expire_date")
+                                else None
+                            ),
+                        )
+                        for item in replay_data
+                    ]
+
         if db.engine.dialect.name == "sqlite":
             # SQLite ignores SELECT ... FOR UPDATE; take the writer lock before reading stock
             db.session.execute(
@@ -697,6 +799,24 @@ class InventoryService:
                     "ref_id": ref_id,
                     "batches": [{"batch_id": s.batch_id, "qty": str(s.qty)} for s in slices],
                 },
+            )
+            IdempotencyService.record_key(
+                company_id=company_id,
+                biz_type="inventory_fefo_deduct",
+                effective_key=idem_key,
+                biz_id=ref_id or sku_id,
+                is_explicit=is_explicit_idem,
+                conflict_label="FEFO扣减幂等键",
+                response_data=[
+                    {
+                        "batch_id": s.batch_id,
+                        "batch_no": s.batch_no,
+                        "qty": str(s.qty),
+                        "cost_price": str(s.cost_price),
+                        "expire_date": s.expire_date.isoformat() if s.expire_date else None,
+                    }
+                    for s in slices
+                ],
             )
             db.session.commit()
         else:

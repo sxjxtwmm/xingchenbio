@@ -35,10 +35,15 @@ def _future(days: int = 365) -> str:
 
 
 def _seed_env(client, auth_headers, *, suffix: str = "A"):
+    ent = client.post(
+        "/api/v1/org/entities",
+        headers=auth_headers,
+        json={"entity_name": f"审计主体-{suffix}"},
+    ).get_json()["data"]
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": f"审计店-{suffix}", "platform": "OFFLINE"},
+        json={"entity_id": ent["id"], "shop_name": f"审计店-{suffix}", "platform": "OFFLINE"},
     ).get_json()["data"]
     wh = client.post(
         "/api/v1/org/warehouses",
@@ -258,6 +263,7 @@ def test_monthly_partially_paid_credit_memo_no_double_deduct(client, auth_header
             "customer_id": m["cust_monthly"]["id"],
             "paid": False,
             "settlement_type": "MONTHLY",
+            "idempotency_key": "cm2-order-1",
             "items": [{"sku_id": m["sku"]["id"], "quantity": "10", "unit": "kg", "unit_price": "100.00"}],
         },
     ).get_json()["data"]
@@ -312,6 +318,7 @@ def test_monthly_partially_paid_credit_memo_no_double_deduct(client, auth_header
             "customer_id": m["cust_monthly"]["id"],
             "paid": False,
             "settlement_type": "MONTHLY",
+            "idempotency_key": "cm2-order-2",
             "items": [{"sku_id": m["sku"]["id"], "quantity": "10", "unit": "kg", "unit_price": "100.00"}],
         },
     ).get_json()["data"]
@@ -515,7 +522,7 @@ def test_unit_conversion_guards_sku_ship_batch_and_samples(client, auth_headers)
         json={"unit_conversion": "10.0000"},
     ).status_code == 400
 
-    # ship_order_batch 禁止自仓以不可换算单位("瓶")直接扣库
+    # 下单单位可换算为 kg；发货时若实发单位不可换算，仍由发货扣库校验拦截
     order = client.post(
         "/api/v1/orders",
         headers=auth_headers,
@@ -524,7 +531,7 @@ def test_unit_conversion_guards_sku_ship_batch_and_samples(client, auth_headers)
             "order_channel": "OFFLINE",
             "customer_id": m["cust_prepaid"]["id"],
             "paid": True,
-            "items": [{"sku_id": m["sku"]["id"], "quantity": "2", "unit": "瓶", "unit_price": "100.00"}],
+            "items": [{"sku_id": m["sku"]["id"], "quantity": "2", "unit": "kg", "unit_price": "100.00"}],
         },
     ).get_json()["data"]
     bad_batch_ship = client.post(

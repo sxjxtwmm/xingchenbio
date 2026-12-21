@@ -9,16 +9,21 @@ def test_end_to_end_b2b_erp_flow(client, auth_headers):
     early_expire = (date.today() + timedelta(days=60)).isoformat()
     late_expire = (date.today() + timedelta(days=365)).isoformat()
 
-    # 1. Setup org: two shops (1688 & TMALL), one warehouse, one sales employee + shop charge
+    # 1. Setup org: legal entity, two shops (1688 & TMALL), one warehouse, one sales employee + shop charge
+    ent = client.post(
+        "/api/v1/org/entities",
+        headers=auth_headers,
+        json={"entity_name": "星尘测试主体"},
+    ).get_json()["data"]
     shop_1688 = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "星尘1688旗舰店", "platform": "1688"},
+        json={"entity_id": ent["id"], "shop_name": "星尘1688旗舰店", "platform": "1688"},
     ).get_json()["data"]
     shop_tmall = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": "星尘天猫原料店", "platform": "TMALL"},
+        json={"entity_id": ent["id"], "shop_name": "星尘天猫原料店", "platform": "TMALL"},
     ).get_json()["data"]
     wh = client.post(
         "/api/v1/org/warehouses",

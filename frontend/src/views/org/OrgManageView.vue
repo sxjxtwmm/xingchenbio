@@ -370,20 +370,22 @@
 
     <el-dialog v-model="shopDialog" :title="editingShopId ? '编辑店铺' : '新增店铺'" width="480px">
       <el-form :model="shopForm" label-width="105px">
-        <el-form-item label="所属公司主体">
+        <el-form-item label="所属公司主体" :required="!editingShopId">
           <el-select
             v-model="shopForm.entity_id"
-            placeholder="请选择归属公司主体（可搜索）"
-            clearable
+            :placeholder="editingShopId ? '请选择归属公司主体（可搜索）' : '请选择归属公司主体（必填，可搜索）'"
+            :clearable="Boolean(editingShopId)"
             :value-on-clear="undefined"
             filterable
+            no-data-text="暂无可用公司主体，请先在「公司主体」页签新增"
             style="width: 100%"
           >
             <el-option
               v-for="ent in appStore.entities"
               :key="ent.id"
-              :label="`${ent.entity_name}（${ent.taxpayer_type === 'GENERAL' ? '一般纳税人' : '小规模'}）`"
+              :label="`${ent.entity_name}（${ent.taxpayer_type === 'GENERAL' ? '一般纳税人' : '小规模'}${ent.status === 0 ? ' · 已停用' : ''}）`"
               :value="ent.id"
+              :disabled="!editingShopId && ent.status !== 1"
             />
           </el-select>
         </el-form-item>
@@ -756,6 +758,10 @@ function openEditShop(row: Shop) {
 }
 
 async function submitShop() {
+  if (!editingShopId.value && !shopForm.entity_id) {
+    ElMessage.warning("请选择所属公司主体");
+    return;
+  }
   if (!shopForm.shop_name.trim()) {
     ElMessage.warning("请填写店铺名称");
     return;
@@ -772,7 +778,7 @@ async function submitShop() {
       ElMessage.success("店铺已更新");
     } else {
       await orgApi.createShop({
-        entity_id: shopForm.entity_id ? Number(shopForm.entity_id) : undefined,
+        entity_id: Number(shopForm.entity_id),
         shop_name: shopForm.shop_name.trim(),
         platform: shopForm.platform,
         shop_url: shopForm.shop_url.trim(),

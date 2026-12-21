@@ -16,8 +16,13 @@ def _today(offset_days: int = 365) -> str:
 @pytest.fixture()
 def base(client, auth_headers):
     """Shop + warehouse + SPU/SKU + supplier + customer."""
+    ent = client.post(
+        "/api/v1/org/entities", headers=auth_headers, json={"entity_name": "回归主体"}
+    ).get_json()["data"]
     shop = client.post(
-        "/api/v1/org/shops", headers=auth_headers, json={"shop_name": "回归店", "platform": "1688"}
+        "/api/v1/org/shops",
+        headers=auth_headers,
+        json={"entity_id": ent["id"], "shop_name": "回归店", "platform": "1688"},
     ).get_json()["data"]
     wh = client.post(
         "/api/v1/org/warehouses",

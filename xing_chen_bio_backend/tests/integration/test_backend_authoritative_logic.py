@@ -24,10 +24,15 @@ def _seed_env(client, auth_headers, suffix: str = "BA"):
         headers=auth_headers,
         json={"warehouse_code": f"WH-{suffix}", "warehouse_name": f"主仓-{suffix}"},
     ).get_json()["data"]
+    ent = client.post(
+        "/api/v1/org/entities",
+        headers=auth_headers,
+        json={"entity_name": f"主体-{suffix}"},
+    ).get_json()["data"]
     shop = client.post(
         "/api/v1/org/shops",
         headers=auth_headers,
-        json={"shop_name": f"门店-{suffix}", "platform": "OFFLINE"},
+        json={"entity_id": ent["id"], "shop_name": f"门店-{suffix}", "platform": "OFFLINE"},
     ).get_json()["data"]
     sup = client.post(
         "/api/v1/partners/suppliers",
