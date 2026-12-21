@@ -44,4 +44,10 @@ export const authApi = {
 
   listAuditLogs: (params?: Record<string, unknown>) =>
     http.get<PaginatedData<AuditLog>>("/auth/audit-logs", params),
+
+  issueIdempotencyToken: (bizType: string) =>
+    http.post<{ idempotency_key: string; biz_type: string; issued_at: string }>(
+      "/auth/idempotency-token",
+      { biz_type: bizType },
+    ),
 };

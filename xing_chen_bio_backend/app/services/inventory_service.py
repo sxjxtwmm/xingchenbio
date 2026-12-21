@@ -33,6 +33,7 @@ from app.schemas.inventory import (
 from app.services.auth_service import AuthService
 from app.utils.codegen import allocate_daily_seq, format_batch_no, format_inbound_no, today_cn
 from app.utils.date_util import days_until_expiry, today_business
+from app.utils.unit_util import normalize_weight_to_kg
 
 
 @dataclass
@@ -119,16 +120,19 @@ class InventoryService:
         Without this check a typo (or a hostile payload) creates orphan batches that no
         warehouse or SKU page can ever reach, and silently corrupts stock totals.
         """
-        if payload.warehouse_id > 0:
-            warehouse = db.session.scalars(
-                select(Warehouse).where(
-                    Warehouse.id == payload.warehouse_id,
-                    Warehouse.company_id == company_id,
-                    Warehouse.deleted_at == DELETED_AT_ZERO,
-                )
-            ).first()
-            if warehouse is None:
-                raise NotFoundError(f"入库仓库 #{payload.warehouse_id} 不存在或已删除")
+        if payload.warehouse_id <= 0:
+            raise BusinessError("入库仓库 ID 必须大于 0")
+        warehouse = db.session.scalars(
+            select(Warehouse).where(
+                Warehouse.id == payload.warehouse_id,
+                Warehouse.company_id == company_id,
+                Warehouse.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if warehouse is None:
+            raise NotFoundError(f"入库仓库 #{payload.warehouse_id} 不存在或已删除")
+        if int(warehouse.is_enable or 0) != 1:
+            raise BusinessError(f"入库仓库「{warehouse.warehouse_name}」已停用，禁止入库")
 
         sku = db.session.scalars(
             select(ProductSku).where(
@@ -139,6 +143,8 @@ class InventoryService:
         ).first()
         if sku is None:
             raise NotFoundError(f"入库 SKU #{payload.sku_id} 不存在或已删除")
+        if int(sku.status or 0) != 1:
+            raise BusinessError(f"入库 SKU「{sku.sku_code}」已停用，禁止入库")
 
         supplier = db.session.scalars(
             select(Supplier).where(
@@ -149,6 +155,8 @@ class InventoryService:
         ).first()
         if supplier is None:
             raise NotFoundError(f"入库供应商 #{payload.supplier_id} 不存在或已删除")
+        if int(supplier.status or 0) != 1:
+            raise BusinessError(f"入库供应商「{supplier.supplier_name}」已停用，禁止入库")
 
     def preview_inbound_no(
         self,
@@ -254,7 +262,14 @@ class InventoryService:
         effective_inbound_no: str,
         effective_batch_no: str,
         inbound_type_val: str,
+        weight_kg: Decimal | None = None,
     ) -> Decimal:
+        if batch.batch_no and (
+            batch.batch_no.endswith("-DEFECT") or batch.batch_no.endswith("-EXPIRED")
+        ):
+            raise BusinessError(
+                f"批号「{effective_batch_no}」为次品/过期隔离批次，禁止合入可售库存，请更换批号"
+            )
         before_qty = Decimal(batch.stock_qty)
         if before_qty > Decimal("0.0000"):
             if int(batch.supplier_id) != int(payload.supplier_id):
@@ -282,10 +297,10 @@ class InventoryService:
                 )
         else:
             batch.supplier_id = payload.supplier_id
-            if payload.production_date is not None:
-                batch.production_date = payload.production_date
-            if payload.expire_date is not None:
-                batch.expire_date = payload.expire_date
+            batch.purchase_order_id = payload.purchase_order_id
+            batch.purchase_item_id = payload.purchase_item_id
+            batch.production_date = payload.production_date
+            batch.expire_date = payload.expire_date
 
         if batch.expire_date is not None and batch.expire_date < today_business():
             raise BusinessError(
@@ -313,9 +328,9 @@ class InventoryService:
             batch.goods_name = payload.goods_name
         if payload.spec:
             batch.spec = payload.spec
-        if payload.weight is not None:
+        if weight_kg is not None:
             base_weight = Decimal(batch.weight or Decimal("0")) if before_qty > 0 else Decimal("0")
-            batch.weight = (base_weight + payload.weight).quantize(
+            batch.weight = (base_weight + weight_kg).quantize(
                 Decimal("0.0001"), rounding=ROUND_HALF_UP
             )
         return before_qty
@@ -338,6 +353,12 @@ class InventoryService:
         # 过期物料不允许再入"可售库存"，否则 FEFO 永远取不到、库存永久沉淀无法核销
         if payload.expire_date is not None and payload.expire_date < today_business():
             raise BusinessError("该批次已过期，不能入库为可售库存；如需登记请走报废/退货流程")
+
+        weight_kg = (
+            normalize_weight_to_kg(payload.weight, payload.weight_unit)
+            if payload.weight is not None
+            else None
+        )
 
         inbound_type_val = payload.inbound_type.value
         effective_inbound_no = (payload.inbound_no or "").strip()
@@ -388,7 +409,7 @@ class InventoryService:
                         tracking_no=payload.tracking_no,
                         goods_name=payload.goods_name,
                         spec=payload.spec,
-                        weight=payload.weight,
+                        weight=weight_kg,
                         production_date=payload.production_date,
                         expire_date=payload.expire_date,
                         purchase_price=payload.purchase_price,
@@ -416,6 +437,7 @@ class InventoryService:
                     effective_inbound_no=effective_inbound_no,
                     effective_batch_no=effective_batch_no,
                     inbound_type_val=inbound_type_val,
+                    weight_kg=weight_kg,
                 )
         else:
             before_qty = self._merge_into_existing_batch(
@@ -424,6 +446,7 @@ class InventoryService:
                 effective_inbound_no=effective_inbound_no,
                 effective_batch_no=effective_batch_no,
                 inbound_type_val=inbound_type_val,
+                weight_kg=weight_kg,
             )
 
         log = InventoryLog(
@@ -660,10 +683,98 @@ class InventoryService:
             db.session.add(log)
 
         if commit:
+            AuthService.record_audit(
+                company_id=company_id,
+                operator_id=operator_id,
+                module="inventory",
+                action="fefo_deduct",
+                biz_id=ref_id or sku_id,
+                detail={
+                    "warehouse_id": warehouse_id,
+                    "sku_id": sku_id,
+                    "qty": str(qty),
+                    "ref_type": ref_type,
+                    "ref_id": ref_id,
+                    "batches": [{"batch_id": s.batch_id, "qty": str(s.qty)} for s in slices],
+                },
+            )
             db.session.commit()
         else:
             db.session.flush()
         return slices
+
+    def deduct_specific_batch(
+        self,
+        *,
+        company_id: int,
+        warehouse_id: int,
+        batch_id: int,
+        sku_id: int,
+        qty: Decimal,
+        ref_type: str = InventoryRefType.SAMPLE.value,
+        ref_id: int | None = None,
+        operator_id: int | None = None,
+        remark: str = "",
+        commit: bool = False,
+    ) -> FefoSlice:
+        """Deduct stock from an explicitly specified batch with row-level lock and expiry check."""
+        if qty <= Decimal("0"):
+            raise BusinessError("出库数量必须大于 0")
+        conds = (
+            InventoryBatch.id == batch_id,
+            InventoryBatch.company_id == company_id,
+            InventoryBatch.deleted_at == DELETED_AT_ZERO,
+        )
+        self._sqlite_lock_batches(*conds)
+        batch = db.session.scalars(
+            select(InventoryBatch)
+            .where(*conds)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).first()
+        if batch is None:
+            raise NotFoundError(f"指定出库批次 #{batch_id} 不存在或已删除")
+        if int(batch.warehouse_id) != int(warehouse_id):
+            raise BusinessError(f"指定批次「{batch.batch_no}」不属于所选出库仓库")
+        if int(batch.sku_id) != int(sku_id):
+            raise BusinessError(f"指定批次「{batch.batch_no}」与出库 SKU 不匹配")
+        if batch.expire_date is not None and batch.expire_date < today_business():
+            raise BusinessError(f"指定批次「{batch.batch_no}」已过期（{batch.expire_date}），禁止出库")
+        if Decimal(batch.available_qty) < qty:
+            raise StockShortageError(
+                f"指定批次「{batch.batch_no}」可用库存不足：当前可用 {self._fmt_qty(Decimal(batch.available_qty))}，"
+                f"本次需出库 {self._fmt_qty(qty)}"
+            )
+        before_qty = Decimal(batch.stock_qty)
+        batch.available_qty = Decimal(batch.available_qty) - qty
+        batch.stock_qty = before_qty - qty
+        db.session.add(
+            InventoryLog(
+                company_id=company_id,
+                warehouse_id=batch.warehouse_id,
+                batch_id=batch.id,
+                sku_id=batch.sku_id,
+                before_qty=before_qty,
+                change_qty=-qty,
+                after_qty=batch.stock_qty,
+                type=InventoryLogType.OUT.value,
+                ref_type=ref_type,
+                ref_id=ref_id,
+                operator_id=operator_id,
+                remark=remark,
+            )
+        )
+        if commit:
+            db.session.commit()
+        else:
+            db.session.flush()
+        return FefoSlice(
+            batch_id=batch.id,
+            batch_no=batch.batch_no,
+            qty=qty,
+            cost_price=Decimal(batch.purchase_price or Decimal("0")),
+            expire_date=batch.expire_date,
+        )
 
     def lock_batch(
         self,
@@ -696,6 +807,7 @@ class InventoryService:
                 InventoryBatch.deleted_at == DELETED_AT_ZERO,
             )
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).first()
         if batch is None:
             raise NotFoundError("库存批次不存在")
@@ -767,6 +879,7 @@ class InventoryService:
                 InventoryBatch.deleted_at == DELETED_AT_ZERO,
             )
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).first()
         if batch is None:
             raise NotFoundError("库存批次不存在")
@@ -820,14 +933,14 @@ class InventoryService:
         batch_id: int,
         qty: Decimal,
         reason: str = "",
+        from_locked: bool = False,
         operator_id: int | None = None,
         commit: bool = True,
     ) -> dict[str, Any]:
         """Write off stock from a batch (expired / quarantine / damaged).
 
-        Consumes sellable quantity first, then locked (quarantined) quantity, keeping
-        `stock_qty = available_qty + locked_qty` intact while giving expired and
-        defective material a real exit path.
+        By default consumes sellable quantity first, then locked (quarantined) quantity;
+        when `from_locked=True`, consumes locked/quarantined quantity first.
         """
         if qty <= 0:
             raise BusinessError("报废数量必须大于 0")
@@ -850,6 +963,7 @@ class InventoryService:
                 InventoryBatch.deleted_at == DELETED_AT_ZERO,
             )
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).first()
         if batch is None:
             raise NotFoundError("库存批次不存在")
@@ -862,8 +976,12 @@ class InventoryService:
                 f"本次需报废 {self._fmt_qty(qty)}"
             )
 
-        take_available = min(available, qty)
-        take_locked = qty - take_available
+        if from_locked:
+            take_locked = min(locked, qty)
+            take_available = qty - take_locked
+        else:
+            take_available = min(available, qty)
+            take_locked = qty - take_available
         before_stock = Decimal(batch.stock_qty)
         batch.available_qty = available - take_available
         batch.locked_qty = locked - take_locked
@@ -949,25 +1067,86 @@ class InventoryService:
             ).first()
             if batch is None:
                 continue
-            before_qty = Decimal(batch.stock_qty)
-            batch.stock_qty = before_qty + net_qty
-            batch.available_qty = Decimal(batch.available_qty) + net_qty
-            db.session.add(
-                InventoryLog(
+            is_expired = batch.expire_date is not None and batch.expire_date < today_business()
+            if is_expired:
+                suffix = "EXPIRED"
+                q_batch_no = f"{batch.batch_no[:64 - len(suffix) - 1]}-{suffix}"
+                q_conds = (
+                    InventoryBatch.company_id == company_id,
+                    InventoryBatch.warehouse_id == batch.warehouse_id,
+                    InventoryBatch.sku_id == batch.sku_id,
+                    InventoryBatch.batch_no == q_batch_no,
+                    InventoryBatch.deleted_at == DELETED_AT_ZERO,
+                )
+                self._sqlite_lock_batches(*q_conds)
+                target_batch = self.repo.get_batch_by_key(
                     company_id=company_id,
                     warehouse_id=batch.warehouse_id,
-                    batch_id=batch.id,
                     sku_id=batch.sku_id,
-                    before_qty=before_qty,
-                    change_qty=net_qty,
-                    after_qty=batch.stock_qty,
-                    type=InventoryLogType.IN.value,
-                    ref_type=InventoryRefType.SAMPLE.value,
-                    ref_id=sample_id,
-                    operator_id=operator_id,
-                    remark="打样取消回库",
+                    batch_no=q_batch_no,
+                    for_update=True,
                 )
-            )
+                if target_batch is None:
+                    before_qty = Decimal("0.0000")
+                    target_batch = InventoryBatch(
+                        company_id=company_id,
+                        warehouse_id=batch.warehouse_id,
+                        sku_id=batch.sku_id,
+                        inbound_no=batch.inbound_no,
+                        inbound_type=InboundType.TH.value,
+                        batch_no=q_batch_no,
+                        supplier_id=batch.supplier_id,
+                        purchase_order_id=batch.purchase_order_id,
+                        purchase_item_id=batch.purchase_item_id,
+                        production_date=batch.production_date,
+                        expire_date=batch.expire_date,
+                        purchase_price=batch.purchase_price,
+                        stock_qty=net_qty,
+                        available_qty=Decimal("0.0000"),
+                        locked_qty=net_qty,
+                    )
+                    db.session.add(target_batch)
+                    db.session.flush()
+                else:
+                    before_qty = Decimal(target_batch.stock_qty)
+                    target_batch.stock_qty = before_qty + net_qty
+                    target_batch.locked_qty = Decimal(target_batch.locked_qty) + net_qty
+                db.session.add(
+                    InventoryLog(
+                        company_id=company_id,
+                        warehouse_id=target_batch.warehouse_id,
+                        batch_id=target_batch.id,
+                        sku_id=target_batch.sku_id,
+                        before_qty=before_qty,
+                        change_qty=net_qty,
+                        after_qty=target_batch.stock_qty,
+                        type=InventoryLogType.IN.value,
+                        ref_type=InventoryRefType.SAMPLE.value,
+                        ref_id=sample_id,
+                        operator_id=operator_id,
+                        remark="打样取消原批次已过期，转入隔离锁定(不可售)",
+                    )
+                )
+            else:
+                before_qty = Decimal(batch.stock_qty)
+                batch.stock_qty = before_qty + net_qty
+                batch.available_qty = Decimal(batch.available_qty) + net_qty
+                db.session.add(
+                    InventoryLog(
+                        company_id=company_id,
+                        warehouse_id=batch.warehouse_id,
+                        batch_id=batch.id,
+                        sku_id=batch.sku_id,
+                        before_qty=before_qty,
+                        change_qty=net_qty,
+                        after_qty=batch.stock_qty,
+                        type=InventoryLogType.IN.value,
+                        ref_type=InventoryRefType.SAMPLE.value,
+                        ref_id=sample_id,
+                        operator_id=operator_id,
+                        remark="打样取消回库",
+                    )
+                )
             restored += net_qty
         if commit:
             db.session.commit()
@@ -1016,7 +1195,8 @@ class InventoryService:
         elif quality_status in (QualityStatus.DEFECT_QUARANTINE, QualityStatus.GOOD_RESTOCK):
             # Quarantine stock (or expired returned stock) stored in locked_qty so FEFO never picks it up
             suffix = "EXPIRED" if (quality_status == QualityStatus.GOOD_RESTOCK and is_expired) else "DEFECT"
-            q_batch_no = f"{batch.batch_no}-{suffix}"[:64]
+            max_prefix_len = 64 - len(suffix) - 1
+            q_batch_no = f"{batch.batch_no[:max_prefix_len]}-{suffix}"
             self._sqlite_lock_batches(
                 InventoryBatch.company_id == company_id,
                 InventoryBatch.warehouse_id == batch.warehouse_id,

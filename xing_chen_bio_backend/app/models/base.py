@@ -26,8 +26,10 @@ UTinyInt = SmallInteger().with_variant(TINYINT(unsigned=True), "mysql")
 
 
 def _now_naive() -> datetime:
-    """Return naive current datetime matching MySQL DATETIME (no tzinfo, second precision)."""
-    return datetime.now().replace(microsecond=0)
+    """Return naive current Beijing datetime (UTC+8, second precision) independent of container OS TZ."""
+    from app.utils.date_util import business_now
+
+    return business_now().replace(tzinfo=None, microsecond=0)
 
 
 class CreatedOnlyMixin:

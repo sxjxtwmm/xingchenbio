@@ -6,6 +6,7 @@ from sqlalchemy import delete, or_, select, update
 
 from app.core.constants import ContactRelType
 from app.extensions import db
+from app.models.finance import MonthlyStatement
 from app.models.fulfillment import SalesReturnNote, SampleOrder
 from app.models.order import OrderInfo
 from app.models.partner import CompanyContact, Customer, CustomerFollowUp, CustomerShopRel
@@ -63,6 +64,7 @@ class CustomerRepository(BaseRepository[Customer]):
             ("sales_returns", SalesReturnNote),
             ("samples", SampleOrder),
             ("follow_ups", CustomerFollowUp),
+            ("monthly_statements", MonthlyStatement),
         ]:
             res = db.session.execute(
                 update(model_cls)

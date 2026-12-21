@@ -15,7 +15,7 @@ from flask_jwt_extended import get_jwt, get_jwt_identity, verify_jwt_in_request
 from pydantic import BaseModel
 
 from app.core.context import get_context, populate_context_from_claims
-from app.core.exceptions import AuthError, PermissionDeniedError
+from app.core.exceptions import AuthError, PermissionDeniedError, ValidationError
 
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
 
@@ -92,7 +92,15 @@ def validate_body(schema_cls: type[SchemaT]) -> Callable[[Callable[..., Any]], C
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            raw = request.get_json(silent=True) or {}
+            raw_bytes = request.get_data(cache=True) or b""
+            if raw_bytes.strip():
+                raw = request.get_json(silent=True)
+                if raw is None:
+                    raise ValidationError("请求体不是合法的 JSON 格式")
+                if not isinstance(raw, dict):
+                    raise ValidationError("请求体必须为 JSON 对象")
+            else:
+                raw = {}
             g.body = schema_cls.model_validate(raw)
             return fn(*args, **kwargs)
 

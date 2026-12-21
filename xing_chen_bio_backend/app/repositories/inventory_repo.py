@@ -61,7 +61,7 @@ class InventoryRepository(BaseRepository[InventoryBatch]):
             .order_by(asc(null_last), asc(InventoryBatch.expire_date), asc(InventoryBatch.id))
         )
         if for_update:
-            stmt = stmt.with_for_update()
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return list(db.session.scalars(stmt).all())
 
     def list_near_expiry_batches(

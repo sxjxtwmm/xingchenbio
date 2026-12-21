@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date
-
 from flask import Blueprint, g, request
 
 from app.core.constants import ContactRelType
@@ -17,6 +15,7 @@ from app.core.decorators import (
 )
 from app.core.exceptions import PermissionDeniedError
 from app.core.response import ok, paginate
+from app.utils.date_util import parse_iso_date, validate_date_range
 from app.schemas.customer import (
     CompanyContactInput,
     CompanyContactUpdateSchema,
@@ -163,11 +162,10 @@ def list_follow_ups():
 @bp.get("/follow-ups/summary")
 @require_auth
 def get_follow_up_summary():
-    start_raw = request.args.get("start_date")
-    end_raw = request.args.get("end_date")
+    start_d = parse_iso_date(request.args.get("start_date"), "start_date")
+    end_d = parse_iso_date(request.args.get("end_date"), "end_date")
+    validate_date_range(start_d, end_d)
     shop_id = request.args.get("shop_id", type=int)
-    start_d = date.fromisoformat(start_raw) if start_raw else None
-    end_d = date.fromisoformat(end_raw) if end_raw else None
     data = _service.get_follow_up_summary(
         company_id=get_company_id(),
         start_date=start_d,

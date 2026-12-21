@@ -19,6 +19,8 @@ class BaseConfig:
     SECRET_KEY = os.getenv("SECRET_KEY", "dev-secret-key-change-me")
     ALLOW_TENANT_BOOTSTRAP = _as_bool(os.getenv("ALLOW_TENANT_BOOTSTRAP"), False)
     BOOTSTRAP_SECRET = os.getenv("BOOTSTRAP_SECRET", "")
+    REQUIRE_IDEMPOTENCY_KEY = _as_bool(os.getenv("REQUIRE_IDEMPOTENCY_KEY"), False)
+    IDEMPOTENCY_AUTO_WINDOW_SECONDS = int(os.getenv("IDEMPOTENCY_AUTO_WINDOW_SECONDS", "3"))
     JSON_AS_ASCII = False
     JSON_SORT_KEYS = False
 

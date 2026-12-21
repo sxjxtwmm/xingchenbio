@@ -7,6 +7,7 @@ from typing import Any
 
 from flask import Flask
 from pydantic import ValidationError as PydanticValidationError
+from sqlalchemy.exc import DataError, IntegrityError
 from werkzeug.exceptions import HTTPException
 
 from app.core.response import fail
@@ -138,6 +139,26 @@ def register_error_handlers(app: Flask) -> None:
             code=ValidationError.code,
             status_code=422,
             details=details,
+        )
+
+    @app.errorhandler(IntegrityError)
+    def handle_integrity_error(err: IntegrityError):
+        _safe_rollback()
+        logger.warning("IntegrityError: %s", err)
+        return fail(
+            message="数据唯一性冲突或关联约束校验失败，请勿重复提交",
+            code=ConflictError.code,
+            status_code=409,
+        )
+
+    @app.errorhandler(DataError)
+    def handle_data_error(err: DataError):
+        _safe_rollback()
+        logger.warning("DataError: %s", err)
+        return fail(
+            message="字段数值溢出或数据格式超出范围，请核对输入",
+            code=ValidationError.code,
+            status_code=422,
         )
 
     @app.errorhandler(HTTPException)

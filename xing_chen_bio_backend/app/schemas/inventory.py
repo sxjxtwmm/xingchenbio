@@ -5,10 +5,12 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app.core.constants import InboundType, InventoryRefType
+from app.core.exceptions import BusinessError
 from app.schemas.base import AppSchema, PaginationQuery
+from app.utils.unit_util import normalize_weight_unit
 
 
 class InboundNoPreviewQuerySchema(AppSchema):
@@ -24,20 +26,25 @@ class InboundNoNextSchema(AppSchema):
 
 
 class BatchInboundSchema(AppSchema):
-    warehouse_id: int = Field(..., ge=0)
+    warehouse_id: int = Field(..., gt=0)
     sku_id: int
     inbound_type: InboundType = InboundType.CG
     inbound_no: str = Field(default="", max_length=64)
     batch_no: str = Field(default="", max_length=64)
     supplier_id: int
-    qty: Decimal = Field(..., gt=0)
-    purchase_price: Decimal = Field(default=Decimal("0.0000"), ge=0)
+    qty: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
+    purchase_price: Decimal = Field(default=Decimal("0.0000"), ge=0, max_digits=14, decimal_places=4)
     purchase_order_id: int | None = None
     purchase_item_id: int | None = None
     tracking_no: str = Field(default="", max_length=64)
     goods_name: str = Field(default="", max_length=255)
     spec: str = Field(default="", max_length=100)
-    weight: Decimal | None = Field(default=None, gt=0)
+    weight: Decimal | None = Field(default=None, gt=0, max_digits=14, decimal_places=4)
+    weight_unit: str = Field(
+        default="kg",
+        max_length=10,
+        description="货物重量单位（kg 或 g，默认 kg；后端权威换算为 kg）",
+    )
     production_date: date | None = None
     expire_date: date | None = None
     biz_date: date | None = None
@@ -45,20 +52,28 @@ class BatchInboundSchema(AppSchema):
     ref_id: int | None = None
     remark: str = ""
 
+    @field_validator("weight_unit")
+    @classmethod
+    def _validate_weight_unit(cls, value: str) -> str:
+        try:
+            return normalize_weight_unit(value)
+        except BusinessError as exc:
+            raise ValueError(exc.message) from exc
+
 
 class BatchInboundLineInput(AppSchema):
     sku_id: int
     supplier_id: int
     batch_no: str = Field(default="", max_length=64)
-    qty: Decimal = Field(..., gt=0)
-    purchase_price: Decimal = Field(default=Decimal("0.0000"), ge=0)
+    qty: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
+    purchase_price: Decimal = Field(default=Decimal("0.0000"), ge=0, max_digits=14, decimal_places=4)
     production_date: date | None = None
     expire_date: date | None = None
     remark: str = Field(default="", max_length=255)
 
 
 class BatchInboundBatchSchema(AppSchema):
-    warehouse_id: int = Field(..., ge=0)
+    warehouse_id: int = Field(..., gt=0)
     inbound_type: InboundType = InboundType.CG
     inbound_no: str = Field(default="", max_length=64)
     biz_date: date | None = None
@@ -68,9 +83,9 @@ class BatchInboundBatchSchema(AppSchema):
 
 
 class FefoDeductSchema(AppSchema):
-    warehouse_id: int = Field(..., ge=0)
+    warehouse_id: int = Field(..., gt=0)
     sku_id: int
-    qty: Decimal = Field(..., gt=0)
+    qty: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
     ref_type: str = InventoryRefType.ORDER.value
     ref_id: int | None = None
     remark: str = ""
@@ -78,7 +93,7 @@ class FefoDeductSchema(AppSchema):
 
 class BatchLockSchema(AppSchema):
     batch_id: int
-    qty: Decimal = Field(..., gt=0)
+    qty: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
     ref_type: str = InventoryRefType.ORDER.value
     ref_id: int | None = None
     remark: str = ""
@@ -88,6 +103,7 @@ class BatchScrapSchema(AppSchema):
     batch_id: int
     qty: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
     reason: str = Field(default="", max_length=200)
+    from_locked: bool = Field(default=False, description="是否优先从锁定/隔离库存报废")
 
 
 class ExpiryAlertQuerySchema(PaginationQuery):

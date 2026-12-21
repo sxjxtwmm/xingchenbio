@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import func, select, update
 
 from app.core.constants import (
+    CREDIT_MEMO_METHOD,
     DELETED_AT_ZERO,
     DocPrefix,
     OrderPayStatus,
@@ -23,6 +24,7 @@ from app.core.constants import (
 )
 from app.core.exceptions import BusinessError, ConflictError, NotFoundError
 from app.extensions import db
+from app.models.base import _now_naive
 from app.models.finance import MonthlyStatement, OrderPayment, Refund
 from app.models.fulfillment import SalesReturnItem, SalesReturnNote
 from app.models.order import BrushOrderCost, OrderInfo, OrderItem
@@ -40,6 +42,7 @@ from app.schemas.order import (
     RefundQuerySchema,
 )
 from app.services.auth_service import AuthService
+from app.services.idempotency_service import IdempotencyService
 from app.utils.codegen import next_doc_no, today_cn
 from app.utils.date_util import calc_monthly_due_date, natural_month_bounds
 
@@ -181,14 +184,18 @@ class FinanceService:
                 st.soft_delete()
             return st
 
-        paid_map, refund_map = self._order_money_maps(
+        paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
             company_id=company_id, order_ids=[o.id for o in orders]
         )
         total_amount = sum(
             (Decimal(o.pay_amount or Decimal("0.00")) for o in orders), Decimal("0.00")
         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         refund_amount = sum(
-            (refund_map.get(o.id, Decimal("0.00")) for o in orders), Decimal("0.00")
+            (
+                cash_refund_map.get(o.id, Decimal("0.00")) + credit_memo_map.get(o.id, Decimal("0.00"))
+                for o in orders
+            ),
+            Decimal("0.00"),
         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         receivable = max(total_amount - refund_amount, Decimal("0.00")).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP
@@ -196,7 +203,7 @@ class FinanceService:
         paid_amount = sum(
             (
                 max(
-                    paid_map.get(o.id, Decimal("0.00")) - refund_map.get(o.id, Decimal("0.00")),
+                    paid_map.get(o.id, Decimal("0.00")) - cash_refund_map.get(o.id, Decimal("0.00")),
                     Decimal("0.00"),
                 )
                 for o in orders
@@ -214,7 +221,7 @@ class FinanceService:
         st.paid_amount = min(paid_amount, receivable) if unpaid == Decimal("0.00") else paid_amount
         st.unpaid_amount = unpaid
 
-        now = datetime.now().replace(microsecond=0)
+        now = _now_naive()
         if unpaid <= Decimal("0.00"):
             st.status = StatementStatus.SETTLED.value
             if st.settled_at is None:
@@ -231,6 +238,119 @@ class FinanceService:
             st.settled_at = None
         return st
 
+    def issue_credit_memo_for_return(
+        self,
+        *,
+        company_id: int,
+        order: OrderInfo,
+        sr_note: SalesReturnNote,
+        operator_id: int | None = None,
+        commit: bool = False,
+    ) -> Refund | None:
+        """Auto-generate a Credit Memo (应收冲减/贷项调整) when a monthly-credit order restocks a return.
+
+        Directly reduces the linked MonthlyStatement's receivable/unpaid amounts (even when CONFIRMED/PARTIAL)
+        and net_sales without touching cash paid totals.
+        """
+        if order.settlement_type != SettlementType.MONTHLY.value:
+            return None
+        order_payable = Decimal(order.pay_amount or Decimal("0.00"))
+        if order_payable <= Decimal("0.00"):
+            return None
+
+        return_refundable = self._return_note_refundable(
+            company_id=company_id, return_id=sr_note.id
+        )
+        if return_refundable <= Decimal("0.00"):
+            return None
+
+        return_already = Decimal(
+            db.session.scalar(
+                select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
+                    Refund.company_id == company_id,
+                    Refund.return_id == sr_note.id,
+                    Refund.status == RefundStatus.SUCCESS.value,
+                )
+            )
+            or Decimal("0.00")
+        )
+        return_remaining = max(return_refundable - return_already, Decimal("0.00"))
+        if return_remaining <= Decimal("0.00"):
+            return None
+
+        paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
+            company_id=company_id, order_ids=[order.id]
+        )
+        cash_paid = paid_map.get(order.id, Decimal("0.00"))
+        cash_refund = cash_refund_map.get(order.id, Decimal("0.00"))
+        credit_memo_prev = credit_memo_map.get(order.id, Decimal("0.00"))
+        receivable_before = max(order_payable - cash_refund - credit_memo_prev, Decimal("0.00"))
+        net_cash_paid = max(cash_paid - cash_refund, Decimal("0.00"))
+        order_unpaid_before = max(receivable_before - net_cash_paid, Decimal("0.00"))
+        if order_unpaid_before <= Decimal("0.00"):
+            return None
+
+        cm_amt = min(return_remaining, order_unpaid_before).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        if cm_amt <= Decimal("0.00"):
+            return None
+
+        now = _now_naive()
+        cm = Refund(
+            company_id=company_id,
+            refund_no=next_doc_no(company_id=company_id, prefix=DocPrefix.CREDIT_MEMO.value),
+            order_id=order.id,
+            return_id=sr_note.id,
+            refund_amount=cm_amt,
+            refund_method=CREDIT_MEMO_METHOD,
+            refund_time=now,
+            status=RefundStatus.SUCCESS.value,
+            third_party_no="",
+            remark=f"退货单 {sr_note.return_no} 月结挂账自动应收冲减（贷项调整）",
+        )
+        db.session.add(cm)
+        db.session.flush()
+
+        # 若本退货单已通过贷项调整/已退金额全额冲抵，则自动关闭退货单为 REFUNDED
+        if return_already + cm_amt >= return_refundable:
+            sr_note.status = ReturnStatus.REFUNDED.value
+
+        receivable_after = max(receivable_before - cm_amt, Decimal("0.00"))
+        if receivable_after > Decimal("0.00") and net_cash_paid >= receivable_after:
+            order.pay_status = OrderPayStatus.PAID.value
+            if order.pay_time is None:
+                order.pay_time = now
+        elif receivable_after <= Decimal("0.00"):
+            order.pay_status = OrderPayStatus.UNPAID.value
+
+        if order.statement_id is not None:
+            self.recalculate_monthly_statement(
+                company_id=company_id, statement_id=int(order.statement_id)
+            )
+
+        AuthService.record_audit(
+            company_id=company_id,
+            operator_id=operator_id,
+            module="finance",
+            action="credit_memo_auto",
+            biz_id=cm.id,
+            detail={
+                "credit_memo_no": cm.refund_no,
+                "order_id": order.id,
+                "order_no": order.order_no,
+                "return_id": sr_note.id,
+                "return_no": sr_note.return_no,
+                "statement_id": order.statement_id,
+                "amount": str(cm.refund_amount),
+            },
+        )
+        if commit:
+            db.session.commit()
+        else:
+            db.session.flush()
+        return cm
+
     # --- Payments (`order_payment`) ---
 
     def record_payment(
@@ -245,53 +365,81 @@ class FinanceService:
         if order.order_status == OrderStatus.CANCELLED.value:
             raise BusinessError("已取消的订单不能登记收款")
 
+        explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
         tp_no = (payload.third_party_no or "").strip()
+        idem_key = ""
+        is_explicit_idem = False
+        if explicit_idem_key:
+            idem_key, existing_pay_id, is_explicit_idem = IdempotencyService.check_key(
+                company_id=company_id,
+                biz_type="order_payment",
+                explicit_key=explicit_idem_key,
+                conflict_label="订单收款",
+            )
+            if existing_pay_id is not None:
+                existing_pay = db.session.get(OrderPayment, existing_pay_id)
+                if (
+                    existing_pay is not None
+                    and existing_pay.company_id == company_id
+                    and existing_pay.order_id == order.id
+                    and Decimal(existing_pay.pay_amount) == Decimal(payload.pay_amount)
+                ):
+                    return existing_pay.to_dict()
+                raise ConflictError(f"收款幂等键「{idem_key}」已用于其他记录或金额不一致，已拦截重复提交")
+
         if tp_no:
             existing_pay = db.session.scalars(
                 select(OrderPayment).where(
                     OrderPayment.company_id == company_id,
-                    OrderPayment.order_id == order.id,
                     OrderPayment.third_party_no == tp_no,
                     OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
                 )
             ).first()
             if existing_pay is not None:
-                if Decimal(existing_pay.pay_amount) == Decimal(payload.pay_amount):
+                if (
+                    existing_pay.order_id == order.id
+                    and Decimal(existing_pay.pay_amount) == Decimal(payload.pay_amount)
+                ):
                     return existing_pay.to_dict()
-                raise ConflictError(f"第三方收款流水号「{tp_no}」已存在且金额不一致，已拦截防重复收款")
+                raise ConflictError(f"第三方收款流水号「{tp_no}」已存在且订单或金额不一致，已拦截防重复收款")
+        elif not explicit_idem_key:
+            pay_fingerprint = {
+                "order_id": order.id,
+                "pay_amount": payload.pay_amount,
+                "pay_method": (payload.pay_method or "").strip(),
+                "remark": (payload.remark or "").strip(),
+            }
+            idem_key, _, is_explicit_idem = IdempotencyService.check_key(
+                company_id=company_id,
+                biz_type="order_payment",
+                explicit_key="",
+                fingerprint_payload=pay_fingerprint,
+                conflict_label="订单收款",
+            )
 
-        already_paid = Decimal(
-            db.session.scalar(
-                select(func.coalesce(func.sum(OrderPayment.pay_amount), Decimal("0.00"))).where(
-                    OrderPayment.company_id == company_id,
-                    OrderPayment.order_id == order.id,
-                    OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
-                )
-            )
-            or Decimal("0.00")
+        paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
+            company_id=company_id, order_ids=[order.id]
         )
+        already_paid = paid_map.get(order.id, Decimal("0.00"))
+        cash_refunded = cash_refund_map.get(order.id, Decimal("0.00"))
+        credit_memo_total = credit_memo_map.get(order.id, Decimal("0.00"))
+        all_refunded = cash_refunded + credit_memo_total
         order_payable = Decimal(order.pay_amount or Decimal("0.00"))
-        already_refunded = Decimal(
-            db.session.scalar(
-                select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
-                    Refund.company_id == company_id,
-                    Refund.order_id == order.id,
-                    Refund.status == RefundStatus.SUCCESS.value,
-                )
-            )
-            or Decimal("0.00")
-        )
-        # 可收额度按"净收款"计算：月结账单内按净应收(pay_amount - already_refunded)封顶防跨单窜账；普通单按应付总额封顶(允许退款后重收，同时拦截¥0单超收)
-        order_receivable = max(order_payable - already_refunded, Decimal("0.00"))
-        pay_cap = order_receivable if order.statement_id is not None else order_payable
-        net_paid_before = already_paid - already_refunded
+
+        if order_payable > Decimal("0.00") and all_refunded >= order_payable:
+            raise BusinessError("该订单已全额退款或应收冲减，禁止再次收款，请重新下单")
+
+        # 所有订单统一按净应收 (pay_amount - all_refunded) 封顶；净实收仅扣减现金退款，不重复扣减贷项冲减
+        order_receivable = max(order_payable - all_refunded, Decimal("0.00"))
+        pay_cap = order_receivable
+        net_paid_before = max(already_paid - cash_refunded, Decimal("0.00"))
         if net_paid_before + payload.pay_amount > pay_cap:
             remaining = max(pay_cap - net_paid_before, Decimal("0.00"))
             raise BusinessError(
-                f"累计净收款金额 ({net_paid_before + payload.pay_amount:.2f}) 不能超过订单可收上限 ({pay_cap:.2f})，当前剩余可收 {remaining:.2f}"
+                f"累计净收款金额 ({net_paid_before + payload.pay_amount:.2f}) 不能超过订单净应收上限 ({pay_cap:.2f})，当前剩余可收 {remaining:.2f}"
             )
 
-        now = datetime.now().replace(microsecond=0)
+        now = _now_naive()
         payment = OrderPayment(
             company_id=company_id,
             pay_no=next_doc_no(company_id=company_id, prefix=DocPrefix.PAYMENT.value),
@@ -305,10 +453,17 @@ class FinanceService:
         )
         db.session.add(payment)
         db.session.flush()
+        IdempotencyService.record_key(
+            company_id=company_id,
+            biz_type="order_payment",
+            effective_key=idem_key,
+            biz_id=payment.id,
+            is_explicit=is_explicit_idem,
+            conflict_label="收款幂等键",
+        )
 
         net_paid_after = net_paid_before + payload.pay_amount
-        effective_paid_target = order_receivable if order_receivable > Decimal("0.00") else pay_cap
-        if effective_paid_target > Decimal("0.00") and net_paid_after >= effective_paid_target:
+        if order_receivable > Decimal("0.00") and net_paid_after >= order_receivable:
             order.pay_status = OrderPayStatus.PAID.value
             order.pay_time = now
         else:
@@ -339,14 +494,15 @@ class FinanceService:
                             )
                         ).all()
                     )
-                    pm, rm = self._order_money_maps(
+                    pm, crm, cmm = self._order_cash_and_credit_maps(
                         company_id=company_id, order_ids=[o.id for o in st_orders]
                     )
                     actual_unpaid = Decimal("0.00")
                     for so in st_orders:
-                        r_a = rm.get(so.id, Decimal("0.00"))
-                        rec = max(Decimal(so.pay_amount or Decimal("0.00")) - r_a, Decimal("0.00"))
-                        np = max(pm.get(so.id, Decimal("0.00")) - r_a, Decimal("0.00"))
+                        cash_r = crm.get(so.id, Decimal("0.00"))
+                        all_r = cash_r + cmm.get(so.id, Decimal("0.00"))
+                        rec = max(Decimal(so.pay_amount or Decimal("0.00")) - all_r, Decimal("0.00"))
+                        np = max(pm.get(so.id, Decimal("0.00")) - cash_r, Decimal("0.00"))
                         actual_unpaid += max(rec - np, Decimal("0.00"))
                     actual_unpaid = actual_unpaid.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                     st.paid_amount = (
@@ -404,34 +560,85 @@ class FinanceService:
         company_id: int,
         payload: RefundCreateSchema,
     ) -> dict[str, Any]:
+        if (payload.refund_method or "").strip().lower() == CREDIT_MEMO_METHOD:
+            raise BusinessError("月结应收冲减（credit_memo）由退货入库自动生成，请勿手动登记为现金退款")
         order = self._get_order_locked(company_id=company_id, order_id=payload.order_id)
         if order is None:
             raise NotFoundError("销售订单不存在")
 
+        explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
         tp_no = (payload.third_party_no or "").strip()
+        idem_key = ""
+        is_explicit_idem = False
+        if explicit_idem_key:
+            idem_key, existing_ref_id, is_explicit_idem = IdempotencyService.check_key(
+                company_id=company_id,
+                biz_type="order_refund",
+                explicit_key=explicit_idem_key,
+                conflict_label="订单退款",
+            )
+            if existing_ref_id is not None:
+                existing_ref = db.session.get(Refund, existing_ref_id)
+                if (
+                    existing_ref is not None
+                    and existing_ref.company_id == company_id
+                    and existing_ref.order_id == order.id
+                    and Decimal(existing_ref.refund_amount) == Decimal(payload.refund_amount)
+                ):
+                    return existing_ref.to_dict()
+                raise ConflictError(f"退款幂等键「{idem_key}」已用于其他记录或金额不一致，已拦截重复提交")
+
         if tp_no:
             existing_ref = db.session.scalars(
                 select(Refund).where(
                     Refund.company_id == company_id,
-                    Refund.order_id == order.id,
                     Refund.third_party_no == tp_no,
                     Refund.status == RefundStatus.SUCCESS.value,
                 )
             ).first()
             if existing_ref is not None:
-                if Decimal(existing_ref.refund_amount) == Decimal(payload.refund_amount):
+                if (
+                    existing_ref.order_id == order.id
+                    and Decimal(existing_ref.refund_amount) == Decimal(payload.refund_amount)
+                ):
                     return existing_ref.to_dict()
-                raise ConflictError(f"第三方退款流水号「{tp_no}」已存在且金额不一致，已拦截防重复退款")
+                raise ConflictError(f"第三方退款流水号「{tp_no}」已存在且订单或金额不一致，已拦截防重复退款")
+        elif not explicit_idem_key:
+            ref_fingerprint = {
+                "order_id": order.id,
+                "return_id": payload.return_id,
+                "refund_amount": payload.refund_amount,
+                "refund_method": (payload.refund_method or "").strip(),
+                "remark": (payload.remark or "").strip(),
+            }
+            idem_key, _, is_explicit_idem = IdempotencyService.check_key(
+                company_id=company_id,
+                biz_type="order_refund",
+                explicit_key="",
+                fingerprint_payload=ref_fingerprint,
+                conflict_label="订单退款",
+            )
 
         sr_note: SalesReturnNote | None = None
         if payload.return_id is not None:
-            sr_note = db.session.scalars(
-                select(SalesReturnNote).where(
-                    SalesReturnNote.id == payload.return_id,
-                    SalesReturnNote.company_id == company_id,
-                    SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+            sr_conds = (
+                SalesReturnNote.id == payload.return_id,
+                SalesReturnNote.company_id == company_id,
+                SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+            )
+            sr_stmt = select(SalesReturnNote).where(*sr_conds).execution_options(
+                populate_existing=True
+            )
+            if db.engine.dialect.name == "sqlite":
+                db.session.execute(
+                    update(SalesReturnNote)
+                    .where(*sr_conds)
+                    .values(updated_at=SalesReturnNote.updated_at)
+                    .execution_options(synchronize_session=False)
                 )
-            ).first()
+            else:
+                sr_stmt = sr_stmt.with_for_update()
+            sr_note = db.session.scalars(sr_stmt).first()
             if sr_note is None:
                 raise NotFoundError("关联退货单不存在")
             if sr_note.order_id != order.id:
@@ -441,38 +648,33 @@ class FinanceService:
             if sr_note.status == ReturnStatus.REFUNDED.value:
                 raise BusinessError("该退货单已全额退款关闭，不能重复登记退款")
 
-        already_refunded = Decimal(
-            db.session.scalar(
-                select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
-                    Refund.company_id == company_id,
-                    Refund.order_id == order.id,
-                    Refund.status == RefundStatus.SUCCESS.value,
-                )
-            )
-            or Decimal("0.00")
+        paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
+            company_id=company_id, order_ids=[order.id]
         )
-        paid_total = Decimal(
-            db.session.scalar(
-                select(func.coalesce(func.sum(OrderPayment.pay_amount), Decimal("0.00"))).where(
-                    OrderPayment.company_id == company_id,
-                    OrderPayment.order_id == order.id,
-                    OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
-                )
-            )
-            or Decimal("0.00")
-        )
+        paid_total = paid_map.get(order.id, Decimal("0.00"))
+        cash_refunded = cash_refund_map.get(order.id, Decimal("0.00"))
+        credit_memo_total = credit_memo_map.get(order.id, Decimal("0.00"))
         order_payable = Decimal(order.pay_amount or Decimal("0.00"))
-        # 退款只能退"实际收到的钱"，不能用应付金额兜底，否则零收款订单也能凭空退款
-        refundable = paid_total - already_refunded
-        if payload.refund_amount > refundable:
+        # 现金退款只能退"实际收到的现金（扣除已退现金）"，不能把应收贷项冲减当现金退
+        cash_refundable = paid_total - cash_refunded
+        if payload.refund_amount > cash_refundable:
             raise BusinessError(
-                f"累计退款金额 ({already_refunded + payload.refund_amount:.2f}) 不能超过订单实收金额 "
-                f"({paid_total:.2f})，当前剩余可退 {max(refundable, Decimal('0.00')):.2f}"
+                f"累计现金退款金额 ({cash_refunded + payload.refund_amount:.2f}) 不能超过订单实收金额 "
+                f"({paid_total:.2f})，当前剩余可退 {max(cash_refundable, Decimal('0.00')):.2f}"
+            )
+        if order_payable > Decimal("0.00") and (
+            cash_refunded + credit_memo_total + payload.refund_amount > order_payable
+        ):
+            rem_total = max(order_payable - cash_refunded - credit_memo_total, Decimal("0.00"))
+            raise BusinessError(
+                f"累计退款与应收冲减总额 ({cash_refunded + credit_memo_total + payload.refund_amount:.2f}) "
+                f"不能超过订单应付总额 ({order_payable:.2f})，当前剩余可退 {rem_total:.2f}"
             )
 
-        # Refunds linked to a return note must not exceed that note's refundable value,
+        # Refunds linked to a return note must not exceed that note's refundable value (including credit memos),
         # and the note is only closed (REFUNDED) once it has been fully refunded.
         return_refunded_before = Decimal("0.00")
+        return_refundable = Decimal("0.00")
         if sr_note is not None:
             return_refunded_before = Decimal(
                 db.session.scalar(
@@ -490,10 +692,10 @@ class FinanceService:
             if return_refunded_before + payload.refund_amount > return_refundable:
                 raise BusinessError(
                     f"本次退款金额 ({payload.refund_amount:.2f}) 超过退货单可退金额，"
-                    f"已退 {return_refunded_before:.2f}，可退上限 {return_refundable:.2f}"
+                    f"已退/已冲减 {return_refunded_before:.2f}，可退上限 {return_refundable:.2f}"
                 )
 
-        now = datetime.now().replace(microsecond=0)
+        now = _now_naive()
         refund = Refund(
             company_id=company_id,
             refund_no=next_doc_no(company_id=company_id, prefix=DocPrefix.REFUND.value),
@@ -507,20 +709,30 @@ class FinanceService:
             remark=payload.remark,
         )
         db.session.add(refund)
+        db.session.flush()
+        IdempotencyService.record_key(
+            company_id=company_id,
+            biz_type="order_refund",
+            effective_key=idem_key,
+            biz_id=refund.id,
+            is_explicit=is_explicit_idem,
+            conflict_label="退款幂等键",
+        )
 
-        # 退款后按"净收款"回写订单付款状态，避免订单仍显示已付款而实际已全额退回
-        net_paid = paid_total - (already_refunded + payload.refund_amount)
+        # 退款后按"净收款 vs 净应收"回写订单付款状态
+        net_paid = paid_total - (cash_refunded + payload.refund_amount)
+        receivable_after = max(
+            order_payable - (cash_refunded + credit_memo_total + payload.refund_amount),
+            Decimal("0.00"),
+        )
         if net_paid <= Decimal("0.00"):
             order.pay_status = OrderPayStatus.UNPAID.value
-        elif order_payable > Decimal("0.00") and net_paid >= order_payable:
+        elif receivable_after > Decimal("0.00") and net_paid >= receivable_after:
             order.pay_status = OrderPayStatus.PAID.value
 
         if sr_note is not None:
             if sr_note.status == ReturnStatus.REJECTED.value:
                 raise BusinessError("已驳回的退货单不能关联退款")
-            return_refundable = self._return_note_refundable(
-                company_id=company_id, return_id=sr_note.id
-            )
             fully_refunded = (
                 return_refundable > Decimal("0.00")
                 and return_refunded_before + payload.refund_amount >= return_refundable
@@ -617,6 +829,8 @@ class FinanceService:
         order = self._get_order_locked(company_id=company_id, order_id=payload.order_id)
         if order is None:
             raise NotFoundError("销售订单不存在")
+        if order.order_status == OrderStatus.CANCELLED.value:
+            raise BusinessError("已取消的订单禁止登记刷单费用")
         if order.statement_id is not None:
             raise BusinessError("该订单已纳入月结对账单，禁止事后标记为刷单")
 
@@ -649,7 +863,7 @@ class FinanceService:
         total_cost = (
             payload.principal_amount + payload.commission_amount + payload.shipping_cost
         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        now = datetime.now().replace(microsecond=0)
+        now = _now_naive()
         cost = BrushOrderCost(
             company_id=company_id,
             shop_id=order.shop_id,
@@ -714,7 +928,7 @@ class FinanceService:
         if cost.pay_status == 1:
             return cost.to_dict()
         cost.pay_status = 1
-        cost.settled_time = datetime.now().replace(microsecond=0)
+        cost.settled_time = _now_naive()
         AuthService.record_audit(
             company_id=company_id,
             module="finance",
@@ -728,11 +942,12 @@ class FinanceService:
     # --- Monthly Statements (`monthly_statement`) & FIFO Batch Settlement ---
 
     @staticmethod
-    def _order_money_maps(
+    def _order_cash_and_credit_maps(
         *, company_id: int, order_ids: list[int]
-    ) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
+    ) -> tuple[dict[int, Decimal], dict[int, Decimal], dict[int, Decimal]]:
+        """Return (cash_paid_map, cash_refund_map, credit_memo_map) per order_id."""
         if not order_ids:
-            return {}, {}
+            return {}, {}, {}
         paid_map = {
             int(oid): Decimal(amt or Decimal("0.00"))
             for oid, amt in db.session.execute(
@@ -745,19 +960,38 @@ class FinanceService:
                 .group_by(OrderPayment.order_id)
             ).all()
         }
-        refund_map = {
-            int(oid): Decimal(amt or Decimal("0.00"))
-            for oid, amt in db.session.execute(
-                select(Refund.order_id, func.sum(Refund.refund_amount))
-                .where(
-                    Refund.company_id == company_id,
-                    Refund.order_id.in_(order_ids),
-                    Refund.status == RefundStatus.SUCCESS.value,
-                )
-                .group_by(Refund.order_id)
-            ).all()
-        }
-        return paid_map, refund_map
+        cash_refund_map: dict[int, Decimal] = {}
+        credit_memo_map: dict[int, Decimal] = {}
+        for oid, method, amt in db.session.execute(
+            select(Refund.order_id, Refund.refund_method, func.sum(Refund.refund_amount))
+            .where(
+                Refund.company_id == company_id,
+                Refund.order_id.in_(order_ids),
+                Refund.status == RefundStatus.SUCCESS.value,
+            )
+            .group_by(Refund.order_id, Refund.refund_method)
+        ).all():
+            oid_i = int(oid)
+            dec_amt = Decimal(amt or Decimal("0.00"))
+            if (method or "").strip().lower() == CREDIT_MEMO_METHOD:
+                credit_memo_map[oid_i] = credit_memo_map.get(oid_i, Decimal("0.00")) + dec_amt
+            else:
+                cash_refund_map[oid_i] = cash_refund_map.get(oid_i, Decimal("0.00")) + dec_amt
+        return paid_map, cash_refund_map, credit_memo_map
+
+    @classmethod
+    def _order_money_maps(
+        cls, *, company_id: int, order_ids: list[int]
+    ) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
+        paid_map, cash_refund_map, credit_memo_map = cls._order_cash_and_credit_maps(
+            company_id=company_id, order_ids=order_ids
+        )
+        all_refund_map: dict[int, Decimal] = {}
+        for oid in set(cash_refund_map.keys()) | set(credit_memo_map.keys()):
+            all_refund_map[oid] = cash_refund_map.get(oid, Decimal("0.00")) + credit_memo_map.get(
+                oid, Decimal("0.00")
+            )
+        return paid_map, all_refund_map
 
     def _enrich_statements(
         self, *, company_id: int, rows: list[MonthlyStatement]
@@ -854,12 +1088,12 @@ class FinanceService:
                 )
             ).all()
         }
-        paid_map, refund_map = self._order_money_maps(
+        paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
             company_id=company_id, order_ids=[o.id for o in orders]
         )
 
         created_statements: list[MonthlyStatement] = []
-        now = datetime.now().replace(microsecond=0)
+        now = _now_naive()
         for cid, cust_orders in orders_by_cust.items():
             cust = customers.get(cid)
             due_day = int(cust.monthly_due_day or 15) if cust else 15
@@ -867,22 +1101,32 @@ class FinanceService:
 
             total_amount = sum(
                 (Decimal(o.pay_amount or Decimal("0.00")) for o in cust_orders), Decimal("0.00")
-            ).quantize(Decimal("0.01"))
+            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             refund_amount = sum(
-                (refund_map.get(o.id, Decimal("0.00")) for o in cust_orders), Decimal("0.00")
-            ).quantize(Decimal("0.01"))
-            receivable = max(total_amount - refund_amount, Decimal("0.00")).quantize(Decimal("0.01"))
+                (
+                    cash_refund_map.get(o.id, Decimal("0.00"))
+                    + credit_memo_map.get(o.id, Decimal("0.00"))
+                    for o in cust_orders
+                ),
+                Decimal("0.00"),
+            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            receivable = max(total_amount - refund_amount, Decimal("0.00")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
             paid_amount = sum(
                 (
                     max(
-                        paid_map.get(o.id, Decimal("0.00")) - refund_map.get(o.id, Decimal("0.00")),
+                        paid_map.get(o.id, Decimal("0.00"))
+                        - cash_refund_map.get(o.id, Decimal("0.00")),
                         Decimal("0.00"),
                     )
                     for o in cust_orders
                 ),
                 Decimal("0.00"),
-            ).quantize(Decimal("0.01"))
-            unpaid = max(receivable - paid_amount, Decimal("0.00")).quantize(Decimal("0.01"))
+            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            unpaid = max(receivable - paid_amount, Decimal("0.00")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
 
             if unpaid <= Decimal("0.00"):
                 init_status = StatementStatus.SETTLED.value
@@ -1016,15 +1260,17 @@ class FinanceService:
                 .order_by(OrderInfo.created_at.asc(), OrderInfo.id.asc())
             ).all()
         )
-        paid_map, refund_map = self._order_money_maps(
+        paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
             company_id=company_id, order_ids=[o.id for o in orders]
         )
         order_rows = []
         for o in orders:
             pay_amt = Decimal(o.pay_amount or Decimal("0.00"))
-            ref_amt = refund_map.get(o.id, Decimal("0.00"))
+            cash_ref = cash_refund_map.get(o.id, Decimal("0.00"))
+            cm_amt = credit_memo_map.get(o.id, Decimal("0.00"))
+            ref_amt = cash_ref + cm_amt
             rec_amt = max(pay_amt - ref_amt, Decimal("0.00"))
-            paid_amt = max(paid_map.get(o.id, Decimal("0.00")) - ref_amt, Decimal("0.00"))
+            paid_amt = max(paid_map.get(o.id, Decimal("0.00")) - cash_ref, Decimal("0.00"))
             unpaid_amt = max(rec_amt - paid_amt, Decimal("0.00"))
             order_rows.append(
                 {
@@ -1033,11 +1279,12 @@ class FinanceService:
                     "order_date": o.created_at.strftime("%Y-%m-%d") if o.created_at else "",
                     "order_status": o.order_status,
                     "pay_status": o.pay_status,
-                    "pay_amount": str(pay_amt.quantize(Decimal("0.01"))),
-                    "refund_amount": str(ref_amt.quantize(Decimal("0.01"))),
-                    "receivable_amount": str(rec_amt.quantize(Decimal("0.01"))),
-                    "paid_amount": str(paid_amt.quantize(Decimal("0.01"))),
-                    "unpaid_amount": str(unpaid_amt.quantize(Decimal("0.01"))),
+                    "pay_amount": str(pay_amt.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                    "refund_amount": str(ref_amt.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                    "credit_memo_amount": str(cm_amt.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                    "receivable_amount": str(rec_amt.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                    "paid_amount": str(paid_amt.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                    "unpaid_amount": str(unpaid_amt.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
                     "remark": o.remark or "",
                 }
             )
@@ -1048,26 +1295,23 @@ class FinanceService:
     def confirm_monthly_statement(
         self, *, company_id: int, statement_id: int
     ) -> dict[str, Any]:
-        st = db.session.scalars(
-            select(MonthlyStatement).where(
-                MonthlyStatement.id == statement_id,
-                MonthlyStatement.company_id == company_id,
-                MonthlyStatement.deleted_at == DELETED_AT_ZERO,
-            )
-        ).first()
+        st = self._get_statement_locked(company_id=company_id, statement_id=statement_id)
         if st is None:
             raise NotFoundError("月结账单不存在")
         if st.status == StatementStatus.SETTLED.value:
             raise BusinessError("该账单已结清，无需重复确认")
-        if st.status == StatementStatus.DRAFT.value:
-            st.status = StatementStatus.CONFIRMED.value
-            st.confirmed_at = datetime.now().replace(microsecond=0)
+        if st.status == StatementStatus.DRAFT.value or (
+            st.status == StatementStatus.PARTIAL.value and st.confirmed_at is None
+        ):
+            if st.status == StatementStatus.DRAFT.value:
+                st.status = StatementStatus.CONFIRMED.value
+            st.confirmed_at = _now_naive()
             AuthService.record_audit(
                 company_id=company_id,
                 module="finance",
                 action="confirm_monthly_statement",
                 biz_id=st.id,
-                detail={"statement_no": st.statement_no},
+                detail={"statement_no": st.statement_no, "status": st.status},
             )
             db.session.commit()
         return self._enrich_statements(company_id=company_id, rows=[st])[0]
@@ -1083,6 +1327,33 @@ class FinanceService:
         st = self._get_statement_locked(company_id=company_id, statement_id=statement_id)
         if st is None:
             raise NotFoundError("月结账单不存在")
+        explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
+        tp_no = (payload.third_party_no or "").strip()
+        idem_key = ""
+        is_explicit_idem = False
+        if explicit_idem_key:
+            idem_key, existing_st_id, is_explicit_idem = IdempotencyService.check_key(
+                company_id=company_id,
+                biz_type="monthly_settle",
+                explicit_key=explicit_idem_key,
+                conflict_label="月结核销",
+            )
+            if existing_st_id is not None:
+                raise ConflictError(f"月结核销幂等键「{idem_key}」已处理，已拦截防重复核销")
+        elif not tp_no:
+            settle_fingerprint = {
+                "statement_id": st.id,
+                "pay_amount": payload.pay_amount,
+                "pay_method": (payload.pay_method or "").strip(),
+                "remark": (payload.remark or "").strip(),
+            }
+            idem_key, _, is_explicit_idem = IdempotencyService.check_key(
+                company_id=company_id,
+                biz_type="monthly_settle",
+                explicit_key="",
+                fingerprint_payload=settle_fingerprint,
+                conflict_label="月结核销",
+            )
         if st.status == StatementStatus.DRAFT.value:
             raise BusinessError("草稿状态的月结账单需先确认后再核销收款")
         if st.status == StatementStatus.SETTLED.value or Decimal(st.unpaid_amount) <= Decimal("0.00"):
@@ -1108,55 +1379,60 @@ class FinanceService:
             ord_stmt = ord_stmt.with_for_update()
         orders = list(db.session.scalars(ord_stmt).all())
         tp_no = (payload.third_party_no or "").strip()
-        if tp_no and orders:
+        if tp_no:
             dup_settle_pay = db.session.scalar(
                 select(OrderPayment.id).where(
                     OrderPayment.company_id == company_id,
-                    OrderPayment.order_id.in_([o.id for o in orders]),
                     OrderPayment.third_party_no == tp_no,
                     OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
                 )
             )
             if dup_settle_pay is not None:
                 raise ConflictError(f"月结核销第三方流水号「{tp_no}」已处理，已拦截防重复核销")
-        paid_map, refund_map = self._order_money_maps(
+        paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
             company_id=company_id, order_ids=[o.id for o in orders]
         )
 
-        # 校验账单内订单当前实际可核销总额（若存在事后退款，防止多收款无流水承载）
+        # 校验账单内订单当前实际可核销总额（若存在事后退款或应收冲减，防止多收款无流水承载）
         allocatable_total = Decimal("0.00")
         for o in orders:
-            ref_amt = refund_map.get(o.id, Decimal("0.00"))
-            rec = max(Decimal(o.pay_amount or Decimal("0.00")) - ref_amt, Decimal("0.00"))
-            alr = max(paid_map.get(o.id, Decimal("0.00")) - ref_amt, Decimal("0.00"))
-            allocatable_total += max(rec - alr, Decimal("0.00")).quantize(Decimal("0.01"))
-        allocatable_total = allocatable_total.quantize(Decimal("0.01"))
+            cash_r = cash_refund_map.get(o.id, Decimal("0.00"))
+            all_r = cash_r + credit_memo_map.get(o.id, Decimal("0.00"))
+            rec = max(Decimal(o.pay_amount or Decimal("0.00")) - all_r, Decimal("0.00"))
+            alr = max(paid_map.get(o.id, Decimal("0.00")) - cash_r, Decimal("0.00"))
+            allocatable_total += max(rec - alr, Decimal("0.00")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        allocatable_total = allocatable_total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         if allocatable_total <= Decimal("0.00"):
-            raise BusinessError("该月结账单关联订单已无实际待收余额（可能已通过退款或单笔收款结清）")
+            raise BusinessError("该月结账单关联订单已无实际待收余额（可能已通过退款、应收冲减或单笔收款结清）")
         if pay_amt > allocatable_total:
             raise BusinessError(
                 f"本次核销金额 ({pay_amt:.2f}) 超过账单内订单实际待收总额 ({allocatable_total:.2f})"
                 "（可能存在事后退款），请按实际待收金额核销"
             )
 
-        now = datetime.now().replace(microsecond=0)
+        now = _now_naive()
         remaining = pay_amt
         allocations: list[dict[str, Any]] = []
 
         for o in orders:
             if remaining <= Decimal("0.00"):
                 break
-            ref_amt = refund_map.get(o.id, Decimal("0.00"))
+            cash_r = cash_refund_map.get(o.id, Decimal("0.00"))
+            all_r = cash_r + credit_memo_map.get(o.id, Decimal("0.00"))
             receivable = max(
-                Decimal(o.pay_amount or Decimal("0.00")) - ref_amt,
+                Decimal(o.pay_amount or Decimal("0.00")) - all_r,
                 Decimal("0.00"),
             )
-            already = max(paid_map.get(o.id, Decimal("0.00")) - ref_amt, Decimal("0.00"))
-            order_unpaid = max(receivable - already, Decimal("0.00")).quantize(Decimal("0.01"))
+            already = max(paid_map.get(o.id, Decimal("0.00")) - cash_r, Decimal("0.00"))
+            order_unpaid = max(receivable - already, Decimal("0.00")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
             if order_unpaid <= Decimal("0.00"):
                 continue
 
-            take = min(remaining, order_unpaid).quantize(Decimal("0.01"))
+            take = min(remaining, order_unpaid).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             p = OrderPayment(
                 company_id=company_id,
                 pay_no=next_doc_no(company_id=company_id, prefix=DocPrefix.PAYMENT.value),
@@ -1170,7 +1446,7 @@ class FinanceService:
                 + (f"；{payload.remark.strip()}" if payload.remark.strip() else ""),
             )
             db.session.add(p)
-            remaining = (remaining - take).quantize(Decimal("0.01"))
+            remaining = (remaining - take).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
             if already + take >= receivable:
                 o.pay_status = OrderPayStatus.PAID.value
@@ -1186,13 +1462,24 @@ class FinanceService:
                 }
             )
 
-        applied = (pay_amt - remaining).quantize(Decimal("0.01"))
-        st.paid_amount = (Decimal(st.paid_amount or Decimal("0.00")) + applied).quantize(Decimal("0.01"))
+        IdempotencyService.record_key(
+            company_id=company_id,
+            biz_type="monthly_settle",
+            effective_key=idem_key,
+            biz_id=st.id,
+            is_explicit=is_explicit_idem,
+            conflict_label="月结核销幂等键",
+        )
+
+        applied = (pay_amt - remaining).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        st.paid_amount = (Decimal(st.paid_amount or Decimal("0.00")) + applied).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         # 按订单实际剩余待收更新待收余额：若账单确认后存在事后退款，收齐实际余款后可正常结清，同时保留原确认应收快照
         st.unpaid_amount = max(
             allocatable_total - applied,
             Decimal("0.00"),
-        ).quantize(Decimal("0.01"))
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         if st.unpaid_amount <= Decimal("0.00"):
             st.status = StatementStatus.SETTLED.value
             st.settled_at = now
@@ -1202,7 +1489,7 @@ class FinanceService:
         post_refund_offset = max(
             Decimal(st.receivable_amount or Decimal("0.00")) - Decimal(st.paid_amount) - Decimal(st.unpaid_amount),
             Decimal("0.00"),
-        ).quantize(Decimal("0.01"))
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
         AuthService.record_audit(
             company_id=company_id,

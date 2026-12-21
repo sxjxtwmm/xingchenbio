@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date
-
 from io import BytesIO
+import math
 
 from flask import Blueprint, g, request, send_file
 
@@ -34,6 +33,7 @@ from app.schemas.order import (
 )
 from app.services.finance_service import FinanceService
 from app.services.order_service import OrderService
+from app.utils.date_util import parse_iso_date, validate_date_range
 from app.utils.excel_util import render_statement_excel
 
 bp = Blueprint("order", __name__, url_prefix="/orders")
@@ -142,15 +142,16 @@ def delete_order(order_id: int):
 @bp.get("/sales-performance")
 @require_auth
 def sales_performance():
-    start_raw = request.args.get("start_date")
-    end_raw = request.args.get("end_date")
+    start_d = parse_iso_date(request.args.get("start_date"), "start_date")
+    end_d = parse_iso_date(request.args.get("end_date"), "end_date")
+    validate_date_range(start_d, end_d)
     shop_id = request.args.get("shop_id", type=int)
     entity_id = request.args.get("entity_id", type=int)
     taxpayer_type = request.args.get("taxpayer_type") or None
     data = _order_service.get_sales_performance(
         company_id=get_company_id(),
-        start_date=date.fromisoformat(start_raw) if start_raw else None,
-        end_date=date.fromisoformat(end_raw) if end_raw else None,
+        start_date=start_d,
+        end_date=end_d,
         shop_id=shop_id,
         entity_id=entity_id,
         taxpayer_type=taxpayer_type,
@@ -257,6 +258,7 @@ def list_monthly_statements():
                 "page": query.page,
                 "page_size": query.page_size,
                 "total": total,
+                "total_pages": math.ceil(total / query.page_size) if query.page_size else 0,
             },
         }
     )

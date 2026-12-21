@@ -855,7 +855,7 @@ def test_round3_p0_p1_p2_fixes(client, auth_headers):
     ).get_json()["data"]
     assert client.delete(f"/api/v1/orders/{o_zero['id']}", headers=auth_headers).status_code == 200
 
-    # P1 #9: Normal order full refund -> re-pay sets pay_status=1 (PAID)
+    # Full refund forbids re-payment on the same order (must place a new order)
     o_repay = client.post(
         "/api/v1/orders",
         headers=auth_headers,
@@ -864,7 +864,7 @@ def test_round3_p0_p1_p2_fixes(client, auth_headers):
             "order_channel": "OFFLINE",
             "customer_id": m["cust"]["id"],
             "paid": True,
-            "items": [{"sku_id": m["sku"]["id"], "quantity": "1", "unit": "kg", "unit_price": "100.00"}],
+            "items": [{"sku_id": m["sku"]["id"], "quantity": "1", "unit_price": "100.00"}],
         },
     ).get_json()["data"]
     assert client.post(
@@ -872,13 +872,14 @@ def test_round3_p0_p1_p2_fixes(client, auth_headers):
         headers=auth_headers,
         json={"order_id": o_repay["id"], "refund_amount": "100.00"},
     ).status_code == 201
-    assert client.post(
+    repay_resp = client.post(
         "/api/v1/orders/payments",
         headers=auth_headers,
         json={"order_id": o_repay["id"], "pay_amount": "100.00"},
-    ).status_code == 201
+    )
+    assert repay_resp.status_code == 400
     d_repay = client.get(f"/api/v1/orders/{o_repay['id']}", headers=auth_headers).get_json()["data"]
-    assert d_repay["pay_status"] == 1
+    assert d_repay["pay_status"] == 0
 
 
 

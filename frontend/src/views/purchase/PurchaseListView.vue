@@ -331,7 +331,7 @@
               <span v-else style="font-size: 11px; color: var(--xc-text-muted)">无有效报价</span>
             </template>
           </el-table-column>
-          <el-table-column label="采购数量 *" width="205">
+          <el-table-column label="采购数量 *" width="215">
             <template #default="{ row }">
               <div class="po-qty-row">
                 <el-input-number
@@ -341,14 +341,21 @@
                   size="small"
                   controls-position="right"
                   style="width: 112px"
+                  @change="onPoQtyOrUnitChange(row)"
                 />
-                <el-select v-model="row.unit" size="small" style="width: 72px" placeholder="单位">
-                  <el-option v-for="u in PO_UNIT_OPTIONS" :key="u" :label="u" :value="u" />
+                <el-select
+                  v-model="row.unit"
+                  size="small"
+                  style="width: 78px"
+                  placeholder="单位"
+                  @change="onPoQtyOrUnitChange(row)"
+                >
+                  <el-option v-for="u in poUnitOptionsForRow(row)" :key="u" :label="u" :value="u" />
                 </el-select>
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="采购总价 (¥) *" width="140">
+          <el-table-column label="采购总价 (¥) *" width="145">
             <template #default="{ row }">
               <el-input-number
                 v-model="row.total_price"
@@ -358,7 +365,14 @@
                 controls-position="right"
                 placeholder="输入总价"
                 style="width: 120px"
+                @change="onPoTotalPriceChange(row)"
               />
+              <div
+                v-if="row.quote_id && !row.price_overridden"
+                style="font-size: 11px; color: var(--xc-positive); line-height: 1.3; margin-top: 2px"
+              >
+                按报价由后端自动核算
+              </div>
             </template>
           </el-table-column>
           <el-table-column label="采购单价（自动）" width="145" align="right" class-name="tabular">
@@ -485,8 +499,12 @@
               <span v-else>-</span>
             </template>
           </el-table-column>
-          <el-table-column prop="quantity" label="采购量" width="85" align="right" class-name="tabular" />
-          <el-table-column prop="inbound_qty" label="已入库" width="85" align="right" class-name="tabular" />
+          <el-table-column label="采购量" width="95" align="right" class-name="tabular">
+            <template #default="{ row }">{{ row.quantity }} {{ row.base_unit || "" }}</template>
+          </el-table-column>
+          <el-table-column label="已入库" width="95" align="right" class-name="tabular">
+            <template #default="{ row }">{{ row.inbound_qty }} {{ row.base_unit || "" }}</template>
+          </el-table-column>
           <el-table-column label="采购总价" width="95" align="right" class-name="tabular">
             <template #default="{ row }">{{ formatMoney(row.total_price) }}</template>
           </el-table-column>
@@ -511,7 +529,7 @@
           <el-table-column label="重量" width="95" align="right">
             <template #default="{ row }">{{ formatWeight(row.weight) }}</template>
           </el-table-column>
-          <el-table-column prop="stock_qty" label="入库量" width="80" align="right" />
+          <el-table-column prop="stock_qty" label="当前库存余量" width="105" align="right" />
           <el-table-column prop="production_date" label="生产日期" width="105">
             <template #default="{ row }">{{ row.production_date || "-" }}</template>
           </el-table-column>
@@ -566,15 +584,22 @@
             <el-input v-model="recForm.items[0].spec" placeholder="必填，如 25kg/桶" />
           </el-form-item>
           <el-form-item label="货物重量" required>
-            <WeightInput v-model="recForm.items[0].weight" placeholder="必填，支持 g / kg" />
+            <WeightInput
+              v-model="recForm.items[0].weight"
+              v-model:unit="recForm.items[0].weight_unit"
+              placeholder="必填，支持 g / kg"
+            />
           </el-form-item>
           <el-form-item label="本次入库量" required>
-            <el-input-number
-              v-model="recForm.items[0].inbound_qty"
-              :min="0.0001"
-              :precision="4"
-              style="width: 100%"
-            />
+            <div style="display: flex; align-items: center; gap: 8px; width: 100%">
+              <el-input-number
+                v-model="recForm.items[0].inbound_qty"
+                :min="0.0001"
+                :precision="4"
+                style="flex: 1"
+              />
+              <span v-if="recForm.items[0].base_unit" class="po-unit-tag">{{ recForm.items[0].base_unit }}</span>
+            </div>
           </el-form-item>
           <el-form-item label="原料批次号">
             <el-input v-model="recForm.items[0].batch_no" placeholder="选填，可填厂家批号；留空自动生成独立 LOT 批号" />
@@ -617,12 +642,18 @@
             </el-table-column>
             <el-table-column label="货物重量 *" width="235">
               <template #default="{ row }">
-                <WeightInput v-model="row.weight" compact placeholder="重量" />
+                <WeightInput
+                  v-model="row.weight"
+                  v-model:unit="row.weight_unit"
+                  compact
+                  placeholder="重量"
+                />
               </template>
             </el-table-column>
-            <el-table-column label="入库量" width="95" align="right" class-name="tabular">
+            <el-table-column label="入库量" width="110" align="right" class-name="tabular">
               <template #default="{ row }">
                 <strong>{{ row.inbound_qty }}</strong>
+                <span v-if="row.base_unit" class="po-unit-tag" style="margin-left: 3px">{{ row.base_unit }}</span>
               </template>
             </el-table-column>
             <el-table-column label="原料批次号" width="160">
@@ -683,7 +714,8 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import SkuPickerDialog from "@/components/SkuPickerDialog.vue";
-import WeightInput from "@/components/WeightInput.vue";
+import WeightInput, { type WeightUnit } from "@/components/WeightInput.vue";
+import { authApi } from "@/api/auth";
 import { inventoryApi } from "@/api/inventory";
 import { partnerApi } from "@/api/partner";
 import { productApi } from "@/api/product";
@@ -698,8 +730,13 @@ import type {
 } from "@/types/api";
 import { formatDateTime, formatMoney, PURCHASE_STATUS_MAP } from "@/utils/format";
 import { confirmAction } from "@/utils/confirm";
+import {
+  isSameUnit,
+  normalizeUnitLabel,
+  trySkuUnitConvert,
+} from "@/utils/unit";
 
-const PO_UNIT_OPTIONS = ["g", "kg", "t", "ml", "l"] as const;
+const PO_UNIT_OPTIONS = ["mg", "g", "kg", "t", "ml", "L"] as const;
 
 interface PoLineDraft {
   sku_id: number | undefined;
@@ -708,15 +745,18 @@ interface PoLineDraft {
   quantity: number;
   unit: string;
   total_price: number;
+  price_overridden: boolean;
 }
 
 interface ReceiveLineDraft {
   purchase_item_id: number;
+  base_unit: string;
   inbound_qty: number;
   batch_no: string;
   goods_name: string;
   spec: string;
   weight: number | undefined;
+  weight_unit: WeightUnit;
   production_date: string | undefined;
   expire_date: string | undefined;
 }
@@ -838,47 +878,45 @@ function skuById(skuId?: number): SkuCostItem | undefined {
   return skuCatalog.value.find((s) => s.sku_id === skuId) || appStore.skus.find((s) => s.sku_id === skuId);
 }
 
-function normalizePoUnit(unit?: string): string {
-  const u = (unit || "").trim().toLowerCase();
-  if (u === "克") return "g";
-  if (u === "千克" || u === "公斤") return "kg";
-  if (u === "吨") return "t";
-  if (u === "毫升") return "ml";
-  if (u === "升") return "l";
-  if (PO_UNIT_OPTIONS.includes(u as (typeof PO_UNIT_OPTIONS)[number])) return u;
-  return "kg";
+function poUnitOptionsForRow(row: PoLineDraft): string[] {
+  const opts: string[] = [...PO_UNIT_OPTIONS];
+  const sku = skuById(row.sku_id);
+  const addOpt = (u?: string | null) => {
+    const clean = normalizeUnitLabel(u);
+    if (clean && !opts.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      opts.push(clean);
+    }
+  };
+  addOpt(sku?.base_unit);
+  addOpt(sku?.aux_unit);
+  addOpt(row.unit);
+  return opts;
 }
 
 function makePoLine(skuId?: number): PoLineDraft {
+  const baseUnit = normalizeUnitLabel(skuBaseUnit(skuId)) || "kg";
   return {
     sku_id: skuId,
     quote_id: null,
     quote_no: "",
     quantity: 1,
-    unit: normalizePoUnit(skuBaseUnit(skuId)),
+    unit: baseUnit,
     total_price: 0,
+    price_overridden: false,
   };
-}
-
-function convertUnitFactor(fromUnit: string, toUnit: string): number | null {
-  const f = normalizePoUnit(fromUnit);
-  const t = normalizePoUnit(toUnit);
-  if (f === t) return 1;
-  const mass: Record<string, number> = { g: 1, kg: 1000, t: 1000000 };
-  const vol: Record<string, number> = { ml: 1, l: 1000 };
-  if (f in mass && t in mass) return mass[f] / mass[t];
-  if (f in vol && t in vol) return vol[f] / vol[t];
-  return null;
 }
 
 function convertedPoBaseQty(row: PoLineDraft): number | null {
   const qty = Number(row.quantity || 0);
   if (qty <= 0) return 0;
-  const baseUnit = skuBaseUnit(row.sku_id);
+  const sku = skuById(row.sku_id);
+  const baseUnit = sku?.base_unit || skuBaseUnit(row.sku_id);
   if (!baseUnit) return qty;
-  const factor = convertUnitFactor(row.unit || baseUnit, baseUnit);
-  if (factor === null) return null;
-  return Math.round(qty * factor * 10000) / 10000;
+  return trySkuUnitConvert(qty, row.unit || baseUnit, baseUnit, {
+    base_unit: baseUnit,
+    aux_unit: sku?.aux_unit,
+    unit_conversion: sku?.unit_conversion,
+  });
 }
 
 function computedPoDisplayUnitPrice(row: PoLineDraft): number {
@@ -898,10 +936,25 @@ function computedPoBaseUnitPrice(row: PoLineDraft): number {
 function poBaseConversionHint(row: PoLineDraft): string {
   const baseUnit = skuBaseUnit(row.sku_id);
   if (!baseUnit) return "";
-  if (normalizePoUnit(row.unit) === normalizePoUnit(baseUnit)) return "";
+  if (isSameUnit(row.unit, baseUnit)) return "";
   const baseQty = convertedPoBaseQty(row);
   if (baseQty === null) return `与基准单位 ${baseUnit} 不兼容`;
   return `折合 ${baseQty}${baseUnit} · ¥${computedPoBaseUnitPrice(row).toFixed(4)}/${baseUnit}`;
+}
+
+function onPoQtyOrUnitChange(row: PoLineDraft) {
+  if (!row.sku_id) return;
+  if (row.price_overridden) return;
+  const baseQty = convertedPoBaseQty(row);
+  if (baseQty === null || baseQty <= 0) return;
+  const matched = supplierQuotes.value.find((q) => q.sku_id === row.sku_id);
+  if (matched) {
+    row.total_price = Number((baseQty * Number(matched.quote_price)).toFixed(2));
+  }
+}
+
+function onPoTotalPriceChange(row: PoLineDraft) {
+  row.price_overridden = true;
 }
 
 const poForm = reactive({
@@ -925,20 +978,22 @@ function applyQuoteToPoLine(row: PoLineDraft) {
   }
   const baseUnit = skuBaseUnit(row.sku_id);
   if (baseUnit) {
-    row.unit = normalizePoUnit(baseUnit);
+    row.unit = normalizeUnitLabel(baseUnit);
   }
-  const qty = Number(row.quantity || 0);
+  const baseQty = convertedPoBaseQty(row) ?? Number(row.quantity || 0);
   const matched = supplierQuotes.value.find((q) => q.sku_id === row.sku_id);
   if (matched) {
     row.quote_id = matched.id;
     row.quote_no = matched.quote_no;
-    row.total_price = Number((qty * Number(matched.quote_price)).toFixed(2));
+    row.price_overridden = false;
+    row.total_price = Number((baseQty * Number(matched.quote_price)).toFixed(2));
   } else {
     row.quote_id = null;
     row.quote_no = "";
+    row.price_overridden = true;
     const skuMeta = skuCatalog.value.find((c) => c.sku_id === row.sku_id);
     if (!row.total_price && skuMeta && Number(skuMeta.cost_price) > 0) {
-      row.total_price = Number((qty * Number(skuMeta.cost_price)).toFixed(2));
+      row.total_price = Number((baseQty * Number(skuMeta.cost_price)).toFixed(2));
     }
   }
 }
@@ -1079,17 +1134,20 @@ const pendingItems = computed(() =>
 const recForm = reactive({
   tracking_no: "",
   remark: "",
+  idempotency_key: "",
   items: [] as ReceiveLineDraft[],
 });
 
 function makeReceiveDraft(it: PurchaseOrderItem): ReceiveLineDraft {
   return {
     purchase_item_id: it.id,
+    base_unit: it.base_unit || "",
     inbound_qty: pendingQty(it),
     batch_no: "",
     goods_name: it.product_name || "",
     spec: it.package_size || "",
     weight: undefined,
+    weight_unit: "kg",
     production_date: undefined,
     expire_date: undefined,
   };
@@ -1098,6 +1156,7 @@ function makeReceiveDraft(it: PurchaseOrderItem): ReceiveLineDraft {
 function onPartialItemChange(itemId: number) {
   const matched = pendingItems.value.find((it) => it.id === itemId);
   if (!matched || !recForm.items[0]) return;
+  recForm.items[0].base_unit = matched.base_unit || "";
   recForm.items[0].inbound_qty = pendingQty(matched);
   recForm.items[0].goods_name = matched.product_name || "";
   recForm.items[0].spec = matched.package_size || "";
@@ -1141,24 +1200,18 @@ async function submitCreate() {
   const validItems: Array<Record<string, unknown>> = [];
   for (const it of poForm.items) {
     if (!it.sku_id) continue;
-    const baseUnit = skuBaseUnit(it.sku_id);
-    const baseQty = convertedPoBaseQty(it);
-    if (baseQty === null) {
-      ElMessage.warning(
-        `所选单位「${it.unit}」与该 SKU 基准单位「${baseUnit}」量纲不一致，请改选同量纲单位`,
-      );
+    if (!it.quantity || it.quantity <= 0) {
+      ElMessage.warning("采购数量必须大于 0");
       return;
     }
-    if (baseQty <= 0) {
-      ElMessage.warning("采购数量换算后必须大于 0");
-      return;
-    }
+    // 原始数量与单位直接交给后端权威换算；关联报价且未手动改价时不传价格，由后端按数据库报价核算
+    const useServerQuotePricing = Boolean(it.quote_id) && !it.price_overridden;
     validItems.push({
       sku_id: it.sku_id,
       ...(it.quote_id ? { quote_id: it.quote_id } : {}),
-      quantity: baseQty,
-      total_price: it.total_price,
-      unit_price: computedPoBaseUnitPrice(it),
+      quantity: it.quantity,
+      unit: (it.unit || "").trim(),
+      ...(!useServerQuotePricing ? { total_price: it.total_price } : {}),
     });
   }
   if (!validItems.length) {
@@ -1208,9 +1261,18 @@ async function openReceive(id: number, mode: "partial" | "all") {
   receiveMode.value = mode;
   recForm.tracking_no = "";
   recForm.remark = "";
+  recForm.idempotency_key = "";
   recForm.items =
     mode === "all" ? remain.map((it) => makeReceiveDraft(it)) : [makeReceiveDraft(remain[0])];
   previewInboundNo.value = "";
+  authApi
+    .issueIdempotencyToken(`po_recv_${id}`)
+    .then((res) => {
+      if (receiveDialog.value && activePo.value?.id === id) {
+        recForm.idempotency_key = res.idempotency_key;
+      }
+    })
+    .catch(() => {});
   inventoryApi
     .previewInboundNo({ inbound_type: "CG", warehouse_id: activePo.value.warehouse_id })
     .then((res) => {
@@ -1258,6 +1320,7 @@ async function submitReceive() {
       goods_name: line.goods_name.trim(),
       spec: line.spec.trim(),
       weight: line.weight,
+      weight_unit: line.weight_unit,
       ...(line.production_date ? { production_date: line.production_date } : {}),
       ...(line.expire_date ? { expire_date: line.expire_date } : {}),
     });
@@ -1275,9 +1338,14 @@ async function submitReceive() {
 
   receiving.value = true;
   try {
+    if (!recForm.idempotency_key) {
+      const tok = await authApi.issueIdempotencyToken(`po_recv_${activePo.value.id}`);
+      recForm.idempotency_key = tok.idempotency_key;
+    }
     const res = await purchaseApi.receive(activePo.value.id, {
       tracking_no: trackingNo,
       remark: recForm.remark.trim(),
+      idempotency_key: recForm.idempotency_key,
       items: payloadItems,
     });
     receiveDialog.value = false;

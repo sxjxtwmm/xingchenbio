@@ -258,29 +258,39 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="入库数量 *" width="110">
+          <el-table-column label="入库数量 *" width="135">
             <template #default="{ row }">
-              <el-input-number
-                v-model="row.qty"
-                :min="0.0001"
-                :precision="4"
-                size="small"
-                controls-position="right"
-                style="width: 90px"
-              />
+              <div style="display: flex; align-items: center; gap: 4px">
+                <el-input-number
+                  v-model="row.qty"
+                  :min="0.0001"
+                  :precision="4"
+                  size="small"
+                  controls-position="right"
+                  style="width: 90px"
+                />
+                <span v-if="inboundSkuById(row.sku_id)?.base_unit" style="font-size: 11px; color: var(--xc-text-muted)">
+                  {{ inboundSkuById(row.sku_id)?.base_unit }}
+                </span>
+              </div>
             </template>
           </el-table-column>
 
-          <el-table-column label="入库单价 (¥)" width="120">
+          <el-table-column label="入库单价 (¥)" width="145">
             <template #default="{ row }">
-              <el-input-number
-                v-model="row.purchase_price"
-                :min="0"
-                :precision="4"
-                size="small"
-                controls-position="right"
-                style="width: 100px"
-              />
+              <div style="display: flex; align-items: center; gap: 4px">
+                <el-input-number
+                  v-model="row.purchase_price"
+                  :min="0"
+                  :precision="4"
+                  size="small"
+                  controls-position="right"
+                  style="width: 98px"
+                />
+                <span v-if="inboundSkuById(row.sku_id)?.base_unit" style="font-size: 11px; color: var(--xc-text-muted)">
+                  /{{ inboundSkuById(row.sku_id)?.base_unit }}
+                </span>
+              </div>
             </template>
           </el-table-column>
 
@@ -366,6 +376,9 @@
         <el-form-item label="报废数量" required>
           <el-input-number v-model="scrapForm.qty" :min="0.0001" :precision="4" style="width: 100%" />
         </el-form-item>
+        <el-form-item v-if="Number(scrapTarget?.locked_qty || 0) > 0" label="扣减顺序">
+          <el-checkbox v-model="scrapForm.from_locked">优先从锁定 / 隔离库存报废</el-checkbox>
+        </el-form-item>
         <el-form-item label="报废原因">
           <el-input v-model="scrapForm.reason" placeholder="如：过期报废 / 变质 / 质检不合格" />
         </el-form-item>
@@ -379,7 +392,7 @@
     <el-dialog v-model="lockDialog" :title="lockMode === 'lock' ? '批次锁定库存' : '批次解锁库存'" width="400px">
       <el-form label-width="85px">
         <el-form-item label="批次号"><el-input :model-value="lockTarget?.batch_no || ''" disabled /></el-form-item>
-        <el-form-item label="操作数量" required><el-input-number v-model="lockQty" :min="0.0001" style="width: 100%" /></el-form-item>
+        <el-form-item label="操作数量" required><el-input-number v-model="lockQty" :min="0.0001" :precision="4" style="width: 100%" /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="lockDialog = false">取消</el-button>
@@ -565,12 +578,17 @@ const lockQty = ref(1);
 const scrapDialog = ref(false);
 const scrapping = ref(false);
 const scrapTarget = ref<InventoryBatch | null>(null);
-const scrapForm = reactive({ qty: 1, reason: "" });
+const scrapForm = reactive({ qty: 1, reason: "", from_locked: false });
 
 function openScrap(row: InventoryBatch) {
   scrapTarget.value = row;
   scrapForm.qty = Math.max(Number(row.stock_qty || 0), 0.0001);
   scrapForm.reason = "";
+  scrapForm.from_locked =
+    Number(row.locked_qty || 0) > 0 &&
+    (Number(row.available_qty || 0) <= 0 ||
+      row.batch_no.endsWith("-DEFECT") ||
+      row.batch_no.endsWith("-EXPIRED"));
   scrapDialog.value = true;
 }
 
@@ -585,6 +603,7 @@ async function submitScrap() {
       batch_id: scrapTarget.value.id,
       qty: scrapForm.qty,
       reason: scrapForm.reason.trim(),
+      from_locked: scrapForm.from_locked,
     });
     scrapDialog.value = false;
     ElMessage.success("报废已登记");

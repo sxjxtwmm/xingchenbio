@@ -9,7 +9,10 @@ from typing import Any
 from sqlalchemy import desc, func, or_, select
 
 from app.core.constants import (
+    CREDIT_MEMO_METHOD,
     DELETED_AT_ZERO,
+    InventoryLogType,
+    InventoryRefType,
     OrderStatus,
     PaymentRecordStatus,
     QualityStatus,
@@ -23,7 +26,7 @@ from app.core.exceptions import NotFoundError
 from app.extensions import db
 from app.models.finance import OrderPayment, Refund
 from app.models.fulfillment import DeliveryItem, DeliveryNote, SalesReturnItem, SalesReturnNote, SampleOrder
-from app.models.inventory import InventoryBatch
+from app.models.inventory import InventoryBatch, InventoryLog
 from app.models.order import BrushOrderCost, OrderInfo, OrderItem, OrderItemBatch
 from app.models.org import LegalEntity, Shop
 from app.models.partner import Customer
@@ -115,7 +118,7 @@ def compute_order_net_cogs_map(
 
     oi_ids = [int(r[0]) for r in item_rows]
 
-    # 1. Actual shipped batch cost per order_item_id (FEFO batches + DROP_SHIP cost)
+    # 1. Actual shipped batch cost per order_item_id (FEFO batches + DROP_SHIP cost, excluding soft-deleted deliveries)
     actual_cost_by_oi: dict[int, Decimal] = {}
     shipped_oi_ids: set[int] = set()
     for oi_id, batch_cost in db.session.execute(
@@ -126,9 +129,20 @@ def compute_order_net_cogs_map(
                 Decimal("0.0000"),
             ),
         )
+        .outerjoin(
+            DeliveryItem,
+            (DeliveryItem.id == OrderItemBatch.delivery_item_id)
+            & (DeliveryItem.company_id == company_id),
+        )
+        .outerjoin(
+            DeliveryNote,
+            (DeliveryNote.id == DeliveryItem.delivery_id)
+            & (DeliveryNote.company_id == company_id),
+        )
         .where(
             OrderItemBatch.company_id == company_id,
             OrderItemBatch.order_item_id.in_(oi_ids),
+            DeliveryItem.id.is_(None) | (DeliveryNote.deleted_at == DELETED_AT_ZERO),
         )
         .group_by(OrderItemBatch.order_item_id)
     ).all():
@@ -221,9 +235,20 @@ def compute_order_net_cogs_map(
             func.sum(OrderItemBatch.quantity * OrderItemBatch.cost_price)
             / func.nullif(func.sum(OrderItemBatch.quantity), 0),
         )
+        .outerjoin(
+            DeliveryItem,
+            (DeliveryItem.id == OrderItemBatch.delivery_item_id)
+            & (DeliveryItem.company_id == company_id),
+        )
+        .outerjoin(
+            DeliveryNote,
+            (DeliveryNote.id == DeliveryItem.delivery_id)
+            & (DeliveryNote.company_id == company_id),
+        )
         .where(
             OrderItemBatch.company_id == company_id,
             OrderItemBatch.order_item_id.in_(oi_ids),
+            DeliveryItem.id.is_(None) | (DeliveryNote.deleted_at == DELETED_AT_ZERO),
         )
         .group_by(OrderItemBatch.order_item_id, OrderItemBatch.batch_id)
     ).all():
@@ -302,6 +327,17 @@ def compute_order_net_cogs_map(
 class ReportService:
     """Dashboard KPIs, SKU velocity rankings, and B2B reconciliation statements."""
 
+    @staticmethod
+    def _effective_report_scope(ctx: RequestContext | None) -> str:
+        """Restrict non-report/non-finance COMPANY roles (e.g., warehouse/purchaser) to SELF on financial reports."""
+        if ctx is None or ctx.is_super_admin:
+            return "COMPANY"
+        if ctx.data_scope == "COMPANY" and not (
+            ctx.has_permission("report:read") or ctx.has_permission("finance:read")
+        ):
+            return "SELF"
+        return ctx.data_scope
+
     def _resolve_filtered_shop_ids(
         self,
         *,
@@ -345,14 +381,15 @@ class ReportService:
             OrderInfo.is_exclude_stat == 0,
             OrderInfo.order_status != OrderStatus.CANCELLED.value,
         ]
+        eff_scope = self._effective_report_scope(ctx)
         if filtered_shop_ids is not None:
             order_filters.append(OrderInfo.shop_id.in_(filtered_shop_ids) if filtered_shop_ids else OrderInfo.id == -1)
-        if ctx is not None and not ctx.is_super_admin and ctx.data_scope != "COMPANY":
-            if ctx.data_scope == "SHOP":
+        if ctx is not None and eff_scope != "COMPANY":
+            if eff_scope == "SHOP":
                 order_filters.append(
                     OrderInfo.shop_id.in_(ctx.shop_ids) if ctx.shop_ids else OrderInfo.id == -1
                 )
-            elif ctx.data_scope == "SELF":
+            elif eff_scope == "SELF":
                 order_filters.append(
                     OrderInfo.employee_id == ctx.employee_id
                     if ctx.employee_id is not None
@@ -375,34 +412,45 @@ class ReportService:
             ).where(*order_filters)
         ).mappings().one()
 
-        refunded = (
-            db.session.scalar(
-                select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
-                    Refund.company_id == company_id,
-                    Refund.status == RefundStatus.SUCCESS.value,
-                    Refund.order_id.in_(order_ids_subq),
-                )
-            )
-            if int(agg["order_count"] or 0) > 0
-            else Decimal("0.00")
-        ) or Decimal("0.00")
+        has_orders = int(agg["order_count"] or 0) > 0
+        refund_by_order = (
+            {
+                int(oid): Decimal(amt or Decimal("0.00"))
+                for oid, amt in db.session.execute(
+                    select(Refund.order_id, func.sum(Refund.refund_amount))
+                    .where(
+                        Refund.company_id == company_id,
+                        Refund.status == RefundStatus.SUCCESS.value,
+                        Refund.order_id.in_(order_ids_subq),
+                    )
+                    .group_by(Refund.order_id)
+                ).all()
+            }
+            if has_orders
+            else {}
+        )
+        refunded = sum(refund_by_order.values(), Decimal("0.00"))
 
         # 按统一公制换算 + 仅冲减良品回库退货成本核算每笔订单净商品成本，
         # 保证「顶部汇总 = 各经营主体汇总之和 = 销售净业绩排行之和」。
         order_cogs_map = (
             compute_order_net_cogs_map(company_id=company_id, order_ids_subq=order_ids_subq)
-            if int(agg["order_count"] or 0) > 0
+            if has_orders
             else {}
         )
         cogs = sum(order_cogs_map.values(), Decimal("0.00"))
 
-        # Brush operational cost must follow the same date / shop / data-scope window as GMV,
-        # and exclude soft-deleted orders.
-        active_brush_orders = select(OrderInfo.id).where(
+        # Brush operational cost follows the ORDER's created_at / shop / data-scope window (matching GMV)
+        brush_order_conds = [
             OrderInfo.company_id == company_id,
             OrderInfo.deleted_at == DELETED_AT_ZERO,
             OrderInfo.order_status != OrderStatus.CANCELLED.value,
-        )
+        ]
+        if start_date:
+            brush_order_conds.append(OrderInfo.created_at >= datetime.combine(start_date, time.min))
+        if end_date:
+            brush_order_conds.append(OrderInfo.created_at <= datetime.combine(end_date, time.max))
+        active_brush_orders = select(OrderInfo.id).where(*brush_order_conds)
         brush_filters = [
             BrushOrderCost.company_id == company_id,
             BrushOrderCost.order_id.in_(active_brush_orders),
@@ -413,14 +461,14 @@ class ReportService:
                 if filtered_shop_ids
                 else BrushOrderCost.shop_id == -1
             )
-        if ctx is not None and not ctx.is_super_admin and ctx.data_scope != "COMPANY":
-            if ctx.data_scope == "SHOP":
+        if ctx is not None and eff_scope != "COMPANY":
+            if eff_scope == "SHOP":
                 brush_filters.append(
                     BrushOrderCost.shop_id.in_(ctx.shop_ids)
                     if ctx.shop_ids
                     else BrushOrderCost.shop_id == -1
                 )
-            elif ctx.data_scope == "SELF":
+            elif eff_scope == "SELF":
                 if ctx.employee_id is None:
                     brush_filters.append(BrushOrderCost.shop_id == -1)
                 else:
@@ -430,10 +478,6 @@ class ReportService:
                         OrderInfo.deleted_at == DELETED_AT_ZERO,
                     )
                     brush_filters.append(BrushOrderCost.order_id.in_(own_orders))
-        if start_date:
-            brush_filters.append(BrushOrderCost.created_at >= datetime.combine(start_date, time.min))
-        if end_date:
-            brush_filters.append(BrushOrderCost.created_at <= datetime.combine(end_date, time.max))
 
         brush_cost = db.session.scalar(
             select(
@@ -459,18 +503,37 @@ class ReportService:
             else Decimal("0.0000")
         )
 
-        cust_counts = db.session.execute(
-            select(OrderInfo.customer_id, func.count(OrderInfo.id).label("cnt"))
-            .where(*order_filters, OrderInfo.customer_id.is_not(None))
-            .group_by(OrderInfo.customer_id)
-        ).all()
-        active_customers = len(cust_counts)
-        repurchase_customers = sum(1 for _, cnt in cust_counts if cnt >= 2)
+        # 活跃客户、复购率与打样转化率剔除 100% 全额退款/冲减订单，且转化订单须晚于或同时于打样时间
+        cust_order_rows = (
+            db.session.execute(
+                select(
+                    OrderInfo.id,
+                    OrderInfo.customer_id,
+                    OrderInfo.pay_amount,
+                    OrderInfo.created_at,
+                ).where(*order_filters, OrderInfo.customer_id.is_not(None))
+            ).all()
+            if has_orders
+            else []
+        )
+        cust_order_cnt: dict[int, int] = {}
+        cust_latest_order_at: dict[int, datetime | None] = {}
+        for oid, cid, pay_amt, created_at in cust_order_rows:
+            pay_dec = Decimal(pay_amt or Decimal("0.00"))
+            if pay_dec > Decimal("0.00") and refund_by_order.get(int(oid), Decimal("0.00")) >= pay_dec:
+                continue
+            cid_i = int(cid)
+            cust_order_cnt[cid_i] = cust_order_cnt.get(cid_i, 0) + 1
+            prev_dt = cust_latest_order_at.get(cid_i)
+            if prev_dt is None or (created_at is not None and created_at > prev_dt):
+                cust_latest_order_at[cid_i] = created_at
+        active_customers = len(cust_order_cnt)
+        repurchase_customers = sum(1 for cnt in cust_order_cnt.values() if cnt >= 2)
         repurchase_rate = (
             round(repurchase_customers / active_customers, 4) if active_customers else 0.0
         )
 
-        # 打样转化率必须与 GMV 使用同一时间/店铺/数据权限窗口，否则分子分母不同源
+        # 打样转化率与打样收支均使用同一时间/店铺/数据权限窗口
         sample_filters = [
             SampleOrder.company_id == company_id,
             SampleOrder.deleted_at == DELETED_AT_ZERO,
@@ -482,14 +545,14 @@ class ReportService:
                 if filtered_shop_ids
                 else SampleOrder.shop_id == -1
             )
-        if ctx is not None and not ctx.is_super_admin and ctx.data_scope != "COMPANY":
-            if ctx.data_scope == "SHOP":
+        if ctx is not None and eff_scope != "COMPANY":
+            if eff_scope == "SHOP":
                 sample_filters.append(
                     SampleOrder.shop_id.in_(ctx.shop_ids)
                     if ctx.shop_ids
                     else SampleOrder.shop_id == -1
                 )
-            elif ctx.data_scope == "SELF":
+            elif eff_scope == "SELF":
                 sample_filters.append(
                     SampleOrder.employee_id == ctx.employee_id
                     if ctx.employee_id is not None
@@ -503,35 +566,60 @@ class ReportService:
             sample_filters.append(SampleOrder.created_at <= datetime.combine(end_date, time.max))
 
         sample_rows = db.session.execute(
-            select(SampleOrder.id, SampleOrder.customer_id, SampleOrder.status).where(
-                *sample_filters
-            )
+            select(
+                SampleOrder.id,
+                SampleOrder.customer_id,
+                SampleOrder.status,
+                SampleOrder.created_at,
+                SampleOrder.sample_fee,
+                SampleOrder.shipping_fee,
+            ).where(*sample_filters)
         ).all()
         total_samples = len(sample_rows)
-        ordered_customer_ids = {cid for cid, _ in cust_counts}
-        converted_samples = sum(1 for _, cid, _ in sample_rows if cid in ordered_customer_ids)
+        converted_samples = 0
+        sample_fee_income = Decimal("0.00")
+        sample_shipping_cost = Decimal("0.00")
+        for _sid, cid, _st, s_created_at, s_fee, s_ship in sample_rows:
+            sample_fee_income += Decimal(s_fee or Decimal("0.00"))
+            sample_shipping_cost += Decimal(s_ship or Decimal("0.00"))
+            if cid is not None and int(cid) in cust_latest_order_at:
+                latest_ord_dt = cust_latest_order_at[int(cid)]
+                if s_created_at is None or latest_ord_dt is None or latest_ord_dt >= s_created_at:
+                    converted_samples += 1
+        sample_fee_income = sample_fee_income.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        sample_shipping_cost = sample_shipping_cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         sample_conversion_rate = (
             round(converted_samples / total_samples, 4) if total_samples else 0.0
         )
 
-        # Per-legal-entity breakdown using the exact same per-order net COGS map, sorted by net_sales DESC
-        has_orders = int(agg["order_count"] or 0) > 0
-        refund_by_order = (
-            {
-                int(oid): Decimal(amt or Decimal("0.00"))
-                for oid, amt in db.session.execute(
-                    select(Refund.order_id, func.sum(Refund.refund_amount))
-                    .where(
-                        Refund.company_id == company_id,
-                        Refund.status == RefundStatus.SUCCESS.value,
-                        Refund.order_id.in_(order_ids_subq),
+        # 仓库报废损耗成本（仅公司全量视角汇总，分店/个人视角不重复分摊仓库共享损耗）
+        scrap_loss_cost = Decimal("0.00")
+        if eff_scope == "COMPANY" and filtered_shop_ids is None:
+            scrap_conds = [
+                InventoryLog.company_id == company_id,
+                InventoryLog.type == InventoryLogType.OUT.value,
+                InventoryLog.ref_type == InventoryRefType.SCRAP.value,
+            ]
+            if start_date:
+                scrap_conds.append(InventoryLog.created_at >= datetime.combine(start_date, time.min))
+            if end_date:
+                scrap_conds.append(InventoryLog.created_at <= datetime.combine(end_date, time.max))
+            raw_scrap = db.session.scalar(
+                select(
+                    func.coalesce(
+                        func.sum(func.abs(InventoryLog.change_qty) * InventoryBatch.purchase_price),
+                        Decimal("0.00"),
                     )
-                    .group_by(Refund.order_id)
-                ).all()
-            }
-            if has_orders
-            else {}
-        )
+                )
+                .select_from(InventoryLog)
+                .join(InventoryBatch, InventoryBatch.id == InventoryLog.batch_id)
+                .where(*scrap_conds)
+            )
+            scrap_loss_cost = Decimal(raw_scrap or Decimal("0.00")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+
+        # Per-legal-entity breakdown using the exact same per-order net COGS map, sorted by net_sales DESC
         order_ent_rows = (
             db.session.execute(
                 select(
@@ -622,6 +710,9 @@ class ReportService:
             "total_samples": total_samples,
             "converted_samples": converted_samples,
             "sample_conversion_rate": sample_conversion_rate,
+            "sample_fee_income": sample_fee_income,
+            "sample_shipping_cost": sample_shipping_cost,
+            "scrap_loss_cost": scrap_loss_cost,
             "entity_breakdown": entity_breakdown,
         }
 
@@ -636,13 +727,14 @@ class ReportService:
         limit: int = 50,
         ctx: RequestContext | None = None,
     ) -> list[dict[str, Any]]:
-        """Rank SKUs by sales revenue, volume, and outbound batch cost."""
+        """Rank SKUs by sales revenue, volume, and actual outbound batch cost (aligned with dashboard COGS)."""
         filtered_shop_ids = self._resolve_filtered_shop_ids(
             company_id=company_id, entity_id=entity_id, taxpayer_type=taxpayer_type
         )
         if filtered_shop_ids is not None and not filtered_shop_ids:
             return []
-        if ctx is not None and not ctx.is_super_admin and ctx.data_scope == "SHOP":
+        eff_scope = self._effective_report_scope(ctx)
+        if ctx is not None and eff_scope == "SHOP":
             allowed = set(ctx.shop_ids)
             if not allowed:
                 return []
@@ -653,7 +745,7 @@ class ReportService:
             )
             if not filtered_shop_ids:
                 return []
-        if ctx is not None and not ctx.is_super_admin and ctx.data_scope == "SELF" and ctx.employee_id is None:
+        if ctx is not None and eff_scope == "SELF" and ctx.employee_id is None:
             return []
         stmt = (
             select(
@@ -664,6 +756,7 @@ class ReportService:
                 OrderItem.unit,
                 OrderItem.total_price,
                 OrderItem.cost_price_snapshot,
+                OrderInfo.order_status,
                 ProductSku.sku_code,
                 ProductSku.package_size,
                 ProductSku.base_unit,
@@ -689,7 +782,7 @@ class ReportService:
             stmt = stmt.where(OrderInfo.created_at <= datetime.combine(end_date, time.max))
         if filtered_shop_ids is not None:
             stmt = stmt.where(OrderInfo.shop_id.in_(filtered_shop_ids))
-        if ctx is not None and not ctx.is_super_admin and ctx.data_scope == "SELF":
+        if ctx is not None and eff_scope == "SELF":
             stmt = stmt.where(OrderInfo.employee_id == ctx.employee_id)
 
         rows = db.session.execute(stmt).mappings().all()
@@ -697,37 +790,126 @@ class ReportService:
             return []
 
         oi_ids = [int(r["order_item_id"]) for r in rows]
-        # 全部已入库/已退款实物退货均冲减净销量与净销售额；但仅良品回库(GOOD_RESTOCK)冲减商品成本
-        all_phys_ret_qty_by_oi: dict[int, Decimal] = {}
-        good_ret_qty_by_oi: dict[int, Decimal] = {}
-        for oi_id, q_status, ret_qty in db.session.execute(
+
+        # 1. Actual shipped batch cost & fulfilled qty per order_item_id (matching dashboard COGS)
+        actual_cost_by_oi: dict[int, Decimal] = {}
+        shipped_oi_ids: set[int] = set()
+        shipped_batch_cost_map: dict[tuple[int, int], Decimal] = {}
+        dropship_cost_by_oi: dict[int, Decimal] = {}
+        for oi_id, b_id, b_qty, b_cost in db.session.execute(
+            select(
+                OrderItemBatch.order_item_id,
+                OrderItemBatch.batch_id,
+                func.coalesce(func.sum(OrderItemBatch.quantity), Decimal("0.0000")),
+                func.coalesce(
+                    func.sum(OrderItemBatch.quantity * OrderItemBatch.cost_price),
+                    Decimal("0.0000"),
+                ),
+            )
+            .outerjoin(
+                DeliveryItem,
+                (DeliveryItem.id == OrderItemBatch.delivery_item_id)
+                & (DeliveryItem.company_id == company_id),
+            )
+            .outerjoin(
+                DeliveryNote,
+                (DeliveryNote.id == DeliveryItem.delivery_id)
+                & (DeliveryNote.company_id == company_id),
+            )
+            .where(
+                OrderItemBatch.company_id == company_id,
+                OrderItemBatch.order_item_id.in_(oi_ids),
+                DeliveryItem.id.is_(None) | (DeliveryNote.deleted_at == DELETED_AT_ZERO),
+            )
+            .group_by(OrderItemBatch.order_item_id, OrderItemBatch.batch_id)
+        ).all():
+            oi_i = int(oi_id)
+            shipped_oi_ids.add(oi_i)
+            c_dec = Decimal(b_cost or Decimal("0.0000"))
+            q_dec = Decimal(b_qty or Decimal("0.0000"))
+            actual_cost_by_oi[oi_i] = actual_cost_by_oi.get(oi_i, Decimal("0.0000")) + c_dec
+            if q_dec > Decimal("0"):
+                unit_c = c_dec / q_dec
+                if b_id is not None:
+                    shipped_batch_cost_map[(oi_i, int(b_id))] = unit_c
+                else:
+                    dropship_cost_by_oi[oi_i] = unit_c
+
+        fulfilled_by_oi: dict[int, Decimal] = {
+            int(oi_id): Decimal(f_qty or Decimal("0.0000"))
+            for oi_id, f_qty in db.session.execute(
+                select(
+                    DeliveryItem.order_item_id,
+                    func.coalesce(
+                        func.sum(func.coalesce(DeliveryItem.order_fulfill_qty, DeliveryItem.quantity)),
+                        Decimal("0.0000"),
+                    ),
+                )
+                .join(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
+                .where(
+                    DeliveryItem.company_id == company_id,
+                    DeliveryItem.order_item_id.in_(oi_ids),
+                    DeliveryNote.deleted_at == DELETED_AT_ZERO,
+                )
+                .group_by(DeliveryItem.order_item_id)
+            ).all()
+        }
+
+        # 2. All STORED/REFUNDED returns (physical + REFUND_ONLY) reduce net sales; GOOD_RESTOCK reduces COGS
+        all_ret_qty_by_oi: dict[int, Decimal] = {}
+        refund_only_settled_by_oi: dict[int, Decimal] = {}
+        good_ret_cost_by_oi: dict[int, Decimal] = {}
+        row_by_oi = {int(r["order_item_id"]): r for r in rows}
+        for oi_id, r_type, q_status, ret_qty, actual_qty, batch_id, batch_price in db.session.execute(
             select(
                 SalesReturnItem.order_item_id,
+                SalesReturnItem.return_type,
                 SalesReturnItem.quality_status,
-                func.sum(SalesReturnItem.return_qty),
+                SalesReturnItem.return_qty,
+                SalesReturnItem.actual_qty,
+                SalesReturnItem.batch_id,
+                InventoryBatch.purchase_price,
             )
             .join(SalesReturnNote, SalesReturnNote.id == SalesReturnItem.return_id)
+            .outerjoin(InventoryBatch, InventoryBatch.id == SalesReturnItem.batch_id)
             .where(
                 SalesReturnItem.company_id == company_id,
                 SalesReturnItem.order_item_id.in_(oi_ids),
                 SalesReturnNote.company_id == company_id,
                 SalesReturnNote.deleted_at == DELETED_AT_ZERO,
                 SalesReturnNote.status.in_([ReturnStatus.STORED.value, ReturnStatus.REFUNDED.value]),
-                or_(
-                    SalesReturnItem.return_type == ReturnType.RETURN_AND_REFUND.value,
-                    SalesReturnItem.return_type.is_(None),
-                ),
             )
-            .group_by(SalesReturnItem.order_item_id, SalesReturnItem.quality_status)
         ).all():
             oi_i = int(oi_id)
             rq = Decimal(ret_qty or Decimal("0"))
-            all_phys_ret_qty_by_oi[oi_i] = all_phys_ret_qty_by_oi.get(oi_i, Decimal("0")) + rq
-            if int(q_status or 0) == QualityStatus.GOOD_RESTOCK.value:
-                good_ret_qty_by_oi[oi_i] = good_ret_qty_by_oi.get(oi_i, Decimal("0")) + rq
+            all_ret_qty_by_oi[oi_i] = all_ret_qty_by_oi.get(oi_i, Decimal("0")) + rq
+            if int(r_type or 0) == ReturnType.REFUND_ONLY.value:
+                refund_only_settled_by_oi[oi_i] = refund_only_settled_by_oi.get(oi_i, Decimal("0")) + rq
+            elif int(q_status or 0) == QualityStatus.GOOD_RESTOCK.value:
+                if batch_id is not None and actual_qty is not None and Decimal(actual_qty) > Decimal("0"):
+                    unit_ret_c = shipped_batch_cost_map.get(
+                        (oi_i, int(batch_id)), Decimal(batch_price or Decimal("0.0000"))
+                    )
+                    ret_c = Decimal(actual_qty) * unit_ret_c
+                else:
+                    r_meta = row_by_oi[oi_i]
+                    sc = unit_scale_factor(
+                        r_meta["unit"],
+                        r_meta["base_unit"],
+                        base_unit=r_meta["base_unit"],
+                        aux_unit=r_meta["aux_unit"],
+                        unit_conversion=r_meta["unit_conversion"],
+                    )
+                    fb_c = dropship_cost_by_oi.get(
+                        oi_i, Decimal(r_meta["cost_price_snapshot"] or Decimal("0"))
+                    )
+                    ret_c = rq * sc * fb_c
+                good_ret_cost_by_oi[oi_i] = good_ret_cost_by_oi.get(oi_i, Decimal("0.0000")) + ret_c
 
+        closed_ship_statuses = {OrderStatus.DELIVERED.value, OrderStatus.FINISHED.value}
         sku_acc: dict[int, dict[str, Any]] = {}
         for r in rows:
+            oi_i = int(r["order_item_id"])
             sid = int(r["sku_id"])
             bucket = sku_acc.get(sid)
             if bucket is None:
@@ -743,7 +925,6 @@ class ReportService:
                     "cost_amount": Decimal("0.00"),
                 }
                 sku_acc[sid] = bucket
-            bucket["orders"].add(int(r["order_id"]))
             scale = unit_scale_factor(
                 r["unit"],
                 r["base_unit"],
@@ -751,18 +932,34 @@ class ReportService:
                 aux_unit=r["aux_unit"],
                 unit_conversion=r["unit_conversion"],
             )
-            base_qty = (Decimal(r["quantity"] or Decimal("0")) * scale).quantize(
-                Decimal("0.0001"), rounding=ROUND_HALF_UP
-            )
+            ord_qty = Decimal(r["quantity"] or Decimal("0"))
+            base_qty = (ord_qty * scale).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             all_ret_base_qty = (
-                all_phys_ret_qty_by_oi.get(int(r["order_item_id"]), Decimal("0")) * scale
-            ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-            good_ret_base_qty = (
-                good_ret_qty_by_oi.get(int(r["order_item_id"]), Decimal("0")) * scale
+                all_ret_qty_by_oi.get(oi_i, Decimal("0")) * scale
             ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             net_sales_qty = max(base_qty - all_ret_base_qty, Decimal("0.0000"))
-            net_cost_qty = max(base_qty - good_ret_base_qty, Decimal("0.0000"))
+            if net_sales_qty > Decimal("0"):
+                bucket["orders"].add(int(r["order_id"]))
+
             snap_cost = Decimal(r["cost_price_snapshot"] or Decimal("0"))
+            ro_qty = refund_only_settled_by_oi.get(oi_i, Decimal("0.0000"))
+            o_status = r["order_status"]
+            if oi_i in shipped_oi_ids:
+                gross_cost = actual_cost_by_oi.get(oi_i, Decimal("0.0000"))
+                if o_status not in closed_ship_statuses:
+                    fulfilled = fulfilled_by_oi.get(oi_i, Decimal("0.0000"))
+                    rem = max(ord_qty - fulfilled - ro_qty, Decimal("0.0000"))
+                    if rem > Decimal("0.0000"):
+                        gross_cost += rem * scale * snap_cost
+            elif o_status in closed_ship_statuses:
+                gross_cost = Decimal("0.0000")
+            else:
+                gross_cost = max(ord_qty - ro_qty, Decimal("0.0000")) * scale * snap_cost
+            net_cost = max(
+                gross_cost - good_ret_cost_by_oi.get(oi_i, Decimal("0.0000")),
+                Decimal("0.0000"),
+            )
+
             gross_sales = Decimal(r["total_price"] or Decimal("0"))
             net_sales = (
                 (gross_sales * net_sales_qty / base_qty).quantize(
@@ -773,7 +970,7 @@ class ReportService:
             )
             bucket["total_qty"] += net_sales_qty
             bucket["sales_amount"] += net_sales
-            bucket["cost_amount"] += net_cost_qty * snap_cost
+            bucket["cost_amount"] += net_cost
 
         results: list[dict[str, Any]] = []
         for b in sku_acc.values():
@@ -856,37 +1053,41 @@ class ReportService:
             if order_ids
             else {}
         )
-        refund_map = (
-            {
-                r[0]: Decimal(r[1] or Decimal("0.00"))
-                for r in db.session.execute(
-                    select(Refund.order_id, func.sum(Refund.refund_amount))
-                    .where(
-                        Refund.company_id == company_id,
-                        Refund.order_id.in_(order_ids),
-                        Refund.status == RefundStatus.SUCCESS.value,
-                    )
-                    .group_by(Refund.order_id)
-                ).all()
-            }
-            if order_ids
-            else {}
-        )
+        cash_refund_map: dict[int, Decimal] = {}
+        credit_memo_map: dict[int, Decimal] = {}
+        if order_ids:
+            for oid, method, amt in db.session.execute(
+                select(Refund.order_id, Refund.refund_method, func.sum(Refund.refund_amount))
+                .where(
+                    Refund.company_id == company_id,
+                    Refund.order_id.in_(order_ids),
+                    Refund.status == RefundStatus.SUCCESS.value,
+                )
+                .group_by(Refund.order_id, Refund.refund_method)
+            ).all():
+                oid_i = int(oid)
+                dec_amt = Decimal(amt or Decimal("0.00"))
+                if (method or "").strip().lower() == CREDIT_MEMO_METHOD:
+                    credit_memo_map[oid_i] = credit_memo_map.get(oid_i, Decimal("0.00")) + dec_amt
+                else:
+                    cash_refund_map[oid_i] = cash_refund_map.get(oid_i, Decimal("0.00")) + dec_amt
 
         records: list[dict[str, Any]] = []
         for o in orders:
             order_amt = Decimal(o.pay_amount or Decimal("0.00")).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP
             )
-            refund_amt = refund_map.get(o.id, Decimal("0.00")).quantize(
+            cash_ref = cash_refund_map.get(o.id, Decimal("0.00"))
+            cm_ref = credit_memo_map.get(o.id, Decimal("0.00"))
+            refund_amt = (cash_ref + cm_ref).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP
             )
             receivable = max(order_amt - refund_amt, Decimal("0.00")).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP
             )
-            # 净已收 = 累计收款 - 累计退款（退款只能退实收款，避免先付后退导致未收变负数）
+            # 净已收 = 累计现金收款 - 累计现金退款（不重复扣减应收贷项冲减）
             net_paid = max(
-                paid_map.get(o.id, Decimal("0.00")) - refund_amt, Decimal("0.00")
+                paid_map.get(o.id, Decimal("0.00")) - cash_ref, Decimal("0.00")
             ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             unpaid = max(receivable - net_paid, Decimal("0.00")).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP

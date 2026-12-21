@@ -57,6 +57,7 @@ def allocate_daily_seq(
         InboundNoSeq.biz_date == biz_date_str,
         InboundNoSeq.warehouse_code == warehouse_code,
     )
+    allocated = False
     for _attempt in range(3):
         updated = db.session.execute(
             update(InboundNoSeq)
@@ -65,6 +66,7 @@ def allocate_daily_seq(
             .execution_options(synchronize_session=False)
         )
         if updated.rowcount > 0:
+            allocated = True
             break
         try:
             with db.session.begin_nested():
@@ -84,11 +86,20 @@ def allocate_daily_seq(
                 raise
             continue
 
+    if not allocated:
+        from app.core.exceptions import ConflictError
+
+        raise ConflictError("单号流水号并发分配冲突，请稍后重试")
+
     stmt = select(InboundNoSeq.current_seq).where(*conditions)
     if db.engine.dialect.name != "sqlite":
         stmt = stmt.with_for_update()
     seq_val = db.session.scalar(stmt)
-    return int(seq_val or 1)
+    if seq_val is None:
+        from app.core.exceptions import ConflictError
+
+        raise ConflictError("单号流水号读取异常，请稍后重试")
+    return int(seq_val)
 
 
 def next_doc_no(

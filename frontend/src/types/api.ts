@@ -330,6 +330,7 @@ export interface MonthlyStatementOrderRow {
   pay_status: number;
   pay_amount: string;
   refund_amount: string;
+  credit_memo_amount?: string;
   receivable_amount: string;
   paid_amount: string;
   unpaid_amount: string;
@@ -491,9 +492,12 @@ export interface SkuCostItem {
   extraction_method?: string;
   package_size: string;
   base_unit: string;
+  aux_unit?: string;
+  unit_conversion?: string;
   purity: string | null;
   cost_price: string;
   cost_source: "BATCH" | "QUOTE" | "PURCHASE" | "NONE";
+  is_tax_included?: boolean;
   available_qty: string;
 }
 
@@ -517,7 +521,7 @@ export interface InventoryBatch {
   inbound_no?: string;
   inbound_type?: InboundType | string;
   batch_no: string;
-  supplier_id: number;
+  supplier_id: number | null;
   supplier_name?: string;
   purchase_order_id: number | null;
   purchase_item_id?: number | null;
@@ -611,9 +615,12 @@ export interface OrderItem {
   product_name?: string;
   package_size?: string;
   base_unit?: string;
+  aux_unit?: string;
+  unit_conversion?: string;
   quantity: string;
   unit?: string;
   shipped_qty?: string;
+  refund_only_qty?: string;
   remaining_qty?: string;
   unit_price: string;
   cost_price_snapshot: string;
@@ -867,6 +874,9 @@ export interface DashboardSummary {
   total_samples: number;
   converted_samples: number;
   sample_conversion_rate: number;
+  sample_fee_income?: string;
+  sample_shipping_cost?: string;
+  scrap_loss_cost?: string;
   entity_breakdown?: EntityBreakdownRow[];
 }
 

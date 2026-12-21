@@ -100,7 +100,8 @@ def create_sales_return():
         operator_id=get_employee_id(),
         ctx=get_context(),
     )
-    return ok(data, message="退货入库完成", status_code=201)
+    msg = "退货入库完成" if data.get("status") in {"STORED", "REFUNDED"} else "退货申请已提交"
+    return ok(data, message=msg, status_code=201)
 
 
 @bp.get("/returns")
@@ -150,6 +151,7 @@ def create_sample():
         company_id=get_company_id(),
         payload=g.body,
         operator_employee_id=get_employee_id(),
+        ctx=get_context(),
     )
     return ok(data, status_code=201)
 

@@ -1,6 +1,14 @@
 """Unified ORM model exports for all 28 xing_chen_bio tables + auth extension tables."""
 
-from app.models.auth import AuditLog, Permission, Role, RolePermission, UserAccount, UserRole
+from app.models.auth import (
+    AuditLog,
+    IdempotencyRecord,
+    Permission,
+    Role,
+    RolePermission,
+    UserAccount,
+    UserRole,
+)
 from app.models.base import (
     BaseModel,
     CreatedOnlyMixin,
@@ -54,6 +62,7 @@ __all__ = [
     "DeliveryNote",
     "Employee",
     "EmployeeShopCharge",
+    "IdempotencyRecord",
     "InboundNoSeq",
     "InventoryBatch",
     "InventoryLog",

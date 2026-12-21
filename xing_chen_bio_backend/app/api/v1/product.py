@@ -6,11 +6,12 @@ from decimal import Decimal
 
 from flask import Blueprint, g, request
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.constants import DELETED_AT_ZERO, GLOBAL_COMPANY_ID
 from app.core.context import get_company_id, get_context
 from app.core.decorators import require_auth, require_perm, validate_body, validate_query
-from app.core.exceptions import BusinessError, NotFoundError, PermissionDeniedError
+from app.core.exceptions import BusinessError, ConflictError, NotFoundError, PermissionDeniedError
 from app.core.response import ok, paginate
 from app.extensions import db
 from app.models.inventory import InventoryBatch
@@ -24,6 +25,7 @@ from app.schemas.product import (
     ProductUpdateSchema,
 )
 from app.services.cost_service import list_sku_cost_catalog, resolve_sku_current_cost
+from app.utils.unit_util import validate_sku_unit_config
 
 bp = Blueprint("product", __name__, url_prefix="/products")
 
@@ -310,9 +312,12 @@ def _spu_has_stock(*, company_id: int, spu_id: int) -> bool:
 @require_perm("product:write")
 @validate_body(ProductSkuCreateSchema)
 def create_sku():
+    from app.services.auth_service import AuthService
+
     body: ProductSkuCreateSchema = g.body
     if body.is_global and not get_context().is_super_admin:
         raise PermissionDeniedError("仅管理员可创建全局共享 SKU")
+    validate_sku_unit_config(body.base_unit, body.aux_unit, body.unit_conversion)
     cid = GLOBAL_COMPANY_ID if body.is_global else get_company_id()
     allowed_spu_cids = [GLOBAL_COMPANY_ID] if body.is_global else [GLOBAL_COMPANY_ID, get_company_id()]
     spu = db.session.scalars(
@@ -326,6 +331,23 @@ def create_sku():
         raise NotFoundError("关联商品 SPU 不存在或无权引用")
     sku = ProductSku(company_id=cid, status=1, **body.model_dump(exclude={"is_global"}))
     db.session.add(sku)
+    try:
+        db.session.flush()
+    except IntegrityError as exc:
+        db.session.rollback()
+        raise ConflictError(f"SKU 编码「{body.sku_code}」已存在，请更换编码") from exc
+    AuthService.record_audit(
+        company_id=get_company_id(),
+        module="product",
+        action="create_sku",
+        biz_id=sku.id,
+        detail={
+            "sku_code": sku.sku_code,
+            "base_unit": sku.base_unit,
+            "aux_unit": sku.aux_unit,
+            "unit_conversion": str(sku.unit_conversion),
+        },
+    )
     db.session.commit()
     return ok(sku.to_dict(), status_code=201)
 
@@ -380,22 +402,89 @@ def get_sku(sku_id: int):
     return ok(sku.to_dict())
 
 
+def _sku_has_historical_records(*, company_id: int, sku_id: int) -> bool:
+    from app.models.order import OrderItem
+    from app.models.purchase import PurchaseOrderItem
+
+    if db.session.scalar(
+        select(func.count(InventoryBatch.id)).where(
+            InventoryBatch.company_id == company_id,
+            InventoryBatch.sku_id == sku_id,
+            InventoryBatch.deleted_at == DELETED_AT_ZERO,
+        )
+    ):
+        return True
+    if db.session.scalar(
+        select(func.count(OrderItem.id)).where(
+            OrderItem.company_id == company_id,
+            OrderItem.sku_id == sku_id,
+            OrderItem.deleted_at == DELETED_AT_ZERO,
+        )
+    ):
+        return True
+    if db.session.scalar(
+        select(func.count(PurchaseOrderItem.id)).where(
+            PurchaseOrderItem.company_id == company_id,
+            PurchaseOrderItem.sku_id == sku_id,
+            PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
+        )
+    ):
+        return True
+    return False
+
+
 @bp.put("/skus/<int:sku_id>")
 @require_perm("product:write")
 @validate_body(ProductSkuUpdateSchema)
 def update_sku(sku_id: int):
+    from app.services.auth_service import AuthService
+
+    company_id = get_company_id()
     body: ProductSkuUpdateSchema = g.body
     sku = db.session.scalars(
         select(ProductSku).where(
             ProductSku.id == sku_id,
-            ProductSku.company_id == get_company_id(),
+            ProductSku.company_id == company_id,
             ProductSku.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
     if sku is None:
         raise NotFoundError("租户私有 SKU 不存在（全局共享 SKU 禁止跨租户修改）")
-    for k, v in body.model_dump(exclude_none=True).items():
+
+    updates = body.model_dump(exclude_none=True)
+    new_base = updates.get("base_unit", sku.base_unit)
+    new_aux = updates.get("aux_unit", sku.aux_unit)
+    new_conv = updates.get("unit_conversion", sku.unit_conversion)
+    validate_sku_unit_config(new_base, new_aux, new_conv)
+
+    base_changed = (
+        "base_unit" in updates
+        and (updates["base_unit"] or "").strip().lower() != (sku.base_unit or "").strip().lower()
+    )
+    old_aux_clean = (sku.aux_unit or "").strip().lower()
+    new_aux_clean = (new_aux or "").strip().lower()
+    aux_changed = "aux_unit" in updates and old_aux_clean != "" and new_aux_clean != old_aux_clean
+    conv_changed = (
+        "unit_conversion" in updates
+        and old_aux_clean != ""
+        and Decimal(updates["unit_conversion"]) != Decimal(sku.unit_conversion or Decimal("1"))
+    )
+    if (base_changed or aux_changed or conv_changed) and _sku_has_historical_records(
+        company_id=company_id, sku_id=sku.id
+    ):
+        if base_changed:
+            raise BusinessError("该 SKU 已存在库存批次、采购或销售单据，禁止修改基础单位以免账实与历史成本失真")
+        raise BusinessError("该 SKU 已存在历史业务单据，禁止修改已生效的辅助单位或换算系数，请新建 SKU 规格")
+
+    for k, v in updates.items():
         setattr(sku, k, v)
+    AuthService.record_audit(
+        company_id=company_id,
+        module="product",
+        action="update_sku",
+        biz_id=sku.id,
+        detail={"sku_code": sku.sku_code, "fields": list(updates.keys())},
+    )
     db.session.commit()
     return ok(sku.to_dict())
 
@@ -481,6 +570,7 @@ def sku_cost_snapshot(sku_id: int):
             "cost_price": snap.cost_price,
             "cost_source": snap.cost_source,
             "available_qty": snap.available_qty,
+            "is_tax_included": bool(snap.is_tax_included),
         }
     )
 

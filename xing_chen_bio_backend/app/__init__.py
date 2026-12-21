@@ -56,6 +56,7 @@ def create_app(
         cors_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
     cors.init_app(app, resources={r"/api/*": {"origins": cors_origins}})
     jwt.init_app(app)
+    _register_jwt_handlers()
     redis_client.init_app(app)
 
     # 3. Register ORM models so Alembic detects all tables
@@ -164,6 +165,28 @@ def run_local() -> None:
         prog_name="uv run dev",
         auto_envvar_prefix="FLASK_RUN",
     )
+
+
+def _register_jwt_handlers() -> None:
+    """Ensure Flask-JWT-Extended errors return the unified JSON envelope (code/message/data)."""
+    from app.core.exceptions import AuthError
+    from app.core.response import fail
+
+    @jwt.unauthorized_loader
+    def _on_unauthorized(reason: str):
+        return fail(message=f"认证失败: {reason}", code=AuthError.code, status_code=401)
+
+    @jwt.invalid_token_loader
+    def _on_invalid_token(reason: str):
+        return fail(message=f"无效的身份令牌: {reason}", code=AuthError.code, status_code=401)
+
+    @jwt.expired_token_loader
+    def _on_expired_token(_jwt_header, _jwt_payload):
+        return fail(message="登录凭证已过期，请重新登录", code=AuthError.code, status_code=401)
+
+    @jwt.revoked_token_loader
+    def _on_revoked_token(_jwt_header, _jwt_payload):
+        return fail(message="登录凭证已吊销，请重新登录", code=AuthError.code, status_code=401)
 
 
 def _register_cli(app: Flask) -> None:

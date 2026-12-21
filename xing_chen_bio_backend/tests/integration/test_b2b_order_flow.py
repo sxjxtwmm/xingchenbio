@@ -196,6 +196,7 @@ def test_end_to_end_b2b_erp_flow(client, auth_headers):
             "shop_id": shop_tmall["id"],
             "customer_id": customer["id"],
             "platform_order_no": "TMALL-2026-0002",
+            "paid": False,
             "items": [{"sku_id": sku["id"], "quantity": "2", "unit_price": "680.00"}],
         },
     ).get_json()["data"]
@@ -258,11 +259,11 @@ def test_end_to_end_b2b_erp_flow(client, auth_headers):
     ).get_json()["data"]
     assert stats["shop_count"] == 2
 
-    # 9. Payment and Dashboard summary
+    # 9. Payment on unpaid order2 and Dashboard summary
     pay_resp = client.post(
         "/api/v1/orders/payments",
         headers=auth_headers,
-        json={"order_id": order1["id"], "pay_amount": "650.00"},
+        json={"order_id": order2["id"], "pay_amount": "1360.00"},
     )
     assert pay_resp.status_code == 201
 

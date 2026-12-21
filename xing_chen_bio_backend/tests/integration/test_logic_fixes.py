@@ -225,7 +225,8 @@ def test_return_requires_shipped_quantity(client, auth_headers, base):
     )
     assert resp_refund_only.status_code == 201
 
-    # 发 2 件后：已退 1 件仅退款，物理退货可退上限为 1 件（退 2 件被拒，退 1 件成功）
+    # 发 2 件后：订单4件中未发部分已仅退款1件（不挤占已发2件），实物退货上限=min(已发2, 订单剩3)=2件
+    # 超过已发量(退3件)必须被拒；退2件成功后再退1件被拒
     client.post(
         "/api/v1/fulfillment/deliveries",
         headers=auth_headers,
@@ -242,7 +243,7 @@ def test_return_requires_shipped_quantity(client, auth_headers, base):
         headers=auth_headers,
         json={
             "order_id": order["id"],
-            "items": [{"order_item_id": item_id, "return_qty": "2", "return_type": 1}],
+            "items": [{"order_item_id": item_id, "return_qty": "3", "return_type": 1}],
         },
     )
     assert too_many.status_code == 400
@@ -251,10 +252,19 @@ def test_return_requires_shipped_quantity(client, auth_headers, base):
         headers=auth_headers,
         json={
             "order_id": order["id"],
-            "items": [{"order_item_id": item_id, "return_qty": "1", "return_type": 1}],
+            "items": [{"order_item_id": item_id, "return_qty": "2", "return_type": 1}],
         },
     )
     assert ok_resp.status_code == 201
+    over_after = client.post(
+        "/api/v1/fulfillment/returns",
+        headers=auth_headers,
+        json={
+            "order_id": order["id"],
+            "items": [{"order_item_id": item_id, "return_qty": "1", "return_type": 1}],
+        },
+    )
+    assert over_after.status_code == 400
 
 
 # --- 财务：退款受实收约束 ------------------------------------------------------

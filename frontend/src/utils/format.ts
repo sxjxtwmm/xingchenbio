@@ -95,6 +95,8 @@ export function formatPayMethod(val?: string | null): string {
     ALIPAY: "支付宝",
     WECHAT: "微信支付",
     CASH: "现金",
+    ORDER_AUTO: "下单自动收款",
+    CREDIT_MEMO: "月结应收冲减",
     OTHER: "其他",
   };
   return map[upper] || val;
@@ -145,6 +147,7 @@ export const QUALITY_STATUS_MAP: Record<number, { label: string; type: "success"
   1: { label: "良品回原批次库", type: "success" },
   2: { label: "次品锁定隔离库", type: "warning" },
   3: { label: "报损销毁", type: "danger" },
+  4: { label: "过期锁定隔离库", type: "warning" },
 };
 
 export const AUDIT_MODULE_MAP: Record<string, string> = {

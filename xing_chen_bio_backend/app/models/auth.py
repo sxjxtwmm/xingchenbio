@@ -94,3 +94,22 @@ class AuditLog(BaseModel, TenantMixin, CreatedOnlyMixin):
     biz_id: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
     trace_id: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
     detail_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class IdempotencyRecord(BaseModel, TenantMixin, CreatedOnlyMixin):
+    """Transaction-safe idempotency registry preventing duplicate retries on write APIs."""
+
+    __tablename__ = "idempotency_record"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "biz_type",
+            "idempotency_key",
+            name="uk_idem_company_biz_key",
+        ),
+    )
+
+    biz_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    biz_id: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
+    response_json: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -31,9 +31,15 @@ from app.schemas.purchase import (
     PurchaseReceiveSchema,
 )
 from app.services.auth_service import AuthService
+from app.services.idempotency_service import IdempotencyService
 from app.services.inventory_service import InventoryService
 from app.utils.codegen import next_doc_no
 from app.utils.date_util import today_business
+from app.utils.unit_util import (
+    normalize_weight_to_kg,
+    resolve_stock_deduct_qty,
+    sku_unit_scale_factor,
+)
 
 
 class PurchaseService:
@@ -144,8 +150,10 @@ class PurchaseService:
             result.append(d)
         return result
 
-    def _assert_purchase_targets(self, *, company_id: int, payload) -> None:
-        """Reject purchase orders pointing at suppliers / warehouses / SKUs outside the tenant."""
+    def _assert_purchase_targets(
+        self, *, company_id: int, payload
+    ) -> tuple[dict[int, ProductSku], dict[int, SupplierQuote]]:
+        """Reject purchase orders pointing at suppliers / warehouses / SKUs outside the tenant or disabled."""
         supplier = db.session.scalars(
             select(Supplier).where(
                 Supplier.id == payload.supplier_id,
@@ -155,6 +163,8 @@ class PurchaseService:
         ).first()
         if supplier is None:
             raise NotFoundError(f"供应商 #{payload.supplier_id} 不存在或已删除")
+        if int(supplier.status or 0) != 1:
+            raise BusinessError(f"供应商「{supplier.supplier_name}」已停用，禁止下采购单")
 
         if payload.warehouse_id and payload.warehouse_id > 0:
             warehouse = db.session.scalars(
@@ -166,30 +176,35 @@ class PurchaseService:
             ).first()
             if warehouse is None:
                 raise NotFoundError(f"收货仓库 #{payload.warehouse_id} 不存在或已删除")
+            if int(warehouse.is_enable or 0) != 1:
+                raise BusinessError(f"收货仓库「{warehouse.warehouse_name}」已停用，禁止作为采购收货仓")
 
         sku_ids = {int(i.sku_id) for i in payload.items}
-        valid = {
-            int(sid)
-            for sid in db.session.scalars(
-                select(ProductSku.id).where(
-                    ProductSku.id.in_(sku_ids),
-                    ProductSku.company_id.in_((company_id, GLOBAL_COMPANY_ID)),
-                    ProductSku.deleted_at == DELETED_AT_ZERO,
-                )
-            ).all()
-        }
-        missing = sorted(sku_ids - valid)
+        sku_rows = db.session.scalars(
+            select(ProductSku).where(
+                ProductSku.id.in_(sku_ids),
+                ProductSku.company_id.in_((company_id, GLOBAL_COMPANY_ID)),
+                ProductSku.deleted_at == DELETED_AT_ZERO,
+            )
+        ).all()
+        sku_map = {int(s.id): s for s in sku_rows}
+        missing = sorted(sku_ids - set(sku_map.keys()))
         if missing:
             raise NotFoundError(f"采购 SKU 不存在或已删除: {', '.join(str(s) for s in missing)}")
+        disabled_skus = [s.sku_code for s in sku_rows if int(s.status or 0) != 1]
+        if disabled_skus:
+            raise BusinessError(f"采购 SKU 已停用，禁止采购: {', '.join(disabled_skus)}")
 
         quote_ids = {int(i.quote_id) for i in payload.items if i.quote_id is not None}
+        quote_map: dict[int, SupplierQuote] = {}
         if quote_ids:
+            today = today_business()
             quote_map = {
                 int(q.id): q
                 for q in db.session.scalars(
                     select(SupplierQuote).where(
                         SupplierQuote.id.in_(quote_ids),
-                        SupplierQuote.company_id == company_id,
+                        SupplierQuote.company_id.in_((company_id, GLOBAL_COMPANY_ID)),
                         SupplierQuote.deleted_at == DELETED_AT_ZERO,
                     )
                 ).all()
@@ -204,6 +219,13 @@ class PurchaseService:
                     raise BusinessError(
                         f"报价单 #{item_in.quote_id} 与当前供应商或原料 SKU 不匹配"
                     )
+                if int(q.status or 0) != 1:
+                    raise BusinessError(f"报价单 #{item_in.quote_id} 已失效/停用，不可关联采购")
+                if q.valid_start_date is not None and q.valid_start_date > today:
+                    raise BusinessError(f"报价单 #{item_in.quote_id} 尚未生效（生效日 {q.valid_start_date}）")
+                if q.valid_end_date is not None and q.valid_end_date < today:
+                    raise BusinessError(f"报价单 #{item_in.quote_id} 已过期（截止日 {q.valid_end_date}）")
+        return sku_map, quote_map
 
     def _get_po_locked(self, *, company_id: int, po_id: int) -> PurchaseOrder:
         conditions = (
@@ -239,7 +261,7 @@ class PurchaseService:
             employee_id=employee_id,
             username=username,
         )
-        self._assert_purchase_targets(company_id=company_id, payload=payload)
+        sku_map, quote_map = self._assert_purchase_targets(company_id=company_id, payload=payload)
         try:
             po = PurchaseOrder(
                 company_id=company_id,
@@ -260,8 +282,43 @@ class PurchaseService:
 
             total = Decimal("0.00")
             items: list[PurchaseOrderItem] = []
+            unit_conversions_log: list[dict[str, Any]] = []
             for item_in in payload.items:
-                qty_dec = Decimal(item_in.quantity)
+                sku = sku_map[int(item_in.sku_id)]
+                base_unit = (sku.base_unit or "").strip()
+                input_unit = (item_in.unit or "").strip()
+                orig_qty = Decimal(item_in.quantity)
+                if input_unit and base_unit:
+                    qty_dec = resolve_stock_deduct_qty(
+                        orig_qty,
+                        input_unit,
+                        base_unit=base_unit,
+                        aux_unit=sku.aux_unit,
+                        unit_conversion=sku.unit_conversion,
+                        context_label=f"采购 SKU({sku.sku_code})",
+                    )
+                    unit_scale = sku_unit_scale_factor(
+                        input_unit,
+                        base_unit,
+                        base_unit=base_unit,
+                        aux_unit=sku.aux_unit,
+                        unit_conversion=sku.unit_conversion,
+                        strict=True,
+                    )
+                    if input_unit.lower() != base_unit.lower():
+                        unit_conversions_log.append(
+                            {
+                                "sku_id": sku.id,
+                                "input_qty": str(orig_qty),
+                                "input_unit": input_unit,
+                                "base_qty": str(qty_dec),
+                                "base_unit": base_unit,
+                            }
+                        )
+                else:
+                    qty_dec = orig_qty.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                    unit_scale = Decimal("1")
+
                 if item_in.total_price is not None:
                     total_price = Decimal(item_in.total_price).quantize(
                         Decimal("0.01"), rounding=ROUND_HALF_UP
@@ -269,13 +326,34 @@ class PurchaseService:
                     unit_price = (total_price / qty_dec).quantize(
                         Decimal("0.0001"), rounding=ROUND_HALF_UP
                     )
-                else:
-                    unit_price = Decimal(item_in.unit_price or Decimal("0")).quantize(
+                elif item_in.unit_price is not None:
+                    raw_unit_price = Decimal(item_in.unit_price)
+                    if unit_scale == Decimal("1"):
+                        unit_price = raw_unit_price.quantize(
+                            Decimal("0.0001"), rounding=ROUND_HALF_UP
+                        )
+                        total_price = (qty_dec * unit_price).quantize(
+                            Decimal("0.01"), rounding=ROUND_HALF_UP
+                        )
+                    else:
+                        total_price = (orig_qty * raw_unit_price).quantize(
+                            Decimal("0.01"), rounding=ROUND_HALF_UP
+                        )
+                        unit_price = (raw_unit_price / unit_scale).quantize(
+                            Decimal("0.0001"), rounding=ROUND_HALF_UP
+                        )
+                elif item_in.quote_id is not None:
+                    # 关联有效报价且未手动覆盖价格：由后端权威按报价单基准单价计算总价
+                    quote = quote_map[int(item_in.quote_id)]
+                    unit_price = Decimal(quote.quote_price).quantize(
                         Decimal("0.0001"), rounding=ROUND_HALF_UP
                     )
                     total_price = (qty_dec * unit_price).quantize(
                         Decimal("0.01"), rounding=ROUND_HALF_UP
                     )
+                else:
+                    raise BusinessError("采购总价、采购单价或有效报价至少提供一项")
+
                 total += total_price
                 item = PurchaseOrderItem(
                     company_id=company_id,
@@ -292,20 +370,23 @@ class PurchaseService:
                 items.append(item)
 
             po.total_amount = total
+            audit_detail: dict[str, Any] = {
+                "purchase_no": po.purchase_no,
+                "supplier_id": po.supplier_id,
+                "warehouse_id": po.warehouse_id,
+                "total_amount": str(po.total_amount),
+                "shipping_fee": str(po.shipping_fee or Decimal("0.00")),
+                "item_count": len(items),
+            }
+            if unit_conversions_log:
+                audit_detail["unit_conversions"] = unit_conversions_log
             AuthService.record_audit(
                 company_id=company_id,
                 operator_id=employee_id,
                 module="purchase",
                 action="create",
                 biz_id=po.id,
-                detail={
-                    "purchase_no": po.purchase_no,
-                    "supplier_id": po.supplier_id,
-                    "warehouse_id": po.warehouse_id,
-                    "total_amount": str(po.total_amount),
-                    "shipping_fee": str(po.shipping_fee or Decimal("0.00")),
-                    "item_count": len(items),
-                },
+                detail=audit_detail,
             )
             db.session.commit()
         except Exception:
@@ -546,21 +627,39 @@ class PurchaseService:
         if po.status == PurchaseStatus.ALL_INBOUND.value:
             raise BusinessError("该采购单已全部入库，不能重复入库")
 
-        idem_key = (payload.idempotency_key or "").strip()
-        if idem_key:
-            from app.models.auth import AuditLog
-
-            dup_log = db.session.scalar(
-                select(AuditLog.id).where(
-                    AuditLog.company_id == company_id,
-                    AuditLog.module == "purchase",
-                    AuditLog.action == "receive",
-                    AuditLog.biz_id == str(po.id),
-                    AuditLog.detail_json.contains(f'"idempotency_key": "{idem_key}"'),
-                )
-            )
-            if dup_log is not None:
-                raise ConflictError(f"采购入库幂等键「{idem_key}」已处理，已拦截防重复入库")
+        normalized_weights: list[Decimal] = [
+            normalize_weight_to_kg(rec.weight, rec.weight_unit) for rec in payload.items
+        ]
+        explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
+        idem_biz_type = f"purchase_receive:{po.id}"
+        fingerprint_payload = {
+            "po_id": po.id,
+            "tracking_no": payload.tracking_no.strip(),
+            "biz_date": payload.biz_date.isoformat() if payload.biz_date else None,
+            "remark": payload.remark.strip(),
+            "items": [
+                {
+                    "purchase_item_id": rec.purchase_item_id,
+                    "inbound_qty": rec.inbound_qty,
+                    "batch_no": (rec.batch_no or "").strip(),
+                    "goods_name": rec.goods_name.strip(),
+                    "spec": rec.spec.strip(),
+                    "weight_kg": w_kg,
+                    "production_date": rec.production_date.isoformat() if rec.production_date else None,
+                    "expire_date": rec.expire_date.isoformat() if rec.expire_date else None,
+                }
+                for rec, w_kg in zip(payload.items, normalized_weights)
+            ],
+        }
+        idem_key, dup_idem_id, is_explicit_idem = IdempotencyService.check_key(
+            company_id=company_id,
+            biz_type=idem_biz_type,
+            explicit_key=explicit_idem_key,
+            fingerprint_payload=fingerprint_payload,
+            conflict_label="采购入库",
+        )
+        if dup_idem_id is not None:
+            raise ConflictError(f"采购入库幂等键「{idem_key}」已处理，已拦截防重复入库")
 
         item_stmt = select(PurchaseOrderItem).where(
             PurchaseOrderItem.purchase_id == po.id,
@@ -575,7 +674,7 @@ class PurchaseService:
         inbound_no = ""
         # 采购运费按货款金额比例摊入批次成本；若为 0 元赠品采购单，按数量比例分摊确保运费不丢失
         goods_total = sum(
-            (Decimal(i.quantity or 0) * Decimal(i.unit_price or 0) for i in po_items.values()),
+            (Decimal(i.total_price or Decimal("0.00")) for i in po_items.values()),
             Decimal("0.00"),
         )
         qty_total = sum(
@@ -583,8 +682,17 @@ class PurchaseService:
             Decimal("0.0000"),
         )
         freight_total = Decimal(po.shipping_fee or Decimal("0.00"))
-        freight_allocated = Decimal("0.00")
+        freight_allocated = Decimal("0.0000")
         try:
+            IdempotencyService.record_key(
+                company_id=company_id,
+                biz_type=idem_biz_type,
+                effective_key=idem_key,
+                biz_id=po.id,
+                is_explicit=is_explicit_idem,
+                conflict_label="采购入库幂等键",
+            )
+
             inbound_no = self.inventory_service.next_inbound_no(
                 company_id=company_id,
                 inbound_type=InboundType.CG,
@@ -592,7 +700,7 @@ class PurchaseService:
                 biz_date=payload.biz_date,
                 commit=False,
             )
-            for rec in payload.items:
+            for rec, weight_kg in zip(payload.items, normalized_weights):
                 po_item = po_items.get(rec.purchase_item_id)
                 if po_item is None:
                     raise NotFoundError(f"采购明细 {rec.purchase_item_id} 不存在")
@@ -601,21 +709,25 @@ class PurchaseService:
                     raise BusinessError(f"SKU({po_item.sku_id}) 入库数量超出采购数量")
                 po_item.inbound_qty = new_inbound
 
-                unit_cost = Decimal(po_item.unit_price)
+                base_unit_cost = Decimal(po_item.unit_price)
+                unit_cost = base_unit_cost
                 if freight_total > 0 and Decimal(rec.inbound_qty) > 0:
                     if goods_total > 0:
-                        share = (
-                            freight_total
-                            * (Decimal(rec.inbound_qty) * unit_cost / goods_total)
-                        ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                        # 高精度直算单位运费摊销，避免两次中间 quantize 引入舍入误差
+                        unit_freight = freight_total * base_unit_cost / goods_total
+                        share = (unit_freight * Decimal(rec.inbound_qty)).quantize(
+                            Decimal("0.0001"), rounding=ROUND_HALF_UP
+                        )
                     elif qty_total > 0:
-                        share = (
-                            freight_total * (Decimal(rec.inbound_qty) / qty_total)
-                        ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                        unit_freight = freight_total / qty_total
+                        share = (unit_freight * Decimal(rec.inbound_qty)).quantize(
+                            Decimal("0.0001"), rounding=ROUND_HALF_UP
+                        )
                     else:
+                        unit_freight = Decimal("0.0000")
                         share = Decimal("0.0000")
                     freight_allocated += share
-                    unit_cost = (unit_cost + share / Decimal(rec.inbound_qty)).quantize(
+                    unit_cost = (base_unit_cost + unit_freight).quantize(
                         Decimal("0.0001"), rounding=ROUND_HALF_UP
                     )
 
@@ -635,7 +747,8 @@ class PurchaseService:
                         tracking_no=payload.tracking_no,
                         goods_name=rec.goods_name,
                         spec=rec.spec,
-                        weight=rec.weight,
+                        weight=weight_kg,
+                        weight_unit="kg",
                         production_date=rec.production_date,
                         expire_date=rec.expire_date,
                         biz_date=payload.biz_date,

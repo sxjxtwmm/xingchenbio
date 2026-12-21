@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from flask import Blueprint, g, request
 from sqlalchemy import select
 
 from app.core.constants import DELETED_AT_ZERO
-from app.core.context import get_company_id, get_employee_id
+from app.core.context import RequestContext, get_company_id, get_context, get_employee_id
 from app.core.decorators import require_auth, require_perm, validate_body, validate_query
 from app.core.exceptions import NotFoundError
 from app.core.response import ok
@@ -28,6 +30,28 @@ from app.services.inventory_service import InventoryService
 bp = Blueprint("inventory", __name__, url_prefix="/inventory")
 _service = InventoryService()
 _repo = InventoryRepository()
+
+_SUPPLIER_SOURCE_PERMS = (
+    "supplier:read",
+    "supplier:write",
+    "purchase:read",
+    "purchase:write",
+    "purchase:receive",
+    "inventory:write",
+    "finance:read",
+    "finance:write",
+)
+
+
+def _mask_supplier_source(row: dict[str, Any], ctx: RequestContext) -> dict[str, Any]:
+    """销售人员可查看底价(purchase_price)，但对无供应商/采购权限角色隐藏供应商及采购来源 ID。"""
+    if ctx.is_super_admin or any(ctx.has_permission(p) for p in _SUPPLIER_SOURCE_PERMS):
+        return row
+    masked = dict(row)
+    masked["supplier_id"] = None
+    masked["purchase_order_id"] = None
+    masked["purchase_item_id"] = None
+    return masked
 
 
 @bp.get("/inbound-no/preview")
@@ -156,6 +180,7 @@ def scrap_batch():
         batch_id=body.batch_id,
         qty=body.qty,
         reason=body.reason,
+        from_locked=body.from_locked,
         operator_id=get_employee_id(),
     )
     return ok(data)
@@ -166,6 +191,8 @@ def scrap_batch():
 def list_batches():
     warehouse_id = request.args.get("warehouse_id", type=int)
     sku_id = request.args.get("sku_id", type=int)
+    limit = request.args.get("limit", default=500, type=int)
+    safe_limit = min(max(limit or 500, 1), 2000)
     stmt = select(InventoryBatch).where(
         InventoryBatch.company_id == get_company_id(),
         InventoryBatch.deleted_at == DELETED_AT_ZERO,
@@ -174,8 +201,11 @@ def list_batches():
         stmt = stmt.where(InventoryBatch.warehouse_id == warehouse_id)
     if sku_id is not None:
         stmt = stmt.where(InventoryBatch.sku_id == sku_id)
-    rows = db.session.scalars(stmt.order_by(InventoryBatch.expire_date.asc())).all()
-    return ok([r.to_dict() for r in rows])
+    rows = db.session.scalars(
+        stmt.order_by(InventoryBatch.expire_date.asc(), InventoryBatch.id.asc()).limit(safe_limit)
+    ).all()
+    ctx = get_context()
+    return ok([_mask_supplier_source(r.to_dict(), ctx) for r in rows])
 
 
 @bp.get("/batches/<int:batch_id>")
@@ -191,7 +221,7 @@ def get_batch_detail(batch_id: int):
         .order_by(InventoryLog.id.desc())
         .limit(50)
     ).all()
-    data = batch.to_dict()
+    data = _mask_supplier_source(batch.to_dict(), get_context())
     data["logs"] = [log.to_dict() for log in logs]
     return ok(data)
 
@@ -214,7 +244,8 @@ def expiry_alerts():
         warning_days=query.warning_days,
         warehouse_id=query.warehouse_id,
     )
-    return ok(data)
+    ctx = get_context()
+    return ok([_mask_supplier_source(row, ctx) for row in data])
 
 
 @bp.get("/logs")

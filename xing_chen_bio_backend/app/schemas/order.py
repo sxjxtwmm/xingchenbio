@@ -31,14 +31,18 @@ class OrderItemInput(AppSchema):
     sku_id: int
     quantity: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
     unit: str = Field(default="", max_length=20, description="数量单位，如 g / kg / ml / L，支持自由填写")
-    unit_price: Decimal | None = Field(default=None, ge=0)
+    unit_price: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=4)
     markup_amount: Decimal | None = Field(
         default=None,
+        max_digits=14,
+        decimal_places=4,
         description="加价金额（当未直接传 unit_price 时，系统自动按 实时成本快照 + 加价金额 计算成交单价）",
     )
     manual_cost_price: Decimal | None = Field(
         default=None,
         ge=0,
+        max_digits=14,
+        decimal_places=4,
         description="仅当系统暂无批次/报价/历史采购成本时，允许兜底录入成本快照",
     )
 
@@ -115,6 +119,12 @@ class OrderQuerySchema(PaginationQuery):
             raise ValueError("page_size 仅支持 10、20、50、100")
         return value
 
+    @model_validator(mode="after")
+    def _validate_date_range(self) -> OrderQuerySchema:
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError("开始日期不能晚于结束日期")
+        return self
+
 
 # --- Delivery ---
 
@@ -131,7 +141,7 @@ class DeliveryItemInput(AppSchema):
         decimal_places=4,
         description="本行折算抵扣订单行的数量（换规格/多对1发货时可选）",
     )
-    drop_ship_cost_price: Decimal = Field(default=Decimal("0.0000"), ge=0)
+    drop_ship_cost_price: Decimal = Field(default=Decimal("0.0000"), ge=0, max_digits=14, decimal_places=4)
     remark: str = ""
 
 
@@ -142,7 +152,7 @@ class DeliveryCreateSchema(AppSchema):
     supplier_id: int | None = None
     logistics_company: LogisticsCompany = Field(..., description="物流公司（必填）")
     tracking_no: str = ""
-    shipping_cost: Decimal = Field(..., ge=0, description="物流成本（必填）")
+    shipping_cost: Decimal = Field(..., ge=0, max_digits=14, decimal_places=2, description="物流成本（必填）")
     remark: str = ""
     mark_completed: bool = Field(
         default=False,
@@ -165,7 +175,7 @@ class DeliveryPackageInput(AppSchema):
     supplier_id: int | None = None
     logistics_company: LogisticsCompany = Field(..., description="物流公司（必填）")
     tracking_no: str = ""
-    shipping_cost: Decimal = Field(..., ge=0, description="物流成本（必填）")
+    shipping_cost: Decimal = Field(..., ge=0, max_digits=14, decimal_places=2, description="物流成本（必填）")
     remark: str = ""
     items: list[DeliveryItemInput] = Field(..., min_length=1)
 
@@ -272,6 +282,7 @@ class SampleOrderCreateSchema(AppSchema):
 
 class SampleStatusUpdateSchema(AppSchema):
     status: SampleStatus
+    warehouse_id: int | None = Field(default=None, ge=1, description="寄出时补录出库仓库ID")
     logistics_company: str | None = None
     tracking_no: str | None = None
     remark: str | None = None
@@ -289,9 +300,10 @@ class SampleQuerySchema(PaginationQuery):
 
 class PaymentCreateSchema(AppSchema):
     order_id: int
-    pay_amount: Decimal = Field(..., ge=Decimal("0.01"))
+    pay_amount: Decimal = Field(..., ge=Decimal("0.01"), le=Decimal("999999999999.99"))
     pay_method: str = "bank_transfer"
-    third_party_no: str = ""
+    third_party_no: str = Field(default="", max_length=64)
+    idempotency_key: str = Field(default="", max_length=64)
     remark: str = ""
 
     @field_validator("pay_amount")
@@ -311,9 +323,10 @@ class PaymentQuerySchema(PaginationQuery):
 class RefundCreateSchema(AppSchema):
     order_id: int
     return_id: int | None = None
-    refund_amount: Decimal = Field(..., ge=Decimal("0.01"))
+    refund_amount: Decimal = Field(..., ge=Decimal("0.01"), le=Decimal("999999999999.99"))
     refund_method: str = "bank_transfer"
-    third_party_no: str = ""
+    third_party_no: str = Field(default="", max_length=64)
+    idempotency_key: str = Field(default="", max_length=64)
     remark: str = ""
 
     @field_validator("refund_amount")
@@ -333,9 +346,9 @@ class RefundQuerySchema(PaginationQuery):
 
 class BrushCostCreateSchema(AppSchema):
     order_id: int
-    principal_amount: Decimal = Field(default=Decimal("0.00"), ge=0)
-    commission_amount: Decimal = Field(default=Decimal("0.00"), ge=0)
-    shipping_cost: Decimal = Field(default=Decimal("0.00"), ge=0)
+    principal_amount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=14, decimal_places=2)
+    commission_amount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=14, decimal_places=2)
+    shipping_cost: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=14, decimal_places=2)
     pay_status: int = Field(default=0, ge=0, le=1)
     remark: str = ""
 
@@ -362,9 +375,15 @@ class MonthlyStatementQuerySchema(PaginationQuery):
 
 
 class MonthlyStatementSettleSchema(AppSchema):
-    pay_amount: Decimal = Field(..., ge=Decimal("0.01"), description="本次打款金额")
+    pay_amount: Decimal = Field(
+        ...,
+        ge=Decimal("0.01"),
+        le=Decimal("999999999999.99"),
+        description="本次打款金额",
+    )
     pay_method: str = Field(default="bank_transfer", max_length=20)
     third_party_no: str = Field(default="", max_length=64)
+    idempotency_key: str = Field(default="", max_length=64)
     remark: str = Field(default="", max_length=255)
 
     @field_validator("pay_amount")

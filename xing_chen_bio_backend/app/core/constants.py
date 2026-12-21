@@ -104,6 +104,7 @@ class QualityStatus(IntEnum):
     GOOD_RESTOCK = 1  # 良品回库
     DEFECT_QUARANTINE = 2  # 次品隔离
     SCRAP = 3  # 报损销毁
+    EXPIRED_QUARANTINE = 4  # 过期隔离（原批次已过期，不可售）
 
 
 class SampleStatus(StrEnum):
@@ -141,6 +142,9 @@ class RefundStatus(StrEnum):
     PROCESSING = "PROCESSING"
     SUCCESS = "SUCCESS"
     FAIL = "FAIL"
+
+
+CREDIT_MEMO_METHOD = "credit_memo"  # 月结挂账退货自动应收冲减（贷项调整）
 
 
 class CustomerType(IntEnum):
@@ -211,6 +215,7 @@ class DocPrefix(StrEnum):
     SAMPLE = "SMP"
     PAYMENT = "PAY"
     REFUND = "REF"
+    CREDIT_MEMO = "CM"
     STATEMENT = "ST"
     QUOTE = "QT"
     BATCH = "BAT"

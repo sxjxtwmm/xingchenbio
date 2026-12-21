@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import json
 from typing import Any
 
@@ -11,6 +11,7 @@ from flask import has_request_context
 from sqlalchemy import Select, delete, func, or_, select
 
 from app.core.constants import (
+    CREDIT_MEMO_METHOD,
     DELETED_AT_ZERO,
     GLOBAL_COMPANY_ID,
     ContactRelType,
@@ -442,7 +443,8 @@ class CustomerService:
         order_ids = [int(r[0]) for r in order_rows]
 
         paid_map: dict[int, Decimal] = {}
-        refund_map: dict[int, Decimal] = {}
+        cash_refund_map: dict[int, Decimal] = {}
+        credit_memo_map: dict[int, Decimal] = {}
         if order_ids:
             paid_map = {
                 int(oid): Decimal(amt or Decimal("0.00"))
@@ -456,18 +458,21 @@ class CustomerService:
                     .group_by(OrderPayment.order_id)
                 ).all()
             }
-            refund_map = {
-                int(oid): Decimal(amt or Decimal("0.00"))
-                for oid, amt in db.session.execute(
-                    select(Refund.order_id, func.sum(Refund.refund_amount))
-                    .where(
-                        Refund.company_id == company_id,
-                        Refund.order_id.in_(order_ids),
-                        Refund.status == RefundStatus.SUCCESS.value,
-                    )
-                    .group_by(Refund.order_id)
-                ).all()
-            }
+            for oid, method, amt in db.session.execute(
+                select(Refund.order_id, Refund.refund_method, func.sum(Refund.refund_amount))
+                .where(
+                    Refund.company_id == company_id,
+                    Refund.order_id.in_(order_ids),
+                    Refund.status == RefundStatus.SUCCESS.value,
+                )
+                .group_by(Refund.order_id, Refund.refund_method)
+            ).all():
+                oid_i = int(oid)
+                dec_amt = Decimal(amt or Decimal("0.00"))
+                if (method or "").strip().lower() == CREDIT_MEMO_METHOD:
+                    credit_memo_map[oid_i] = credit_memo_map.get(oid_i, Decimal("0.00")) + dec_amt
+                else:
+                    cash_refund_map[oid_i] = cash_refund_map.get(oid_i, Decimal("0.00")) + dec_amt
 
         today = today_cn()
         unpaid_by_cust: dict[int, Decimal] = {cid: Decimal("0.00") for cid in customer_ids}
@@ -476,12 +481,13 @@ class CustomerService:
 
         for oid, cid, pay_amount, due_date, _stype in order_rows:
             oid_i, cid_i = int(oid), int(cid)
-            refund_amt = refund_map.get(oid_i, Decimal("0.00"))
+            cash_ref = cash_refund_map.get(oid_i, Decimal("0.00"))
+            all_ref = cash_ref + credit_memo_map.get(oid_i, Decimal("0.00"))
             receivable = max(
-                Decimal(pay_amount or Decimal("0.00")) - refund_amt,
+                Decimal(pay_amount or Decimal("0.00")) - all_ref,
                 Decimal("0.00"),
             )
-            net_paid = max(paid_map.get(oid_i, Decimal("0.00")) - refund_amt, Decimal("0.00"))
+            net_paid = max(paid_map.get(oid_i, Decimal("0.00")) - cash_ref, Decimal("0.00"))
             unpaid = max(receivable - net_paid, Decimal("0.00"))
             if unpaid > Decimal("0.00"):
                 unpaid_by_cust[cid_i] += unpaid
@@ -491,11 +497,19 @@ class CustomerService:
 
         result: dict[int, dict[str, Any]] = {}
         for c in customers:
-            limit = Decimal(c.credit_limit or Decimal("0.00")).quantize(Decimal("0.01"))
-            unpaid = unpaid_by_cust[c.id].quantize(Decimal("0.01"))
-            overdue = overdue_by_cust[c.id].quantize(Decimal("0.01"))
+            limit = Decimal(c.credit_limit or Decimal("0.00")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            unpaid = unpaid_by_cust[c.id].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            overdue = overdue_by_cust[c.id].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             overdue_cnt = overdue_cnt_by_cust[c.id]
-            avail = max(limit - unpaid, Decimal("0.00")).quantize(Decimal("0.01")) if limit > 0 else None
+            avail = (
+                max(limit - unpaid, Decimal("0.00")).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                if limit > 0
+                else None
+            )
             result[c.id] = {
                 "customer_id": c.id,
                 "customer_name": c.customer_name,

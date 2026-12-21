@@ -331,11 +331,21 @@
               </el-button>
             </template>
           </el-table-column>
-          <el-table-column label="实时底价" width="115" align="right">
+          <el-table-column label="实时底价" width="135" align="right">
             <template #default="{ row }">
-              <span style="color: var(--xc-positive); font-weight: 600">{{ formatMoney(row.cost_preview) }}</span>
+              <span style="color: var(--xc-positive); font-weight: 600">
+                ¥{{ scaledCostPreview(row).toFixed(4) }}
+              </span>
+              <span v-if="row.unit || row.base_unit" style="font-size: 11px; color: var(--xc-text-muted)">
+                /{{ row.unit || row.base_unit }}
+              </span>
               <div style="font-size: 11px; color: var(--xc-text-muted)">
-                {{ COST_SOURCE_LABEL[row.cost_source] || row.cost_source || "暂无底价" }}
+                <template v-if="row.base_unit && row.unit && !isSameUnit(row.unit, row.base_unit)">
+                  基准 ¥{{ Number(row.cost_preview || 0).toFixed(2) }}/{{ row.base_unit }}
+                </template>
+                <template v-else>
+                  {{ COST_SOURCE_LABEL[row.cost_source] || row.cost_source || "暂无底价" }}
+                </template>
               </div>
             </template>
           </el-table-column>
@@ -345,31 +355,32 @@
                 v-model:quantity="row.quantity"
                 v-model:unit="row.unit"
                 :step="1"
+                @update:unit="onLineUnitChange(row)"
               />
             </template>
           </el-table-column>
-          <el-table-column label="加价 (+¥)" width="115">
+          <el-table-column label="加价 (+¥)" width="120">
             <template #default="{ row }">
               <el-input-number
                 v-model="row.markup_amount"
                 :step="10"
-                :precision="2"
+                :precision="4"
                 size="small"
                 controls-position="right"
-                style="width: 95px"
+                style="width: 100px"
                 @change="onMarkupChange(row)"
               />
             </template>
           </el-table-column>
-          <el-table-column label="成交单价 (¥)" width="125">
+          <el-table-column label="成交单价 (¥)" width="130">
             <template #default="{ row }">
               <el-input-number
                 v-model="row.unit_price"
                 :min="0"
-                :precision="2"
+                :precision="4"
                 size="small"
                 controls-position="right"
-                style="width: 105px"
+                style="width: 110px"
                 @change="onUnitPriceChange(row)"
               />
             </template>
@@ -379,8 +390,8 @@
               <span :style="{ color: lineProfit(row) < 0 ? 'var(--xc-negative)' : 'var(--xc-positive)', fontWeight: 600 }">
                 {{ formatMoney(lineProfit(row)) }}
               </span>
-              <div v-if="row.unit_price < row.cost_preview" style="font-size: 11px; color: var(--xc-negative)">
-                低于成本价
+              <div v-if="row.unit_price < scaledCostPreview(row) - 1e-6" style="font-size: 11px; color: var(--xc-negative)">
+                低于成本价（仅管理员/财务可放行）
               </div>
             </template>
           </el-table-column>
@@ -619,10 +630,18 @@
                     总可用 {{ formatQty(skuById(row.sku_id)?.available_qty ?? 0) }}{{ row.base_unit }}
                   </span>
                   <span
-                    v-if="row.unit && row.base_unit && row.unit.toLowerCase() !== row.base_unit.toLowerCase()"
-                    style="color: var(--xc-text-muted); margin-left: 6px"
+                    v-if="row.unit && row.base_unit && !isSameUnit(row.unit, row.base_unit)"
+                    :style="{
+                      color: convertShipRowToBase(row) === null ? 'var(--xc-negative)' : 'var(--xc-text-muted)',
+                      marginLeft: '6px',
+                    }"
                   >
-                    · 折合扣库 {{ formatQty(convertQtyToBaseUnit(row.ship_qty, row.unit, row.base_unit)) }}{{ row.base_unit }}
+                    <template v-if="convertShipRowToBase(row) !== null">
+                      · 折合扣库 {{ formatQty(convertShipRowToBase(row)) }}{{ row.base_unit }}
+                    </template>
+                    <template v-else>
+                      · 单位与 {{ row.base_unit }} 无法自动换算
+                    </template>
                   </span>
                 </div>
               </template>
@@ -700,7 +719,7 @@
                 :type="summary.left < -1e-6 ? 'danger' : summary.left <= 1e-6 ? 'success' : 'warning'"
                 size="small"
               >
-                {{ summary.label }}：待发 {{ formatQty(summary.remaining_qty) }}{{ summary.base_unit }} · 本次分配
+                {{ summary.label }}：待发 {{ formatQty(summary.remaining_qty) }}{{ summary.order_unit || summary.base_unit }} · 本次分配
                 {{ formatQty(summary.allocated) }} ·
                 {{
                   summary.left < -1e-6
@@ -847,8 +866,8 @@
                   </span>
                 </template>
               </el-table-column>
-              <el-table-column label="订单未发" width="85" align="right">
-                <template #default="{ row }">{{ formatQty(row.remaining_qty) }}{{ row.base_unit }}</template>
+              <el-table-column label="订单未发" width="95" align="right">
+                <template #default="{ row }">{{ formatQty(row.remaining_qty) }}{{ row.order_unit || row.base_unit }}</template>
               </el-table-column>
               <el-table-column v-if="pkg.delivery_type === 'SELF'" label="所选仓库可用" width="115" align="right">
                 <template #default="{ row }">
@@ -1006,9 +1025,9 @@
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="成本快照" width="115" align="right">
+          <el-table-column label="成本快照" width="135" align="right">
             <template #default="{ row }">
-              {{ formatMoney(row.cost_price_snapshot) }}
+              {{ formatMoney(row.cost_price_snapshot) }}<span v-if="row.base_unit" style="font-size: 11px; color: var(--xc-text-muted)">/{{ row.base_unit }}</span>
               <el-tag size="small" type="info" style="margin-left: 4px">{{ row.cost_source || "-" }}</el-tag>
             </template>
           </el-table-column>
@@ -1078,8 +1097,8 @@
                 </span>
               </template>
             </el-table-column>
-            <el-table-column label="本批数量" width="100" align="right">
-              <template #default="{ row }">{{ formatQty(row.quantity) }}{{ row.base_unit || "" }}</template>
+            <el-table-column label="本批数量" width="105" align="right">
+              <template #default="{ row }">{{ formatQty(row.quantity) }} {{ row.unit || row.base_unit || "" }}</template>
             </el-table-column>
             <el-table-column :label="dn.delivery_type === 'DROP_SHIP' ? '代发单价' : '扣减批次'" min-width="135">
               <template #default="{ row }">
@@ -1155,6 +1174,7 @@ import {
   type LogisticsCompany,
 } from "@/utils/format";
 import { confirmAction } from "@/utils/confirm";
+import { isSameUnit, skuUnitScaleFactor, trySkuUnitConvert } from "@/utils/unit";
 import AddressInput from "@/components/AddressInput.vue";
 import CustomerPicker from "@/components/CustomerPicker.vue";
 import SkuPickerDialog from "@/components/SkuPickerDialog.vue";
@@ -1164,10 +1184,15 @@ interface OrderLineDraft {
   sku_id: number | undefined;
   cost_preview: number;
   cost_source: string;
+  base_unit: string;
+  aux_unit: string;
+  unit_conversion: number;
   quantity: number;
   unit: string;
+  prev_unit: string;
   markup_amount: number;
   unit_price: number;
+  pricing_mode: "markup" | "unit_price";
 }
 
 const appStore = useAppStore();
@@ -1208,10 +1233,15 @@ function makeEmptyLine(): OrderLineDraft {
     sku_id: undefined,
     cost_preview: 0,
     cost_source: "",
+    base_unit: "kg",
+    aux_unit: "",
+    unit_conversion: 1,
     quantity: 1,
     unit: "kg",
+    prev_unit: "kg",
     markup_amount: 50,
     unit_price: 50,
+    pricing_mode: "markup",
   };
 }
 
@@ -1338,8 +1368,22 @@ const orderTotalProfit = computed(() =>
   orderForm.items.reduce((acc, it) => acc + lineProfit(it), 0),
 );
 
+function scaledCostPreview(row: OrderLineDraft): number {
+  const baseCost = Number(row.cost_preview || 0);
+  if (!row.base_unit || !row.unit || isSameUnit(row.unit, row.base_unit)) {
+    return baseCost;
+  }
+  const factor = skuUnitScaleFactor(row.unit, row.base_unit, {
+    base_unit: row.base_unit,
+    aux_unit: row.aux_unit,
+    unit_conversion: row.unit_conversion,
+  });
+  if (factor === null) return baseCost;
+  return Number((baseCost * factor).toFixed(4));
+}
+
 function lineProfit(row: OrderLineDraft): number {
-  return (Number(row.unit_price || 0) - Number(row.cost_preview || 0)) * Number(row.quantity || 0);
+  return (Number(row.unit_price || 0) - scaledCostPreview(row)) * Number(row.quantity || 0);
 }
 
 const COST_SOURCE_LABEL: Record<string, string> = {
@@ -1423,15 +1467,39 @@ function onSkuChange(row: OrderLineDraft) {
   const found = skuCatalog.value.find((c) => c.sku_id === row.sku_id);
   row.cost_preview = found ? Number(found.cost_price) : 0;
   row.cost_source = found ? found.cost_source : "NONE";
-  row.unit_price = Number((row.cost_preview + Number(row.markup_amount || 0)).toFixed(2));
+  row.base_unit = found?.base_unit || "kg";
+  row.aux_unit = found?.aux_unit || "";
+  row.unit_conversion = Number(found?.unit_conversion || 1) || 1;
+  row.unit = row.base_unit;
+  row.prev_unit = row.base_unit;
+  row.pricing_mode = row.cost_source !== "NONE" ? "markup" : "unit_price";
+  row.unit_price = Number((scaledCostPreview(row) + Number(row.markup_amount || 0)).toFixed(4));
+}
+
+function onLineUnitChange(row: OrderLineDraft) {
+  const scaled = scaledCostPreview(row);
+  if (row.prev_unit && row.unit && !isSameUnit(row.unit, row.prev_unit)) {
+    const deltaFactor = skuUnitScaleFactor(row.unit, row.prev_unit, {
+      base_unit: row.base_unit,
+      aux_unit: row.aux_unit,
+      unit_conversion: row.unit_conversion,
+    });
+    if (deltaFactor !== null && deltaFactor > 0) {
+      row.markup_amount = Number((Number(row.markup_amount || 0) * deltaFactor).toFixed(4));
+    }
+  }
+  row.prev_unit = row.unit || row.base_unit;
+  row.unit_price = Number((scaled + Number(row.markup_amount || 0)).toFixed(4));
 }
 
 function onMarkupChange(row: OrderLineDraft) {
-  row.unit_price = Number((row.cost_preview + Number(row.markup_amount || 0)).toFixed(2));
+  row.pricing_mode = row.cost_source !== "NONE" ? "markup" : "unit_price";
+  row.unit_price = Number((scaledCostPreview(row) + Number(row.markup_amount || 0)).toFixed(4));
 }
 
 function onUnitPriceChange(row: OrderLineDraft) {
-  row.markup_amount = Number((Number(row.unit_price || 0) - row.cost_preview).toFixed(2));
+  row.pricing_mode = "unit_price";
+  row.markup_amount = Number((Number(row.unit_price || 0) - scaledCostPreview(row)).toFixed(4));
 }
 
 async function openCreateDialog() {
@@ -1470,6 +1538,8 @@ interface ShipItemDraft {
   product_name: string;
   package_size: string;
   base_unit: string;
+  aux_unit: string;
+  unit_conversion: number;
   unit: string;
   order_qty: number;
   shipped_qty: number;
@@ -1502,6 +1572,8 @@ function onShipSkuPickerConfirm(picked: SkuCostItem[]) {
   row.product_name = s.product_name || "";
   row.package_size = s.package_size || "";
   row.base_unit = s.base_unit || "";
+  row.aux_unit = s.aux_unit || "";
+  row.unit_conversion = Number(s.unit_conversion || 1) || 1;
   if (!row.unit) row.unit = s.base_unit || "kg";
 }
 
@@ -1536,6 +1608,8 @@ function addShipCustomRow(orderItemId?: number) {
     product_name: firstOi.product_name || "",
     package_size: firstOi.package_size || "",
     base_unit: firstOi.base_unit || "",
+    aux_unit: firstOi.aux_unit || "",
+    unit_conversion: Number(firstOi.unit_conversion || 1) || 1,
     unit: firstOi.unit || firstOi.base_unit || "kg",
     order_qty: orderQty,
     shipped_qty: shippedQty,
@@ -1610,6 +1684,7 @@ const splitAllocationSummary = computed(() => {
     return {
       order_item_id: base.order_item_id,
       label: base.product_name || base.sku_code || `SKU #${base.sku_id}`,
+      order_unit: base.order_unit,
       base_unit: base.base_unit,
       remaining_qty: base.remaining_qty,
       allocated,
@@ -1645,34 +1720,29 @@ function buildSkuGoodsLabel(it: ShipItemDraft): string {
   return it.package_size ? `${name}(${it.package_size})` : name;
 }
 
-function convertQtyToBaseUnit(qty: number, fromUnit?: string, toUnit?: string): number {
-  const n = Number(qty || 0);
+function convertShipRowToBase(row: ShipItemDraft): number | null {
+  const n = Number(row.ship_qty || 0);
   if (!Number.isFinite(n) || n <= 0) return 0;
-  const f = (fromUnit || "").trim().toLowerCase();
-  const t = (toUnit || "").trim().toLowerCase();
-  if (!f || !t || f === t) return n;
-  const weightToG: Record<string, number> = { mg: 0.001, g: 1, kg: 1000, t: 1000000, 吨: 1000000 };
-  const volToMl: Record<string, number> = { ml: 1, l: 1000 };
-  if (f in weightToG && t in weightToG) {
-    return Number(((n * weightToG[f]) / weightToG[t]).toFixed(4));
-  }
-  if (f in volToMl && t in volToMl) {
-    return Number(((n * volToMl[f]) / volToMl[t]).toFixed(4));
-  }
-  return n;
+  return trySkuUnitConvert(n, row.unit, row.base_unit, {
+    base_unit: row.base_unit,
+    aux_unit: row.aux_unit,
+    unit_conversion: row.unit_conversion,
+  });
 }
 
 const singleShipShortages = computed<StockShortageNotice[]>(() => {
   if (shipForm.ship_mode === "SPLIT" || shipForm.delivery_type !== "SELF" || !shipForm.warehouse_id) {
     return [];
   }
+  if (!shipOrderMeta.value?.warehouse_stock_map) return [];
   const whId = shipForm.warehouse_id;
   const whName = appStore.warehouseName(whId);
   const neededBySku = new Map<number, { qty: number; sample: ShipItemDraft }>();
   for (const it of shipForm.items) {
     const rawQ = Number(it.ship_qty || 0);
-    if (rawQ <= 0 || !hasWarehouseStockHint(whId, it.sku_id)) continue;
-    const q = convertQtyToBaseUnit(rawQ, it.unit, it.base_unit);
+    if (rawQ <= 0) continue;
+    const conv = convertShipRowToBase(it);
+    const q = conv !== null ? conv : rawQ;
     const prev = neededBySku.get(it.sku_id);
     if (prev) {
       prev.qty = Number((prev.qty + q).toFixed(4));
@@ -1725,10 +1795,22 @@ function fillAvailableOnly() {
     if (!availLeftBySku.has(it.sku_id)) {
       availLeftBySku.set(it.sku_id, getWarehouseAvailableQty(shipForm.warehouse_id, it.sku_id));
     }
-    const availLeft = availLeftBySku.get(it.sku_id) || 0;
-    const take = Math.max(Math.min(it.remaining_qty, availLeft), 0);
+    const availLeftBase = availLeftBySku.get(it.sku_id) || 0;
+    const availInShipUnit =
+      trySkuUnitConvert(availLeftBase, it.base_unit, it.unit, {
+        base_unit: it.base_unit,
+        aux_unit: it.aux_unit,
+        unit_conversion: it.unit_conversion,
+      }) ?? availLeftBase;
+    const take = Math.max(Math.min(it.remaining_qty, availInShipUnit), 0);
     it.ship_qty = Number(take.toFixed(4));
-    availLeftBySku.set(it.sku_id, Math.max(Number((availLeft - take).toFixed(4)), 0));
+    const takeBase =
+      trySkuUnitConvert(it.ship_qty, it.unit, it.base_unit, {
+        base_unit: it.base_unit,
+        aux_unit: it.aux_unit,
+        unit_conversion: it.unit_conversion,
+      }) ?? it.ship_qty;
+    availLeftBySku.set(it.sku_id, Math.max(Number((availLeftBase - takeBase).toFixed(4)), 0));
     if (it.ship_qty > 0) filledLines += 1;
   }
   if (filledLines > 0) {
@@ -1750,8 +1832,10 @@ const splitShipShortages = computed<StockShortageNotice[]>(() => {
   for (const pkg of splitPackages.value) {
     if (pkg.delivery_type !== "SELF" || !pkg.warehouse_id) continue;
     for (const it of pkg.items) {
-      const q = Number(it.ship_qty || 0);
-      if (q <= 0) continue;
+      const rawQ = Number(it.ship_qty || 0);
+      if (rawQ <= 0) continue;
+      const conv = convertShipRowToBase(it);
+      const q = conv !== null ? conv : rawQ;
       const key = `${pkg.warehouse_id}-${it.sku_id}`;
       const prev = neededByWhSku.get(key);
       if (prev) {
@@ -1843,12 +1927,13 @@ function fillAvailableIntoPackage(pkgIdx: number) {
     return;
   }
   const whId = pkg.warehouse_id;
-  // 先扣除其他同仓包裹已占用的现货，再把剩余现货分配给本包裹
+  // 先扣除其他同仓包裹已占用的现货（统一折合为基准单位），再把剩余现货分配给本包裹
   const usedInSameWhBySku = new Map<number, number>();
   splitPackages.value.forEach((other, oIdx) => {
     if (oIdx === pkgIdx || other.delivery_type !== "SELF" || other.warehouse_id !== whId) return;
     for (const x of other.items) {
-      usedInSameWhBySku.set(x.sku_id, (usedInSameWhBySku.get(x.sku_id) || 0) + Number(x.ship_qty || 0));
+      const usedBase = convertShipRowToBase(x) ?? Number(x.ship_qty || 0);
+      usedInSameWhBySku.set(x.sku_id, (usedInSameWhBySku.get(x.sku_id) || 0) + usedBase);
     }
   });
   const availLeftBySku = new Map<number, number>();
@@ -1864,10 +1949,22 @@ function fillAvailableIntoPackage(pkgIdx: number) {
       const alreadyUsed = usedInSameWhBySku.get(item.sku_id) || 0;
       availLeftBySku.set(item.sku_id, Math.max(Number((totalAvail - alreadyUsed).toFixed(4)), 0));
     }
-    const availLeft = availLeftBySku.get(item.sku_id) || 0;
-    const take = Math.max(Math.min(orderLeft, availLeft), 0);
+    const availLeftBase = availLeftBySku.get(item.sku_id) || 0;
+    const availInShipUnit =
+      trySkuUnitConvert(availLeftBase, item.base_unit, item.unit, {
+        base_unit: item.base_unit,
+        aux_unit: item.aux_unit,
+        unit_conversion: item.unit_conversion,
+      }) ?? availLeftBase;
+    const take = Math.max(Math.min(orderLeft, availInShipUnit), 0);
     item.ship_qty = Number(take.toFixed(4));
-    availLeftBySku.set(item.sku_id, Math.max(Number((availLeft - take).toFixed(4)), 0));
+    const takeBase =
+      trySkuUnitConvert(item.ship_qty, item.unit, item.base_unit, {
+        base_unit: item.base_unit,
+        aux_unit: item.aux_unit,
+        unit_conversion: item.unit_conversion,
+      }) ?? item.ship_qty;
+    availLeftBySku.set(item.sku_id, Math.max(Number((availLeftBase - takeBase).toFixed(4)), 0));
   }
 }
 
@@ -1971,12 +2068,30 @@ async function submitOrder() {
   }
   const validItems = orderForm.items
     .filter((i) => i.sku_id)
-    .map((i) => ({
-      sku_id: i.sku_id,
-      quantity: i.quantity,
-      unit: (i.unit || "").trim(),
-      unit_price: i.unit_price,
-    }));
+    .map((i) => {
+      const unit = (i.unit || "").trim();
+      const canUseBackendMarkup =
+        i.pricing_mode === "markup" &&
+        i.cost_source !== "NONE" &&
+        skuUnitScaleFactor(unit || i.base_unit, i.base_unit, {
+          base_unit: i.base_unit,
+          aux_unit: i.aux_unit,
+          unit_conversion: i.unit_conversion,
+        }) !== null;
+      return canUseBackendMarkup
+        ? {
+            sku_id: i.sku_id,
+            quantity: i.quantity,
+            unit,
+            markup_amount: i.markup_amount,
+          }
+        : {
+            sku_id: i.sku_id,
+            quantity: i.quantity,
+            unit,
+            unit_price: i.unit_price,
+          };
+    });
   if (!validItems.length) {
     ElMessage.warning("请至少选择一个 SKU 商品");
     return;
@@ -2061,6 +2176,8 @@ async function openShip(row: OrderInfo) {
       product_name: it.product_name || "",
       package_size: it.package_size || "",
       base_unit: it.base_unit || "",
+      aux_unit: it.aux_unit || "",
+      unit_conversion: Number(it.unit_conversion || 1) || 1,
       unit: it.unit || it.base_unit || "kg",
       order_qty: orderQty,
       shipped_qty: shippedQty,
@@ -2182,7 +2299,9 @@ async function submitSplitShip() {
       .filter((it) => Number(it.ship_qty || 0) > 0)
       .map((it) => ({
         order_item_id: it.order_item_id,
+        sku_id: it.sku_id,
         quantity: it.ship_qty,
+        unit: (it.unit || "").trim(),
         drop_ship_cost_price: pkg.delivery_type === "DROP_SHIP" ? Number(it.drop_ship_cost_price || 0) : 0,
         remark: it.remark.trim(),
       }));

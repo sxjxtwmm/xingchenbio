@@ -112,7 +112,7 @@
       <el-table-column label="操作" width="235" fixed="right">
         <template #default="{ row }">
           <el-button
-            v-if="row.status !== 'SETTLED' && Number(row.unpaid_amount) > 0"
+            v-if="row.status !== 'DRAFT' && row.status !== 'SETTLED' && Number(row.unpaid_amount) > 0"
             v-perm="'finance:write'"
             link
             type="primary"
@@ -270,6 +270,14 @@
         <el-table :data="activeStatement.orders || []" size="small" stripe border>
           <el-table-column prop="order_no" label="订单号" min-width="150" class-name="mono" />
           <el-table-column prop="order_date" label="下单日期" width="100" class-name="mono" />
+          <el-table-column label="退款/冲减" width="105" align="right">
+            <template #default="{ row }">
+              <span>{{ formatMoney(row.refund_amount) }}</span>
+              <div v-if="Number(row.credit_memo_amount || 0) > 0" style="font-size: 11px; color: var(--xc-warning)">
+                含冲减 {{ formatMoney(row.credit_memo_amount) }}
+              </div>
+            </template>
+          </el-table-column>
           <el-table-column label="应收" width="95" align="right">
             <template #default="{ row }">{{ formatMoney(row.receivable_amount) }}</template>
           </el-table-column>
@@ -304,6 +312,7 @@ import { orderApi } from "@/api/order";
 import { useAppStore } from "@/stores/app";
 import type { MonthlyStatement } from "@/types/api";
 import { formatMoney } from "@/utils/format";
+import { authApi } from "@/api/auth";
 
 const emit = defineEmits<{ (e: "settled"): void }>();
 
@@ -351,6 +360,7 @@ const settleForm = reactive({
   pay_amount: 0,
   pay_method: "bank_transfer",
   third_party_no: "",
+  idempotency_key: "",
   remark: "",
 });
 
@@ -419,8 +429,17 @@ function openSettleDialog(row: MonthlyStatement) {
   settleForm.pay_amount = Number(row.unpaid_amount || 0);
   settleForm.pay_method = "bank_transfer";
   settleForm.third_party_no = "";
+  settleForm.idempotency_key = "";
   settleForm.remark = "";
   settleDialog.value = true;
+  authApi
+    .issueIdempotencyToken(`monthly_settle_${row.id}`)
+    .then((res) => {
+      if (settleDialog.value && settleTarget.value?.id === row.id) {
+        settleForm.idempotency_key = res.idempotency_key;
+      }
+    })
+    .catch(() => {});
 }
 
 async function submitSettle() {
@@ -431,10 +450,15 @@ async function submitSettle() {
   }
   settling.value = true;
   try {
+    if (!settleForm.idempotency_key) {
+      const tok = await authApi.issueIdempotencyToken(`monthly_settle_${settleTarget.value.id}`);
+      settleForm.idempotency_key = tok.idempotency_key;
+    }
     await orderApi.settleStatement(settleTarget.value.id, {
       pay_amount: settleForm.pay_amount,
       pay_method: settleForm.pay_method,
       third_party_no: settleForm.third_party_no.trim(),
+      idempotency_key: settleForm.idempotency_key,
       remark: settleForm.remark.trim(),
     });
     settleDialog.value = false;

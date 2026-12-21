@@ -10,10 +10,10 @@ Catalog listing uses batched IN-queries (constant 4 SQL queries total, zero N+1)
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 
 from app.core.constants import DELETED_AT_ZERO, GLOBAL_COMPANY_ID, PurchaseStatus
 from app.extensions import db
@@ -32,6 +32,7 @@ class CostSnapshot:
     cost_price: Decimal
     cost_source: str  # BATCH / QUOTE / PURCHASE / NONE
     available_qty: Decimal
+    is_tax_included: bool = True
 
 
 def resolve_sku_costs_batch(
@@ -75,20 +76,28 @@ def resolve_sku_costs_batch(
     for row in batch_rows:
         qty = Decimal(row["qty"] or Decimal("0.0000"))
         if qty > 0:
-            avg_cost = (Decimal(row["val"]) / qty).quantize(Decimal("0.0001"))
+            avg_cost = (Decimal(row["val"]) / qty).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP
+            )
             sid = int(row["sku_id"])
             resolved[sid] = CostSnapshot(
                 sku_id=sid,
                 cost_price=avg_cost,
                 cost_source="BATCH",
                 available_qty=qty,
+                is_tax_included=True,
             )
 
     remaining = [sid for sid in unique_ids if sid not in resolved]
     if remaining:
-        # 2. Latest active supplier quote per remaining SKU (1 SQL)
+        # 2. Latest active supplier quote per remaining SKU (tenant private quote prioritized over global)
+        tenant_priority = case((SupplierQuote.company_id == company_id, 0), else_=1)
         quote_rows = db.session.execute(
-            select(SupplierQuote.sku_id, SupplierQuote.quote_price)
+            select(
+                SupplierQuote.sku_id,
+                SupplierQuote.quote_price,
+                SupplierQuote.is_tax_included,
+            )
             .where(
                 SupplierQuote.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
                 SupplierQuote.sku_id.in_(remaining),
@@ -100,25 +109,32 @@ def resolve_sku_costs_batch(
             )
             .order_by(
                 SupplierQuote.sku_id.asc(),
+                tenant_priority.asc(),
                 SupplierQuote.quote_date.desc(),
                 SupplierQuote.id.desc(),
             )
         ).all()
-        for sid_raw, q_price in quote_rows:
+        for sid_raw, q_price, q_tax in quote_rows:
             sid = int(sid_raw)
             if sid not in resolved:
                 resolved[sid] = CostSnapshot(
                     sku_id=sid,
-                    cost_price=Decimal(q_price).quantize(Decimal("0.0001")),
+                    cost_price=Decimal(q_price).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP),
                     cost_source="QUOTE",
                     available_qty=Decimal("0.0000"),
+                    is_tax_included=bool(1 if q_tax is None else q_tax),
                 )
 
     remaining = [sid for sid in unique_ids if sid not in resolved]
     if remaining:
-        # 3. Latest historical purchase price per remaining SKU (excluding cancelled POs)
+        # 3. Latest historical purchase price per remaining SKU (including freight allocation, excluding cancelled POs)
         po_rows = db.session.execute(
-            select(PurchaseOrderItem.sku_id, PurchaseOrderItem.unit_price)
+            select(
+                PurchaseOrderItem.sku_id,
+                PurchaseOrderItem.unit_price,
+                PurchaseOrder.total_amount,
+                PurchaseOrder.shipping_fee,
+            )
             .join(PurchaseOrder, PurchaseOrder.id == PurchaseOrderItem.purchase_id)
             .where(
                 PurchaseOrderItem.company_id == company_id,
@@ -130,14 +146,20 @@ def resolve_sku_costs_batch(
             )
             .order_by(PurchaseOrderItem.sku_id.asc(), PurchaseOrderItem.id.desc())
         ).all()
-        for sid_raw, u_price in po_rows:
+        for sid_raw, u_price, po_total, po_ship in po_rows:
             sid = int(sid_raw)
             if sid not in resolved:
+                base_p = Decimal(u_price or Decimal("0.0000"))
+                po_tot_d = Decimal(po_total or Decimal("0.00"))
+                po_ship_d = Decimal(po_ship or Decimal("0.00"))
+                if po_ship_d > Decimal("0.00") and po_tot_d > Decimal("0.00") and base_p > Decimal("0.0000"):
+                    base_p = base_p * (Decimal("1") + po_ship_d / po_tot_d)
                 resolved[sid] = CostSnapshot(
                     sku_id=sid,
-                    cost_price=Decimal(u_price).quantize(Decimal("0.0001")),
+                    cost_price=base_p.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP),
                     cost_source="PURCHASE",
                     available_qty=Decimal("0.0000"),
+                    is_tax_included=True,
                 )
 
     for sid in unique_ids:
@@ -147,6 +169,7 @@ def resolve_sku_costs_batch(
                 cost_price=Decimal("0.0000"),
                 cost_source="NONE",
                 available_qty=Decimal("0.0000"),
+                is_tax_included=True,
             )
     return resolved
 
@@ -222,9 +245,12 @@ def list_sku_cost_catalog(
                 "test_method": sku.test_method or "",
                 "package_size": sku.package_size,
                 "base_unit": sku.base_unit,
+                "aux_unit": sku.aux_unit or "",
+                "unit_conversion": sku.unit_conversion,
                 "purity": sku.purity,
                 "cost_price": snap.cost_price,
                 "cost_source": snap.cost_source,
+                "is_tax_included": snap.is_tax_included,
                 "available_qty": snap.available_qty,
             }
         )

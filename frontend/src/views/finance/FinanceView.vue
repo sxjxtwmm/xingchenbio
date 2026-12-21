@@ -86,6 +86,16 @@
           <el-table-column label="退款金额" width="115" align="right" class-name="tabular">
             <template #default="{ row }">{{ formatMoney(row.refund_amount) }}</template>
           </el-table-column>
+          <el-table-column label="退款方式" width="130">
+            <template #default="{ row }">
+              <el-tag
+                size="small"
+                :type="(row.refund_method || '').toLowerCase() === 'credit_memo' ? 'warning' : 'info'"
+              >
+                {{ formatPayMethod(row.refund_method) }}
+              </el-tag>
+            </template>
+          </el-table-column>
           <el-table-column label="状态" width="95">
             <template #default="{ row }">
               <el-tag :type="REFUND_STATUS_MAP[row.status]?.type || 'info'" size="small">
@@ -198,7 +208,11 @@
           <el-select
             v-model="payForm.order_id"
             filterable
-            placeholder="搜索订单号或客户选择订单"
+            remote
+            reserve-keyword
+            :remote-method="(q: string) => searchOrderOptions(q, false)"
+            :loading="searchingOrders"
+            placeholder="输入订单号或客户名搜索订单"
             style="width: 100%"
             @change="onPayOrderChange"
           >
@@ -218,8 +232,11 @@
             <el-option v-for="m in PAY_METHOD_OPTIONS" :key="m.value" :label="m.label" :value="m.value" />
           </el-select>
         </el-form-item>
+        <el-form-item label="第三方流水号">
+          <el-input v-model="payForm.third_party_no" placeholder="选填，银行回单号 / 支付宝微信单号（防重复收款）" />
+        </el-form-item>
         <el-form-item label="备注">
-          <el-input v-model="payForm.remark" placeholder="选填，如流水号、打款人等" />
+          <el-input v-model="payForm.remark" placeholder="选填，如打款人、收款说明等" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -235,7 +252,11 @@
           <el-select
             v-model="refundForm.order_id"
             filterable
-            placeholder="搜索订单号或客户选择订单"
+            remote
+            reserve-keyword
+            :remote-method="(q: string) => searchOrderOptions(q, false)"
+            :loading="searchingOrders"
+            placeholder="输入订单号或客户名搜索订单"
             style="width: 100%"
             @change="onRefundOrderChange"
           >
@@ -266,6 +287,14 @@
         <el-form-item label="退款金额" required>
           <el-input-number v-model="refundForm.refund_amount" :min="0.01" :precision="2" style="width: 100%" />
         </el-form-item>
+        <el-form-item label="退款方式">
+          <el-select v-model="refundForm.refund_method" style="width: 100%">
+            <el-option v-for="m in PAY_METHOD_OPTIONS" :key="m.value" :label="m.label" :value="m.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="退款流水号">
+          <el-input v-model="refundForm.third_party_no" placeholder="选填，原路退回/银行退款回单号（防重复退款）" />
+        </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="refundForm.remark" placeholder="选填，退款原因或账户说明" />
         </el-form-item>
@@ -290,13 +319,17 @@
           <el-select
             v-model="brushForm.order_id"
             filterable
-            placeholder="搜索订单号或客户选择订单"
+            remote
+            reserve-keyword
+            :remote-method="(q: string) => searchOrderOptions(q, true)"
+            :loading="searchingOrders"
+            placeholder="输入订单号或客户名搜索订单（含刷单）"
             style="width: 100%"
           >
             <el-option
-              v-for="o in orderOptions"
+              v-for="o in brushOrderOptions"
               :key="o.id"
-              :label="`${o.order_no} · ${appStore.customerName(o.customer_id, o.customer_name)} · ${formatMoney(o.pay_amount)}`"
+              :label="`${o.order_no}${o.order_type === 'BRUSH' ? ' [刷单]' : ''} · ${appStore.customerName(o.customer_id, o.customer_name)} · ${formatMoney(o.pay_amount)}`"
               :value="o.id"
             />
           </el-select>
@@ -346,11 +379,14 @@ import {
   REFUND_STATUS_MAP,
 } from "@/utils/format";
 import { confirmAction } from "@/utils/confirm";
+import { authApi } from "@/api/auth";
 
 const appStore = useAppStore();
 const activeTab = ref("payments");
 
 const orderOptions = ref<OrderInfo[]>([]);
+const brushOrderOptions = ref<OrderInfo[]>([]);
+const searchingOrders = ref(false);
 const returnOptions = ref<SalesReturnNote[]>([]);
 
 const payLoading = ref(false);
@@ -382,12 +418,17 @@ const payForm = reactive({
   order_id: undefined as number | undefined,
   pay_amount: 0,
   pay_method: "BANK",
+  third_party_no: "",
+  idempotency_key: "",
   remark: "",
 });
 const refundForm = reactive({
   order_id: undefined as number | undefined,
   return_id: undefined as number | undefined,
   refund_amount: 0,
+  refund_method: "BANK",
+  third_party_no: "",
+  idempotency_key: "",
   remark: "",
 });
 const brushForm = reactive({
@@ -400,6 +441,7 @@ const brushForm = reactive({
 const orderMap = computed(() => {
   const m = new Map<number, OrderInfo>();
   orderOptions.value.forEach((o) => m.set(o.id, o));
+  brushOrderOptions.value.forEach((o) => m.set(o.id, o));
   return m;
 });
 
@@ -429,13 +471,37 @@ function returnNoLabel(returnId: number | null | undefined): string {
   return returnMap.value.get(returnId)?.return_no || `退货单 #${returnId}`;
 }
 
-async function loadReferenceOptions() {
+async function loadReferenceOptions(includeBrush = true) {
   const [ordRes, retRes] = await Promise.all([
-    orderApi.list({ page: 1, page_size: 100 }).catch(() => ({ items: [] as OrderInfo[] })),
+    orderApi
+      .list({ page: 1, page_size: 100, include_brush: includeBrush })
+      .catch(() => ({ items: [] as OrderInfo[] })),
     fulfillmentApi.listReturns({ page: 1, page_size: 100 }).catch(() => ({ items: [] as SalesReturnNote[] })),
   ]);
-  orderOptions.value = ordRes.items;
+  orderOptions.value = ordRes.items.filter((o) => o.order_type !== "BRUSH");
+  brushOrderOptions.value = ordRes.items;
   returnOptions.value = retRes.items;
+}
+
+async function searchOrderOptions(keyword: string, includeBrush: boolean) {
+  searchingOrders.value = true;
+  try {
+    const res = await orderApi
+      .list({
+        page: 1,
+        page_size: 50,
+        keyword: keyword.trim() || undefined,
+        include_brush: includeBrush,
+      })
+      .catch(() => ({ items: [] as OrderInfo[] }));
+    if (includeBrush) {
+      brushOrderOptions.value = res.items;
+    } else {
+      orderOptions.value = res.items;
+    }
+  } finally {
+    searchingOrders.value = false;
+  }
 }
 
 async function loadPayments() {
@@ -497,12 +563,20 @@ function searchBrushCosts() {
 }
 
 async function openPayDialog() {
-  await loadReferenceOptions();
+  await loadReferenceOptions(false);
   payForm.order_id = undefined;
   payForm.pay_amount = 0;
   payForm.pay_method = "BANK";
+  payForm.third_party_no = "";
+  payForm.idempotency_key = "";
   payForm.remark = "";
   payDialog.value = true;
+  authApi
+    .issueIdempotencyToken("order_payment")
+    .then((res) => {
+      payForm.idempotency_key = res.idempotency_key;
+    })
+    .catch(() => {});
 }
 
 function onPayOrderChange(orderId: number) {
@@ -513,12 +587,21 @@ function onPayOrderChange(orderId: number) {
 }
 
 async function openRefundDialog() {
-  await loadReferenceOptions();
+  await loadReferenceOptions(false);
   refundForm.order_id = undefined;
   refundForm.return_id = undefined;
   refundForm.refund_amount = 0;
+  refundForm.refund_method = "BANK";
+  refundForm.third_party_no = "";
+  refundForm.idempotency_key = "";
   refundForm.remark = "";
   refundDialog.value = true;
+  authApi
+    .issueIdempotencyToken("order_refund")
+    .then((res) => {
+      refundForm.idempotency_key = res.idempotency_key;
+    })
+    .catch(() => {});
 }
 
 function onRefundOrderChange(orderId: number) {
@@ -530,7 +613,7 @@ function onRefundOrderChange(orderId: number) {
 }
 
 async function openBrushDialog() {
-  await loadReferenceOptions();
+  await loadReferenceOptions(true);
   brushForm.order_id = undefined;
   brushForm.principal_amount = 0;
   brushForm.commission_amount = 0;
@@ -549,10 +632,16 @@ async function submitPayment() {
   }
   submittingPay.value = true;
   try {
+    if (!payForm.idempotency_key) {
+      const tok = await authApi.issueIdempotencyToken("order_payment");
+      payForm.idempotency_key = tok.idempotency_key;
+    }
     await orderApi.createPayment({
       order_id: payForm.order_id,
       pay_amount: payForm.pay_amount,
       pay_method: payForm.pay_method,
+      third_party_no: payForm.third_party_no.trim(),
+      idempotency_key: payForm.idempotency_key,
       remark: payForm.remark.trim(),
     });
     payDialog.value = false;
@@ -574,10 +663,17 @@ async function submitRefund() {
   }
   submittingRefund.value = true;
   try {
+    if (!refundForm.idempotency_key) {
+      const tok = await authApi.issueIdempotencyToken("order_refund");
+      refundForm.idempotency_key = tok.idempotency_key;
+    }
     await orderApi.createRefund({
       order_id: refundForm.order_id,
       ...(refundForm.return_id ? { return_id: refundForm.return_id } : {}),
       refund_amount: refundForm.refund_amount,
+      refund_method: refundForm.refund_method,
+      third_party_no: refundForm.third_party_no.trim(),
+      idempotency_key: refundForm.idempotency_key,
       remark: refundForm.remark.trim(),
     });
     refundDialog.value = false;

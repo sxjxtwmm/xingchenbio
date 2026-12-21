@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import date
 from io import BytesIO
+import re
 
 from flask import Blueprint, request, send_file
 
 from app.core.context import get_company_id, get_context
 from app.core.decorators import require_any_perm, require_auth
+from app.core.exceptions import ValidationError
 from app.core.response import ok
 from app.services.order_service import OrderService
 from app.services.report_service import ReportService
-from app.utils.date_util import today_business
+from app.utils.date_util import natural_month_bounds, parse_iso_date, validate_date_range
 from app.utils.excel_util import export_rows_to_excel_bytes, render_statement_excel
 
 bp = Blueprint("report", __name__, url_prefix="/reports")
@@ -23,14 +24,15 @@ _order_service = OrderService()
 @bp.get("/dashboard")
 @require_auth
 def dashboard():
-    start_raw = request.args.get("start_date")
-    end_raw = request.args.get("end_date")
+    start_d = parse_iso_date(request.args.get("start_date"), "start_date")
+    end_d = parse_iso_date(request.args.get("end_date"), "end_date")
+    validate_date_range(start_d, end_d)
     entity_id = request.args.get("entity_id", type=int)
     taxpayer_type = request.args.get("taxpayer_type") or None
     data = _report_service.get_dashboard_summary(
         company_id=get_company_id(),
-        start_date=date.fromisoformat(start_raw) if start_raw else None,
-        end_date=date.fromisoformat(end_raw) if end_raw else None,
+        start_date=start_d,
+        end_date=end_d,
         entity_id=entity_id,
         taxpayer_type=taxpayer_type,
         ctx=get_context(),
@@ -41,15 +43,16 @@ def dashboard():
 @bp.get("/sku-velocity")
 @require_auth
 def sku_velocity():
-    start_raw = request.args.get("start_date")
-    end_raw = request.args.get("end_date")
+    start_d = parse_iso_date(request.args.get("start_date"), "start_date")
+    end_d = parse_iso_date(request.args.get("end_date"), "end_date")
+    validate_date_range(start_d, end_d)
     entity_id = request.args.get("entity_id", type=int)
     taxpayer_type = request.args.get("taxpayer_type") or None
     limit = request.args.get("limit", default=50, type=int)
     data = _report_service.get_sku_velocity(
         company_id=get_company_id(),
-        start_date=date.fromisoformat(start_raw) if start_raw else None,
-        end_date=date.fromisoformat(end_raw) if end_raw else None,
+        start_date=start_d,
+        end_date=end_d,
         entity_id=entity_id,
         taxpayer_type=taxpayer_type,
         limit=min(max(limit, 1), 200),
@@ -63,14 +66,15 @@ def sku_velocity():
 def export_sales_performance():
     from decimal import Decimal
 
-    start_raw = request.args.get("start_date")
-    end_raw = request.args.get("end_date")
+    start_d = parse_iso_date(request.args.get("start_date"), "start_date")
+    end_d = parse_iso_date(request.args.get("end_date"), "end_date")
+    validate_date_range(start_d, end_d)
     entity_id = request.args.get("entity_id", type=int)
     taxpayer_type = request.args.get("taxpayer_type") or None
     rows_data = _order_service.get_sales_performance(
         company_id=get_company_id(),
-        start_date=date.fromisoformat(start_raw) if start_raw else None,
-        end_date=date.fromisoformat(end_raw) if end_raw else None,
+        start_date=start_d,
+        end_date=end_d,
         entity_id=entity_id,
         taxpayer_type=taxpayer_type,
         ctx=get_context(),
@@ -143,8 +147,13 @@ def export_sales_performance():
 def export_customer_statement(customer_id: int):
     raw_period = (request.args.get("period") or "").strip()
     is_all = not raw_period or raw_period.upper() == "ALL"
+    if not is_all:
+        try:
+            natural_month_bounds(raw_period)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
     period_label = "全部历史" if is_all else raw_period
-    file_suffix = "ALL" if is_all else raw_period
+    file_suffix = "ALL" if is_all else re.sub(r"[^0-9A-Za-z_-]+", "_", raw_period)
     customer_name, records = _report_service.build_customer_statement_rows(
         company_id=get_company_id(),
         customer_id=customer_id,

@@ -174,6 +174,7 @@ def test_return_cannot_close_refunded_before_full_amount(client, auth_headers, m
             "order_id": order["id"],
             "return_id": return_id,
             "refund_amount": "50.00",
+            "idempotency_key": "ret-final-refund-50",
         },
     )
     assert final_refund.status_code == 201

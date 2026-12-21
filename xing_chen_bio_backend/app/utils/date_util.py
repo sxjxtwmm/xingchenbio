@@ -58,13 +58,35 @@ def calc_monthly_due_date(ref_date: date, due_day: int = 15) -> date:
 def natural_month_bounds(period: str) -> tuple[date, date]:
     """Parse 'YYYY-MM' into (first_day, last_day) of that calendar month."""
     parts = period.strip().split("-")
-    if len(parts) != 2:
+    if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
         raise ValueError("账期格式必须为 YYYY-MM")
     year, month = int(parts[0]), int(parts[1])
+    if year < 2000 or year > 2100:
+        raise ValueError("账期年份必须在 2000-2100 之间")
     if month < 1 or month > 12:
         raise ValueError("账期月份必须在 01-12 之间")
     last_day = calendar.monthrange(year, month)[1]
     return date(year, month, 1), date(year, month, last_day)
+
+
+def parse_iso_date(raw: str | None, field_name: str = "date") -> date | None:
+    """Safely parse a YYYY-MM-DD query param, raising ValidationError (422) on bad input."""
+    if raw is None or not raw.strip():
+        return None
+    try:
+        return date.fromisoformat(raw.strip())
+    except ValueError as exc:
+        from app.core.exceptions import ValidationError
+
+        raise ValidationError(f"参数 {field_name} 日期格式无效，应为 YYYY-MM-DD") from exc
+
+
+def validate_date_range(start_date: date | None, end_date: date | None) -> None:
+    """Ensure start_date <= end_date when both bounds are provided."""
+    if start_date is not None and end_date is not None and start_date > end_date:
+        from app.core.exceptions import ValidationError
+
+        raise ValidationError("开始日期不能晚于结束日期")
 
 
 def days_until_expiry(expiry_date: date, ref_date: date | None = None) -> int:

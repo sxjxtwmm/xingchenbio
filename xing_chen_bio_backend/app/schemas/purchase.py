@@ -5,30 +5,37 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
+from app.core.exceptions import BusinessError
 from app.schemas.base import AppSchema, PaginationQuery
+from app.utils.unit_util import normalize_weight_unit
 
 
 class PurchaseOrderItemInput(AppSchema):
     sku_id: int
     quote_id: int | None = None
-    quantity: Decimal = Field(..., gt=0)
-    unit_price: Decimal | None = Field(default=None, ge=0)
-    total_price: Decimal | None = Field(default=None, ge=0)
+    quantity: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
+    unit: str = Field(
+        default="",
+        max_length=20,
+        description="采购录入单位（如 mg/g/kg/t/ml/L 或 SKU 辅助单位，后端权威换算为基准单位入库）",
+    )
+    unit_price: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=4)
+    total_price: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
     remark: str = ""
 
     @model_validator(mode="after")
     def _require_price(self) -> "PurchaseOrderItemInput":
-        if self.total_price is None and self.unit_price is None:
-            raise ValueError("采购总价或采购单价至少填写一项")
+        if self.total_price is None and self.unit_price is None and self.quote_id is None:
+            raise ValueError("采购总价、采购单价或有效供应商报价(quote_id)至少提供一项")
         return self
 
 
 class PurchaseOrderCreateSchema(AppSchema):
     supplier_id: int
     warehouse_id: int = Field(..., gt=0, description="目标入库仓库（必填）")
-    shipping_fee: Decimal = Field(default=Decimal("0.00"), ge=0)
+    shipping_fee: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=14, decimal_places=2)
     expect_arrive_date: date | None = None
     remark: str = ""
     items: list[PurchaseOrderItemInput] = Field(..., min_length=1)
@@ -36,7 +43,7 @@ class PurchaseOrderCreateSchema(AppSchema):
 
 class PurchaseOrderUpdateSchema(AppSchema):
     warehouse_id: int | None = Field(default=None, gt=0)
-    shipping_fee: Decimal | None = Field(default=None, ge=0)
+    shipping_fee: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
     expect_arrive_date: date | None = None
     remark: str | None = None
 
@@ -50,16 +57,35 @@ class PurchaseOrderQuerySchema(PaginationQuery):
     end_date: date | None = None
     overdue_only: bool = False
 
+    @model_validator(mode="after")
+    def _validate_date_range(self) -> "PurchaseOrderQuerySchema":
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError("开始日期不能晚于结束日期")
+        return self
+
 
 class PurchaseReceiveItemInput(AppSchema):
     purchase_item_id: int
-    inbound_qty: Decimal = Field(..., gt=0)
+    inbound_qty: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
     batch_no: str = Field(default="", max_length=64, description="原料批次号（留空默认使用自动生成的入库单号）")
     goods_name: str = Field(..., min_length=1, max_length=255, description="货物名称（必填）")
     spec: str = Field(..., min_length=1, max_length=100, description="货物规格（必填）")
-    weight: Decimal = Field(..., gt=0, description="货物重量（必填）")
+    weight: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4, description="货物重量（必填）")
+    weight_unit: str = Field(
+        default="kg",
+        max_length=10,
+        description="货物重量单位（kg 或 g，默认 kg；后端权威换算为 kg 入库）",
+    )
     production_date: date | None = None
     expire_date: date | None = None
+
+    @field_validator("weight_unit")
+    @classmethod
+    def _validate_weight_unit(cls, value: str) -> str:
+        try:
+            return normalize_weight_unit(value)
+        except BusinessError as exc:
+            raise ValueError(exc.message) from exc
 
     @model_validator(mode="after")
     def _check_dates(self) -> "PurchaseReceiveItemInput":

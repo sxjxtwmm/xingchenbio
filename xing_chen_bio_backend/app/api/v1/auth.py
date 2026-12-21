@@ -28,6 +28,7 @@ from app.schemas.auth import (
     UserUpdateSchema,
 )
 from app.services.auth_service import AuthService
+from app.services.idempotency_service import IdempotencyService
 
 bp = Blueprint("auth", __name__, url_prefix="/auth")
 
@@ -215,3 +216,18 @@ def list_audit_logs():
     query: AuditLogQuerySchema = g.query
     items, total = AuthService.list_audit_logs(company_id=get_company_id(), query=query)
     return paginate(items, total=total, page=query.page, page_size=query.page_size)
+
+
+@bp.post("/idempotency-token")
+@require_auth
+def issue_idempotency_token():
+    """Issue a server-signed idempotency key for write forms (purchase receive, payment, refund, settle)."""
+    ctx = get_context()
+    body = request.get_json(silent=True) or {}
+    biz_type = str(body.get("biz_type") or "generic")
+    data = IdempotencyService.issue_token(
+        company_id=get_company_id(),
+        user_id=ctx.user_id,
+        biz_type=biz_type,
+    )
+    return ok(data)

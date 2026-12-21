@@ -810,4 +810,18 @@ CREATE TABLE `warehouse` (
   KEY `idx_company` (`company_id`,`deleted_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='仓库表';
 
+DROP TABLE IF EXISTS `idempotency_record`;
+CREATE TABLE `idempotency_record` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `company_id` bigint unsigned NOT NULL COMMENT '租户/公司ID',
+  `biz_type` varchar(32) NOT NULL COMMENT '业务类型 purchase_receive/payment/refund/order',
+  `idempotency_key` varchar(64) NOT NULL COMMENT '幂等键',
+  `biz_id` varchar(64) DEFAULT '' COMMENT '关联业务主键',
+  `response_json` text COMMENT '响应快照',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_idem_company_biz_key` (`company_id`,`biz_type`,`idempotency_key`),
+  KEY `ix_idempotency_record_company_id` (`company_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='写接口幂等防重表';
+
 SET FOREIGN_KEY_CHECKS = 1;

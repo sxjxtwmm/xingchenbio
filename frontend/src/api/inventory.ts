@@ -24,7 +24,7 @@ export const inventoryApi = {
       batches: InventoryBatch[];
     }>("/inventory/inbound/batch", data),
   fefoDeduct: (data: Record<string, unknown>) => http.post("/inventory/fefo-deduct", data),
-  scrap: (data: { batch_id: number; qty: number; reason?: string }) =>
+  scrap: (data: { batch_id: number; qty: number; reason?: string; from_locked?: boolean }) =>
     http.post<InventoryBatch>("/inventory/scrap", data),
   lockBatch: (data: Record<string, unknown>) => http.post<InventoryBatch>("/inventory/lock", data),
   unlockBatch: (data: Record<string, unknown>) =>
