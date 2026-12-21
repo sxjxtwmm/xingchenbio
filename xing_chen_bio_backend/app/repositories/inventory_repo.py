@@ -23,13 +23,12 @@ class InventoryRepository(BaseRepository[InventoryBatch]):
     def get_batch_by_key(
         self,
         *,
-        company_id: int,
         warehouse_id: int,
         sku_id: int,
         batch_no: str,
         for_update: bool = False,
     ) -> InventoryBatch | None:
-        stmt = self.base_query(company_id=company_id).where(
+        stmt = self.base_query().where(
             InventoryBatch.warehouse_id == warehouse_id,
             InventoryBatch.sku_id == sku_id,
             InventoryBatch.batch_no == batch_no,
@@ -41,7 +40,6 @@ class InventoryRepository(BaseRepository[InventoryBatch]):
     def list_fefo_candidates(
         self,
         *,
-        company_id: int,
         warehouse_id: int,
         sku_id: int,
         for_update: bool = True,
@@ -51,7 +49,7 @@ class InventoryRepository(BaseRepository[InventoryBatch]):
         ref_date = today or today_business()
         null_last = case((InventoryBatch.expire_date.is_(None), 1), else_=0)
         stmt = (
-            self.base_query(company_id=company_id)
+            self.base_query()
             .where(
                 InventoryBatch.warehouse_id == warehouse_id,
                 InventoryBatch.sku_id == sku_id,
@@ -67,7 +65,6 @@ class InventoryRepository(BaseRepository[InventoryBatch]):
     def list_near_expiry_batches(
         self,
         *,
-        company_id: int,
         warning_days: int = 90,
         warehouse_id: int | None = None,
         ref_date: date | None = None,
@@ -75,7 +72,7 @@ class InventoryRepository(BaseRepository[InventoryBatch]):
         current = ref_date or today_business()
         cutoff = current + timedelta(days=warning_days)
         stmt = (
-            self.base_query(company_id=company_id)
+            self.base_query()
             .where(
                 InventoryBatch.stock_qty > 0,
                 InventoryBatch.expire_date.is_not(None),
@@ -90,7 +87,6 @@ class InventoryRepository(BaseRepository[InventoryBatch]):
     def sum_stock_by_sku(
         self,
         *,
-        company_id: int,
         warehouse_id: int | None = None,
     ) -> list[dict[str, Any]]:
         stmt = (
@@ -101,7 +97,6 @@ class InventoryRepository(BaseRepository[InventoryBatch]):
                 func.sum(InventoryBatch.locked_qty).label("locked_qty"),
             )
             .where(
-                InventoryBatch.company_id == company_id,
                 InventoryBatch.deleted_at == DELETED_AT_ZERO,
             )
             .group_by(InventoryBatch.sku_id)

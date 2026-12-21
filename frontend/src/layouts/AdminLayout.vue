@@ -84,9 +84,9 @@
         </div>
 
         <div class="header-account">
-          <div v-if="authStore.user" class="tenant" :title="tenantName">
+          <div v-if="authStore.user" class="tenant" title="山西星尘生物内部管理系统">
             <el-icon :size="16" aria-hidden="true"><OfficeBuilding /></el-icon>
-            <span>{{ tenantName }}</span>
+            <span>星尘生物 ERP</span>
           </div>
           <ThemeToggle />
           <el-dropdown trigger="click" @command="onUserCommand">
@@ -239,10 +239,6 @@ const currentGroup = computed(
 );
 const pageTitle = computed(() => route.meta.title || "控制台");
 const username = computed(() => authStore.user?.username || "用户");
-const tenantName = computed(() => {
-  const user = authStore.user;
-  return user?.company_name || (user ? `租户 #${user.company_id}` : "");
-});
 
 watch(
   () => route.path,

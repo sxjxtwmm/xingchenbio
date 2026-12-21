@@ -56,10 +56,7 @@ const employeeDisplay = computed(() => {
   return u.username;
 });
 
-const companyLabel = computed(() => {
-  const name = authStore.user?.company_name || "山西星尘生物";
-  return name.replace(/科技有限公司$/, "");
-});
+const companyLabel = computed(() => "山西星尘生物");
 
 const watermarkLines = computed<string[]>(() => [
   `${companyLabel.value} · ${employeeDisplay.value}`,

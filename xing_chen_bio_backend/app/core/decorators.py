@@ -32,7 +32,7 @@ def require_auth(fn: Callable[..., Any]) -> Callable[..., Any]:
 
         identity = get_jwt_identity()
         claims = get_jwt()
-        if identity is None or claims.get("company_id") is None:
+        if identity is None:
             raise AuthError("无效的身份令牌")
 
         from app.services.auth_service import AuthService

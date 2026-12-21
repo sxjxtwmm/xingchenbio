@@ -1,4 +1,4 @@
-"""Flask CLI command: seed global system dictionaries (`sys_dict`, company_id=0)."""
+"""Flask CLI command: seed built-in system dictionaries."""
 
 from __future__ import annotations
 
@@ -6,11 +6,11 @@ import click
 from flask import Flask
 from sqlalchemy import select
 
-from app.core.constants import DELETED_AT_ZERO, GLOBAL_DICT_COMPANY_ID
+from app.core.constants import DELETED_AT_ZERO
 from app.extensions import db
 from app.models.org import SysDict
 
-DEFAULT_GLOBAL_DICTS: list[tuple[str, str, str, int]] = [
+DEFAULT_SYSTEM_DICTS: list[tuple[str, str, str, int]] = [
     ("customer_level", "NORMAL", "普通客户", 1),
     ("customer_level", "VIP", "VIP客户", 2),
     ("customer_level", "SVIP", "SVIP核心客户", 3),
@@ -31,12 +31,11 @@ DEFAULT_GLOBAL_DICTS: list[tuple[str, str, str, int]] = [
 
 
 def seed_global_dicts() -> int:
-    """Idempotently insert default global system dictionaries (company_id=0)."""
+    """Idempotently insert default system dictionaries."""
     inserted = 0
-    for dict_type, dict_code, dict_label, sort in DEFAULT_GLOBAL_DICTS:
+    for dict_type, dict_code, dict_label, sort in DEFAULT_SYSTEM_DICTS:
         exists = db.session.scalars(
             select(SysDict).where(
-                SysDict.company_id == GLOBAL_DICT_COMPANY_ID,
                 SysDict.dict_type == dict_type,
                 SysDict.dict_code == dict_code,
                 SysDict.deleted_at == DELETED_AT_ZERO,
@@ -45,7 +44,6 @@ def seed_global_dicts() -> int:
         if exists is None:
             db.session.add(
                 SysDict(
-                    company_id=GLOBAL_DICT_COMPANY_ID,
                     dict_type=dict_type,
                     dict_code=dict_code,
                     dict_label=dict_label,
@@ -61,6 +59,6 @@ def seed_global_dicts() -> int:
 def register_init_dicts_cli(app: Flask) -> None:
     @app.cli.command("init-dicts")
     def init_dicts_command() -> None:
-        """Initialize global system dictionaries (company_id=0)."""
+        """Initialize built-in system dictionaries."""
         count = seed_global_dicts()
-        click.echo(f"Initialized global sys_dict rows: {count} inserted.")
+        click.echo(f"Initialized sys_dict rows: {count} inserted.")

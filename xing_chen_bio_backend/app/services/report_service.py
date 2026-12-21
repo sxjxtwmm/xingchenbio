@@ -6,7 +6,7 @@ from datetime import date, datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import func, or_, select
 
 from app.core.constants import (
     CREDIT_MEMO_METHOD,
@@ -75,7 +75,6 @@ def unit_scale_factor(
 
 def compute_order_net_cogs_map(
     *,
-    company_id: int,
     order_ids: list[int] | None = None,
     order_ids_subq: Any | None = None,
 ) -> dict[int, Decimal]:
@@ -108,7 +107,6 @@ def compute_order_net_cogs_map(
         .join(OrderInfo, OrderInfo.id == OrderItem.order_id)
         .outerjoin(ProductSku, ProductSku.id == OrderItem.sku_id)
         .where(
-            OrderItem.company_id == company_id,
             OrderItem.deleted_at == DELETED_AT_ZERO,
             order_id_filter,
         )
@@ -132,15 +130,12 @@ def compute_order_net_cogs_map(
         .outerjoin(
             DeliveryItem,
             (DeliveryItem.id == OrderItemBatch.delivery_item_id)
-            & (DeliveryItem.company_id == company_id),
         )
         .outerjoin(
             DeliveryNote,
             (DeliveryNote.id == DeliveryItem.delivery_id)
-            & (DeliveryNote.company_id == company_id),
         )
         .where(
-            OrderItemBatch.company_id == company_id,
             OrderItemBatch.order_item_id.in_(oi_ids),
             DeliveryItem.id.is_(None) | (DeliveryNote.deleted_at == DELETED_AT_ZERO),
         )
@@ -163,7 +158,6 @@ def compute_order_net_cogs_map(
             )
             .join(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
             .where(
-                DeliveryItem.company_id == company_id,
                 DeliveryItem.order_item_id.in_(oi_ids),
                 DeliveryNote.deleted_at == DELETED_AT_ZERO,
             )
@@ -181,10 +175,8 @@ def compute_order_net_cogs_map(
             )
             .join(SalesReturnNote, SalesReturnNote.id == SalesReturnItem.return_id)
             .where(
-                SalesReturnItem.company_id == company_id,
                 SalesReturnItem.order_item_id.in_(oi_ids),
                 SalesReturnItem.return_type == ReturnType.REFUND_ONLY.value,
-                SalesReturnNote.company_id == company_id,
                 SalesReturnNote.deleted_at == DELETED_AT_ZERO,
                 SalesReturnNote.status != ReturnStatus.REJECTED.value,
             )
@@ -238,15 +230,12 @@ def compute_order_net_cogs_map(
         .outerjoin(
             DeliveryItem,
             (DeliveryItem.id == OrderItemBatch.delivery_item_id)
-            & (DeliveryItem.company_id == company_id),
         )
         .outerjoin(
             DeliveryNote,
             (DeliveryNote.id == DeliveryItem.delivery_id)
-            & (DeliveryNote.company_id == company_id),
         )
         .where(
-            OrderItemBatch.company_id == company_id,
             OrderItemBatch.order_item_id.in_(oi_ids),
             DeliveryItem.id.is_(None) | (DeliveryNote.deleted_at == DELETED_AT_ZERO),
         )
@@ -277,8 +266,6 @@ def compute_order_net_cogs_map(
         .outerjoin(InventoryBatch, InventoryBatch.id == SalesReturnItem.batch_id)
         .outerjoin(ProductSku, ProductSku.id == OrderItem.sku_id)
         .where(
-            SalesReturnItem.company_id == company_id,
-            SalesReturnNote.company_id == company_id,
             SalesReturnNote.deleted_at == DELETED_AT_ZERO,
             SalesReturnNote.order_id.in_(order_ids_subq)
             if order_ids_subq is not None
@@ -341,21 +328,18 @@ class ReportService:
     def _resolve_filtered_shop_ids(
         self,
         *,
-        company_id: int,
         entity_id: int | None = None,
         taxpayer_type: str | None = None,
     ) -> list[int] | None:
         if entity_id is None and not taxpayer_type:
             return None
         stmt = select(Shop.id).where(
-            Shop.company_id == company_id,
             Shop.deleted_at == DELETED_AT_ZERO,
         )
         if entity_id is not None:
             stmt = stmt.where(Shop.entity_id == entity_id)
         if taxpayer_type:
             ent_sq = select(LegalEntity.id).where(
-                LegalEntity.company_id == company_id,
                 LegalEntity.taxpayer_type == taxpayer_type,
                 LegalEntity.deleted_at == DELETED_AT_ZERO,
             )
@@ -365,7 +349,6 @@ class ReportService:
     def get_dashboard_summary(
         self,
         *,
-        company_id: int,
         start_date: date | None = None,
         end_date: date | None = None,
         entity_id: int | None = None,
@@ -373,10 +356,9 @@ class ReportService:
         ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         filtered_shop_ids = self._resolve_filtered_shop_ids(
-            company_id=company_id, entity_id=entity_id, taxpayer_type=taxpayer_type
+            entity_id=entity_id, taxpayer_type=taxpayer_type
         )
         order_filters = [
-            OrderInfo.company_id == company_id,
             OrderInfo.deleted_at == DELETED_AT_ZERO,
             OrderInfo.is_exclude_stat == 0,
             OrderInfo.order_status != OrderStatus.CANCELLED.value,
@@ -419,7 +401,6 @@ class ReportService:
                 for oid, amt in db.session.execute(
                     select(Refund.order_id, func.sum(Refund.refund_amount))
                     .where(
-                        Refund.company_id == company_id,
                         Refund.status == RefundStatus.SUCCESS.value,
                         Refund.order_id.in_(order_ids_subq),
                     )
@@ -434,7 +415,7 @@ class ReportService:
         # 按统一公制换算 + 仅冲减良品回库退货成本核算每笔订单净商品成本，
         # 保证「顶部汇总 = 各经营主体汇总之和 = 销售净业绩排行之和」。
         order_cogs_map = (
-            compute_order_net_cogs_map(company_id=company_id, order_ids_subq=order_ids_subq)
+            compute_order_net_cogs_map(order_ids_subq=order_ids_subq)
             if has_orders
             else {}
         )
@@ -442,7 +423,6 @@ class ReportService:
 
         # Brush operational cost follows the ORDER's created_at / shop / data-scope window (matching GMV)
         brush_order_conds = [
-            OrderInfo.company_id == company_id,
             OrderInfo.deleted_at == DELETED_AT_ZERO,
             OrderInfo.order_status != OrderStatus.CANCELLED.value,
         ]
@@ -452,7 +432,6 @@ class ReportService:
             brush_order_conds.append(OrderInfo.created_at <= datetime.combine(end_date, time.max))
         active_brush_orders = select(OrderInfo.id).where(*brush_order_conds)
         brush_filters = [
-            BrushOrderCost.company_id == company_id,
             BrushOrderCost.order_id.in_(active_brush_orders),
         ]
         if filtered_shop_ids is not None:
@@ -473,7 +452,6 @@ class ReportService:
                     brush_filters.append(BrushOrderCost.shop_id == -1)
                 else:
                     own_orders = select(OrderInfo.id).where(
-                        OrderInfo.company_id == company_id,
                         OrderInfo.employee_id == ctx.employee_id,
                         OrderInfo.deleted_at == DELETED_AT_ZERO,
                     )
@@ -535,7 +513,6 @@ class ReportService:
 
         # 打样转化率与打样收支均使用同一时间/店铺/数据权限窗口
         sample_filters = [
-            SampleOrder.company_id == company_id,
             SampleOrder.deleted_at == DELETED_AT_ZERO,
             SampleOrder.status != SampleStatus.CANCELLED.value,
         ]
@@ -596,7 +573,6 @@ class ReportService:
         scrap_loss_cost = Decimal("0.00")
         if eff_scope == "COMPANY" and filtered_shop_ids is None:
             scrap_conds = [
-                InventoryLog.company_id == company_id,
                 InventoryLog.type == InventoryLogType.OUT.value,
                 InventoryLog.ref_type == InventoryRefType.SCRAP.value,
             ]
@@ -719,7 +695,6 @@ class ReportService:
     def get_sku_velocity(
         self,
         *,
-        company_id: int,
         start_date: date | None = None,
         end_date: date | None = None,
         entity_id: int | None = None,
@@ -729,7 +704,7 @@ class ReportService:
     ) -> list[dict[str, Any]]:
         """Rank SKUs by sales revenue, volume, and actual outbound batch cost (aligned with dashboard COGS)."""
         filtered_shop_ids = self._resolve_filtered_shop_ids(
-            company_id=company_id, entity_id=entity_id, taxpayer_type=taxpayer_type
+            entity_id=entity_id, taxpayer_type=taxpayer_type
         )
         if filtered_shop_ids is not None and not filtered_shop_ids:
             return []
@@ -768,9 +743,7 @@ class ReportService:
             .join(ProductSku, ProductSku.id == OrderItem.sku_id)
             .join(Product, Product.id == ProductSku.product_id)
             .where(
-                OrderItem.company_id == company_id,
                 OrderItem.deleted_at == DELETED_AT_ZERO,
-                OrderInfo.company_id == company_id,
                 OrderInfo.deleted_at == DELETED_AT_ZERO,
                 OrderInfo.is_exclude_stat == 0,
                 OrderInfo.order_status != OrderStatus.CANCELLED.value,
@@ -809,15 +782,12 @@ class ReportService:
             .outerjoin(
                 DeliveryItem,
                 (DeliveryItem.id == OrderItemBatch.delivery_item_id)
-                & (DeliveryItem.company_id == company_id),
             )
             .outerjoin(
                 DeliveryNote,
                 (DeliveryNote.id == DeliveryItem.delivery_id)
-                & (DeliveryNote.company_id == company_id),
             )
             .where(
-                OrderItemBatch.company_id == company_id,
                 OrderItemBatch.order_item_id.in_(oi_ids),
                 DeliveryItem.id.is_(None) | (DeliveryNote.deleted_at == DELETED_AT_ZERO),
             )
@@ -847,7 +817,6 @@ class ReportService:
                 )
                 .join(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
                 .where(
-                    DeliveryItem.company_id == company_id,
                     DeliveryItem.order_item_id.in_(oi_ids),
                     DeliveryNote.deleted_at == DELETED_AT_ZERO,
                 )
@@ -873,9 +842,7 @@ class ReportService:
             .join(SalesReturnNote, SalesReturnNote.id == SalesReturnItem.return_id)
             .outerjoin(InventoryBatch, InventoryBatch.id == SalesReturnItem.batch_id)
             .where(
-                SalesReturnItem.company_id == company_id,
                 SalesReturnItem.order_item_id.in_(oi_ids),
-                SalesReturnNote.company_id == company_id,
                 SalesReturnNote.deleted_at == DELETED_AT_ZERO,
                 SalesReturnNote.status.in_([ReturnStatus.STORED.value, ReturnStatus.REFUNDED.value]),
             )
@@ -996,7 +963,6 @@ class ReportService:
     def build_customer_statement_rows(
         self,
         *,
-        company_id: int,
         customer_id: int,
         period: str | None = None,
         ctx: RequestContext | None = None,
@@ -1006,7 +972,6 @@ class ReportService:
         customer = db.session.scalars(
             select(Customer).where(
                 Customer.id == customer_id,
-                Customer.company_id == company_id,
                 Customer.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -1014,7 +979,6 @@ class ReportService:
             raise NotFoundError("客户不存在")
 
         order_stmt = select(OrderInfo).where(
-            OrderInfo.company_id == company_id,
             OrderInfo.customer_id == customer_id,
             OrderInfo.deleted_at == DELETED_AT_ZERO,
             OrderInfo.is_exclude_stat == 0,
@@ -1043,7 +1007,6 @@ class ReportService:
                 for r in db.session.execute(
                     select(OrderPayment.order_id, func.sum(OrderPayment.pay_amount))
                     .where(
-                        OrderPayment.company_id == company_id,
                         OrderPayment.order_id.in_(order_ids),
                         OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
                     )
@@ -1059,7 +1022,6 @@ class ReportService:
             for oid, method, amt in db.session.execute(
                 select(Refund.order_id, Refund.refund_method, func.sum(Refund.refund_amount))
                 .where(
-                    Refund.company_id == company_id,
                     Refund.order_id.in_(order_ids),
                     Refund.status == RefundStatus.SUCCESS.value,
                 )

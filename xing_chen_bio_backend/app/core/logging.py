@@ -11,7 +11,7 @@ from typing import Any
 
 from flask import Flask, has_request_context
 
-from app.core.context import get_company_id, get_employee_id, get_trace_id
+from app.core.context import get_employee_id, get_trace_id
 
 
 class JSONLogFormatter(logging.Formatter):
@@ -26,7 +26,6 @@ class JSONLogFormatter(logging.Formatter):
         }
         if has_request_context():
             payload["trace_id"] = get_trace_id()
-            payload["company_id"] = get_company_id()
             payload["employee_id"] = get_employee_id()
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)

@@ -34,22 +34,6 @@
           class="login-form"
           @submit.prevent="handleLogin"
         >
-          <transition name="slide-fade">
-            <el-form-item v-if="showCompanyInput" label="公司编码" class="company-field">
-              <el-input
-                ref="companyInputRef"
-                v-model="loginForm.company_code"
-                prefix-icon="OfficeBuilding"
-                placeholder="例如 XC001"
-                @keyup.enter="confirmCompanyCode"
-              >
-                <template #suffix>
-                  <button type="button" class="inline-action" @click="confirmCompanyCode">完成</button>
-                </template>
-              </el-input>
-            </el-form-item>
-          </transition>
-
           <el-form-item label="账号">
             <el-input
               v-model="loginForm.username"
@@ -81,20 +65,6 @@
           </el-button>
         </el-form>
 
-        <div class="card-footer">
-          <span class="tenant-indicator">
-            <span class="status-dot" aria-hidden="true" />
-            <span>公司编码</span>
-            <strong class="mono">{{ loginForm.company_code }}</strong>
-          </span>
-          <button
-            type="button"
-            class="switch-btn"
-            @click="toggleCompanyInput"
-          >
-            {{ showCompanyInput ? "收起" : "切换" }}
-          </button>
-        </div>
       </div>
 
       <footer class="login-footnote">
@@ -105,63 +75,32 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, reactive, ref } from "vue";
+import { reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { ElMessage, type InputInstance } from "element-plus";
+import { ElMessage } from "element-plus";
 import { useAuthStore } from "@/stores/auth";
 import ThemeToggle from "@/components/ThemeToggle.vue";
-
-const LAST_COMPANY_KEY = "xc_last_company_code";
-const DEFAULT_COMPANY_CODE =
-  (import.meta.env.VITE_DEFAULT_COMPANY_CODE as string | undefined)?.trim() || "XC001";
 
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 
 const loading = ref(false);
-const showCompanyInput = ref(false);
-const companyInputRef = ref<InputInstance | null>(null);
-
-const savedCompanyCode = localStorage.getItem(LAST_COMPANY_KEY)?.trim() || DEFAULT_COMPANY_CODE;
 
 const loginForm = reactive({
-  company_code: savedCompanyCode,
   username: "",
   password: "",
 });
 
-async function toggleCompanyInput() {
-  if (showCompanyInput.value) {
-    confirmCompanyCode();
-    return;
-  }
-  showCompanyInput.value = true;
-  await nextTick();
-  companyInputRef.value?.focus();
-}
-
-function confirmCompanyCode() {
-  const code = loginForm.company_code.trim();
-  if (!code) {
-    ElMessage.warning("请先填写公司编码");
-    return;
-  }
-  loginForm.company_code = code;
-  showCompanyInput.value = false;
-}
-
 async function handleLogin() {
-  const companyCode = loginForm.company_code.trim();
   const username = loginForm.username.trim();
-  if (!companyCode || !username || !loginForm.password) {
+  if (!username || !loginForm.password) {
     ElMessage.warning("请完整填写账号和密码");
     return;
   }
   loading.value = true;
   try {
-    await authStore.login(companyCode, username, loginForm.password);
-    localStorage.setItem(LAST_COMPANY_KEY, companyCode);
+    await authStore.login(username, loginForm.password);
     ElMessage.success("登录成功");
     const redirect = (route.query.redirect as string) || "/dashboard";
     router.replace(redirect);

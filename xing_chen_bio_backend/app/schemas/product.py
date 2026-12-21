@@ -19,7 +19,6 @@ class ProductCreateSchema(AppSchema):
     subcategory: str = ""
     grade: str = Field(default="", max_length=32)
     test_method: str = Field(default="", max_length=32)
-    is_global: bool = False
 
 
 class ProductUpdateSchema(AppSchema):
@@ -59,7 +58,6 @@ class ProductSkuCreateSchema(AppSchema):
     grade: str = Field(default="", max_length=32)
     test_method: str = Field(default="", max_length=32)
     purity: Decimal = Field(default=Decimal("0.00"), ge=0, le=100)
-    is_global: bool = False
 
 
 class ProductSkuUpdateSchema(AppSchema):

@@ -22,7 +22,6 @@ class CustomerRepository(BaseRepository[Customer]):
     def find_duplicates(
         self,
         *,
-        company_id: int,
         customer_name: str,
         credit_code: str = "",
         phone: str = "",
@@ -33,13 +32,12 @@ class CustomerRepository(BaseRepository[Customer]):
         if phone:
             conditions.append(Customer.phone == phone)
 
-        stmt = self.base_query(company_id=company_id).where(or_(*conditions))
+        stmt = self.base_query().where(or_(*conditions))
         return list(db.session.scalars(stmt).all())
 
     def reassign_customer_references(
         self,
         *,
-        company_id: int,
         source_ids: list[int],
         target_id: int,
     ) -> dict[str, int]:
@@ -50,7 +48,6 @@ class CustomerRepository(BaseRepository[Customer]):
         res_contacts = db.session.execute(
             update(CompanyContact)
             .where(
-                CompanyContact.company_id == company_id,
                 CompanyContact.rel_type == ContactRelType.CUSTOMER.value,
                 CompanyContact.rel_id.in_(source_ids),
             )
@@ -69,7 +66,6 @@ class CustomerRepository(BaseRepository[Customer]):
             res = db.session.execute(
                 update(model_cls)
                 .where(
-                    model_cls.company_id == company_id,
                     model_cls.customer_id.in_(source_ids),
                 )
                 .values(customer_id=target_id)
@@ -81,7 +77,6 @@ class CustomerRepository(BaseRepository[Customer]):
             row[0]
             for row in db.session.execute(
                 select(CustomerShopRel.shop_id).where(
-                    CustomerShopRel.company_id == company_id,
                     CustomerShopRel.customer_id == target_id,
                 )
             ).all()
@@ -89,7 +84,6 @@ class CustomerRepository(BaseRepository[Customer]):
         source_rels = list(
             db.session.scalars(
                 select(CustomerShopRel).where(
-                    CustomerShopRel.company_id == company_id,
                     CustomerShopRel.customer_id.in_(source_ids),
                 )
             ).all()

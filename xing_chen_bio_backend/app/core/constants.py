@@ -8,10 +8,6 @@ from enum import IntEnum, StrEnum
 # Soft-delete sentinel matching MySQL `deleted_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00'`
 DELETED_AT_ZERO = datetime(1970, 1, 1, 0, 0, 0)
 
-# Global shared records convention (product, product_sku, supplier, supplier_quote, sys_dict)
-GLOBAL_COMPANY_ID = 0
-GLOBAL_DICT_COMPANY_ID = 0
-
 DEFAULT_PAGE = 1
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 200

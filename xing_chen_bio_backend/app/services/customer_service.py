@@ -13,7 +13,6 @@ from sqlalchemy import Select, delete, func, or_, select
 from app.core.constants import (
     CREDIT_MEMO_METHOD,
     DELETED_AT_ZERO,
-    GLOBAL_COMPANY_ID,
     ContactRelType,
     CustomerFollowStage,
     CustomerType,
@@ -99,7 +98,7 @@ class CustomerService:
         return False
 
     @staticmethod
-    def _resolve_user_shop_ids(company_id: int, ctx: RequestContext | None) -> list[int]:
+    def _resolve_user_shop_ids(ctx: RequestContext | None) -> list[int]:
         if ctx is None:
             return []
         shop_ids: list[int] = []
@@ -109,7 +108,6 @@ class CustomerService:
             live_ids = db.session.scalars(
                 select(EmployeeShopCharge.shop_id)
                 .where(
-                    EmployeeShopCharge.company_id == company_id,
                     EmployeeShopCharge.employee_id == ctx.employee_id,
                     EmployeeShopCharge.is_valid == 1,
                     EmployeeShopCharge.deleted_at == DELETED_AT_ZERO,
@@ -140,11 +138,11 @@ class CustomerService:
 
     @classmethod
     def _apply_customer_visibility(
-        cls, stmt: Select, *, company_id: int, ctx: RequestContext | None
+        cls, stmt: Select, *, ctx: RequestContext | None
     ) -> Select:
         if cls._can_view_all_customers(ctx):
             return stmt
-        shop_ids = cls._resolve_user_shop_ids(company_id, ctx)
+        shop_ids = cls._resolve_user_shop_ids(ctx)
         conditions = [
             Customer.is_public_pool == 1,
             Customer.customer_type == int(CustomerType.PUBLIC_POOL),
@@ -152,7 +150,6 @@ class CustomerService:
         non_public_cond = or_(Customer.is_public_pool == 0, Customer.is_public_pool.is_(None))
         if shop_ids:
             rel_subq = select(CustomerShopRel.customer_id).where(
-                CustomerShopRel.company_id == company_id,
                 CustomerShopRel.shop_id.in_(shop_ids),
             )
             conditions.append(
@@ -172,11 +169,11 @@ class CustomerService:
 
     @classmethod
     def _assert_customer_visible(
-        cls, *, company_id: int, customer: Customer, ctx: RequestContext | None
+        cls, *, customer: Customer, ctx: RequestContext | None
     ) -> None:
         if cls._can_view_all_customers(ctx) or cls._is_public_customer(customer):
             return
-        shop_ids = cls._resolve_user_shop_ids(company_id, ctx)
+        shop_ids = cls._resolve_user_shop_ids(ctx)
         if customer.owner_shop_id is not None and int(customer.owner_shop_id) in shop_ids:
             return
         if ctx is not None and ctx.employee_id is not None and customer.owner_employee_id == ctx.employee_id:
@@ -184,7 +181,6 @@ class CustomerService:
         if customer.owner_shop_id is None and customer.owner_employee_id is None and shop_ids:
             linked = db.session.scalar(
                 select(CustomerShopRel.id).where(
-                    CustomerShopRel.company_id == company_id,
                     CustomerShopRel.customer_id == customer.id,
                     CustomerShopRel.shop_id.in_(shop_ids),
                 )
@@ -195,11 +191,11 @@ class CustomerService:
 
     @classmethod
     def _assert_customer_owned(
-        cls, *, company_id: int, customer: Customer, ctx: RequestContext | None, action_label: str
+        cls, *, customer: Customer, ctx: RequestContext | None, action_label: str
     ) -> None:
         if cls._can_view_all_customers(ctx):
             return
-        shop_ids = cls._resolve_user_shop_ids(company_id, ctx)
+        shop_ids = cls._resolve_user_shop_ids(ctx)
         if customer.owner_shop_id is not None and int(customer.owner_shop_id) in shop_ids:
             return
         if ctx is not None and ctx.employee_id is not None and customer.owner_employee_id == ctx.employee_id:
@@ -235,24 +231,23 @@ class CustomerService:
         return encoded[:1000]
 
     @staticmethod
-    def _ensure_customer_shop_rel(*, company_id: int, customer_id: int, shop_id: int | None) -> None:
+    def _ensure_customer_shop_rel(*, customer_id: int, shop_id: int | None) -> None:
         if shop_id is None:
             return
         exists = db.session.scalar(
             select(CustomerShopRel.id).where(
-                CustomerShopRel.company_id == company_id,
                 CustomerShopRel.customer_id == customer_id,
                 CustomerShopRel.shop_id == shop_id,
             )
         )
         if exists is None:
             db.session.add(
-                CustomerShopRel(company_id=company_id, customer_id=customer_id, shop_id=shop_id)
+                CustomerShopRel(customer_id=customer_id, shop_id=shop_id)
             )
 
     @classmethod
     def _enrich_customer_dicts(
-        cls, *, company_id: int, customers: list[Customer]
+        cls, *, customers: list[Customer]
     ) -> list[dict[str, Any]]:
         if not customers:
             return []
@@ -264,14 +259,14 @@ class CustomerService:
             shop_map = {
                 int(s.id): s.shop_name
                 for s in db.session.scalars(
-                    select(Shop).where(Shop.company_id == company_id, Shop.id.in_(shop_ids))
+                    select(Shop).where(Shop.id.in_(shop_ids))
                 ).all()
             }
         if emp_ids:
             emp_map = {
                 int(e.id): e.name
                 for e in db.session.scalars(
-                    select(Employee).where(Employee.company_id == company_id, Employee.id.in_(emp_ids))
+                    select(Employee).where(Employee.id.in_(emp_ids))
                 ).all()
             }
         now_naive = business_now().replace(tzinfo=None)
@@ -309,13 +304,11 @@ class CustomerService:
     def create_customer(
         self,
         *,
-        company_id: int,
         payload: CustomerCreateSchema,
         ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         resolved_ctx = self._resolve_ctx(ctx)
         duplicates = self.customer_repo.find_duplicates(
-            company_id=company_id,
             customer_name=payload.customer_name,
             credit_code=payload.credit_code,
             phone=payload.phone,
@@ -335,12 +328,11 @@ class CustomerService:
         owner_shop_id: int | None = None
         owner_employee_id: int | None = None
         if not is_public:
-            active_shop_ids = self._resolve_user_shop_ids(company_id, resolved_ctx)
+            active_shop_ids = self._resolve_user_shop_ids(resolved_ctx)
             if payload.owner_shop_id is not None:
                 shop = db.session.scalars(
                     select(Shop).where(
                         Shop.id == payload.owner_shop_id,
-                        Shop.company_id == company_id,
                         Shop.deleted_at == DELETED_AT_ZERO,
                     )
                 ).first()
@@ -357,7 +349,6 @@ class CustomerService:
             owner_employee_id = resolved_ctx.employee_id if resolved_ctx else None
 
         customer = Customer(
-            company_id=company_id,
             customer_type=int(payload.customer_type),
             customer_name=payload.customer_name,
             license_name=payload.license_name,
@@ -378,13 +369,12 @@ class CustomerService:
         db.session.add(customer)
         db.session.flush()
         self._ensure_customer_shop_rel(
-            company_id=company_id, customer_id=customer.id, shop_id=owner_shop_id
+            customer_id=customer.id, shop_id=owner_shop_id
         )
 
         contacts: list[CompanyContact] = []
         for idx, c in enumerate(payload.contacts):
             contact = CompanyContact(
-                company_id=company_id,
                 rel_type=ContactRelType.CUSTOMER.value,
                 rel_id=customer.id,
                 contact_name=c.contact_name,
@@ -397,7 +387,6 @@ class CustomerService:
             contacts.append(contact)
 
         AuthService.record_audit(
-            company_id=company_id,
             module="partner",
             action="create_customer",
             biz_id=customer.id,
@@ -409,14 +398,13 @@ class CustomerService:
             },
         )
         db.session.commit()
-        data = self._enrich_customer_dicts(company_id=company_id, customers=[customer])[0]
+        data = self._enrich_customer_dicts(customers=[customer])[0]
         data["contacts"] = [c.to_dict() for c in contacts]
         return data
 
     @staticmethod
     def compute_credit_summaries(
         *,
-        company_id: int,
         customers: list[Customer],
         exclude_order_id: int | None = None,
     ) -> dict[int, dict[str, Any]]:
@@ -431,7 +419,6 @@ class CustomerService:
             OrderInfo.due_date,
             OrderInfo.settlement_type,
         ).where(
-            OrderInfo.company_id == company_id,
             OrderInfo.customer_id.in_(customer_ids),
             OrderInfo.deleted_at == DELETED_AT_ZERO,
             OrderInfo.is_exclude_stat == 0,
@@ -451,7 +438,6 @@ class CustomerService:
                 for oid, amt in db.session.execute(
                     select(OrderPayment.order_id, func.sum(OrderPayment.pay_amount))
                     .where(
-                        OrderPayment.company_id == company_id,
                         OrderPayment.order_id.in_(order_ids),
                         OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
                     )
@@ -461,7 +447,6 @@ class CustomerService:
             for oid, method, amt in db.session.execute(
                 select(Refund.order_id, Refund.refund_method, func.sum(Refund.refund_amount))
                 .where(
-                    Refund.company_id == company_id,
                     Refund.order_id.in_(order_ids),
                     Refund.status == RefundStatus.SUCCESS.value,
                 )
@@ -528,28 +513,26 @@ class CustomerService:
     def get_customer_credit_summary(
         self,
         *,
-        company_id: int,
         customer_id: int,
         ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
-        customer = self.customer_repo.get_by_id(customer_id, company_id=company_id)
+        customer = self.customer_repo.get_by_id(customer_id, )
         if customer is None:
             raise NotFoundError("客户不存在")
         self._assert_customer_visible(
-            company_id=company_id, customer=customer, ctx=self._resolve_ctx(ctx)
+            customer=customer, ctx=self._resolve_ctx(ctx)
         )
-        return self.compute_credit_summaries(company_id=company_id, customers=[customer])[customer.id]
+        return self.compute_credit_summaries(customers=[customer])[customer.id]
 
     def list_customers(
         self,
         *,
-        company_id: int,
         query: CustomerQuerySchema,
         ctx: RequestContext | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         resolved_ctx = self._resolve_ctx(ctx)
-        stmt = self.customer_repo.base_query(company_id=company_id)
-        stmt = self._apply_customer_visibility(stmt, company_id=company_id, ctx=resolved_ctx)
+        stmt = self.customer_repo.base_query()
+        stmt = self._apply_customer_visibility(stmt, ctx=resolved_ctx)
         if query.keyword:
             like = f"%{query.keyword}%"
             stmt = stmt.where(
@@ -617,8 +600,8 @@ class CustomerService:
             stmt = stmt.where(Customer.status == query.status)
         stmt = stmt.order_by(Customer.id.desc())
         rows, total = self.customer_repo.paginate(stmt, page=query.page, page_size=query.page_size)
-        credit_map = self.compute_credit_summaries(company_id=company_id, customers=rows)
-        enriched = self._enrich_customer_dicts(company_id=company_id, customers=rows)
+        credit_map = self.compute_credit_summaries(customers=rows)
+        enriched = self._enrich_customer_dicts(customers=rows)
         for d in enriched:
             cs = credit_map.get(int(d["id"]))
             if cs:
@@ -633,30 +616,27 @@ class CustomerService:
     def get_customer_detail(
         self,
         *,
-        company_id: int,
         customer_id: int,
         ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
-        customer = self.customer_repo.get_by_id(customer_id, company_id=company_id)
+        customer = self.customer_repo.get_by_id(customer_id, )
         if customer is None:
             raise NotFoundError("客户不存在")
         self._assert_customer_visible(
-            company_id=company_id, customer=customer, ctx=self._resolve_ctx(ctx)
+            customer=customer, ctx=self._resolve_ctx(ctx)
         )
         contacts = self.list_contacts(
-            company_id=company_id, rel_type=ContactRelType.CUSTOMER, rel_id=customer_id
+            rel_type=ContactRelType.CUSTOMER, rel_id=customer_id
         )
         shops = db.session.execute(
             select(CustomerShopRel.shop_id, Shop.shop_name, Shop.platform, CustomerShopRel.created_at)
             .join(Shop, Shop.id == CustomerShopRel.shop_id)
             .where(
-                CustomerShopRel.company_id == company_id,
                 CustomerShopRel.customer_id == customer_id,
-                Shop.company_id == company_id,
                 Shop.deleted_at == DELETED_AT_ZERO,
             )
         ).mappings().all()
-        data = self._enrich_customer_dicts(company_id=company_id, customers=[customer])[0]
+        data = self._enrich_customer_dicts(customers=[customer])[0]
         data["contacts"] = contacts
         data["shops"] = [dict(s) for s in shops]
         return data
@@ -664,24 +644,23 @@ class CustomerService:
     def update_customer(
         self,
         *,
-        company_id: int,
         customer_id: int,
         payload: CustomerUpdateSchema,
         ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         resolved_ctx = self._resolve_ctx(ctx)
-        customer = self.customer_repo.get_by_id(customer_id, company_id=company_id)
+        customer = self.customer_repo.get_by_id(customer_id, )
         if customer is None:
             raise NotFoundError("客户不存在")
         self._assert_customer_visible(
-            company_id=company_id, customer=customer, ctx=resolved_ctx
+            customer=customer, ctx=resolved_ctx
         )
         if self._is_public_customer(customer):
             if not self._can_view_all_customers(resolved_ctx):
                 raise PermissionDeniedError("公海客户不可直接编辑，请先认领到所属店铺后再操作")
         else:
             self._assert_customer_owned(
-                company_id=company_id, customer=customer, ctx=resolved_ctx, action_label="编辑"
+                customer=customer, ctx=resolved_ctx, action_label="编辑"
             )
 
         updates = payload.model_dump(exclude_none=True)
@@ -710,13 +689,12 @@ class CustomerService:
                     shop = db.session.scalars(
                         select(Shop).where(
                             Shop.id == int(v),
-                            Shop.company_id == company_id,
                             Shop.deleted_at == DELETED_AT_ZERO,
                         )
                     ).first()
                     if shop is None:
                         raise NotFoundError("所选归属店铺不存在")
-                    active_shop_ids = self._resolve_user_shop_ids(company_id, resolved_ctx)
+                    active_shop_ids = self._resolve_user_shop_ids(resolved_ctx)
                     if (
                         not self._can_view_all_customers(resolved_ctx)
                         and shop.id not in active_shop_ids
@@ -727,30 +705,29 @@ class CustomerService:
                     if int(customer.customer_type or 0) == int(CustomerType.PUBLIC_POOL):
                         customer.customer_type = int(CustomerType.INDIVIDUAL)
                     self._ensure_customer_shop_rel(
-                        company_id=company_id, customer_id=customer.id, shop_id=shop.id
+                        customer_id=customer.id, shop_id=shop.id
                     )
             else:
                 setattr(customer, k, v)
         if "owner_shop_id" in payload.model_fields_set and payload.owner_shop_id in (None, 0):
             customer.owner_shop_id = None
         db.session.commit()
-        return self._enrich_customer_dicts(company_id=company_id, customers=[customer])[0]
+        return self._enrich_customer_dicts(customers=[customer])[0]
 
     def release_customer_to_pool(
         self,
         *,
-        company_id: int,
         customer_id: int,
         ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         resolved_ctx = self._resolve_ctx(ctx)
-        customer = self.customer_repo.get_by_id(customer_id, company_id=company_id)
+        customer = self.customer_repo.get_by_id(customer_id, )
         if customer is None:
             raise NotFoundError("客户不存在")
         if self._is_public_customer(customer):
             raise BusinessError("该客户已在公海客户池中")
         self._assert_customer_owned(
-            company_id=company_id, customer=customer, ctx=resolved_ctx, action_label="释放到公海"
+            customer=customer, ctx=resolved_ctx, action_label="释放到公海"
         )
         prev_shop_id = customer.owner_shop_id
         prev_emp_id = customer.owner_employee_id
@@ -758,7 +735,6 @@ class CustomerService:
         customer.owner_shop_id = None
         customer.owner_employee_id = None
         AuthService.record_audit(
-            company_id=company_id,
             module="partner",
             action="release_customer_to_pool",
             biz_id=customer.id,
@@ -769,12 +745,11 @@ class CustomerService:
             },
         )
         db.session.commit()
-        return self._enrich_customer_dicts(company_id=company_id, customers=[customer])[0]
+        return self._enrich_customer_dicts(customers=[customer])[0]
 
     def claim_customer_from_pool(
         self,
         *,
-        company_id: int,
         customer_id: int,
         payload: CustomerClaimSchema,
         ctx: RequestContext | None = None,
@@ -782,7 +757,6 @@ class CustomerService:
         resolved_ctx = self._resolve_ctx(ctx)
         claim_stmt = select(Customer).where(
             Customer.id == customer_id,
-            Customer.company_id == company_id,
             Customer.deleted_at == DELETED_AT_ZERO,
         )
         if db.engine.dialect.name != "sqlite":
@@ -793,7 +767,7 @@ class CustomerService:
         if not self._is_public_customer(customer):
             raise BusinessError("该客户不属于公海客户，无需认领")
 
-        active_shop_ids = self._resolve_user_shop_ids(company_id, resolved_ctx)
+        active_shop_ids = self._resolve_user_shop_ids(resolved_ctx)
         if not self._can_view_all_customers(resolved_ctx) and not active_shop_ids:
             raise PermissionDeniedError("当前员工未归属任何店铺，不可认领公海客户，请联系管理员分配归属店铺")
 
@@ -802,7 +776,6 @@ class CustomerService:
             shop = db.session.scalars(
                 select(Shop).where(
                     Shop.id == payload.shop_id,
-                    Shop.company_id == company_id,
                     Shop.deleted_at == DELETED_AT_ZERO,
                 )
             ).first()
@@ -828,10 +801,9 @@ class CustomerService:
             else:
                 customer.customer_type = int(CustomerType.INDIVIDUAL)
         self._ensure_customer_shop_rel(
-            company_id=company_id, customer_id=customer.id, shop_id=target_shop_id
+            customer_id=customer.id, shop_id=target_shop_id
         )
         AuthService.record_audit(
-            company_id=company_id,
             module="partner",
             action="claim_customer_from_pool",
             biz_id=customer.id,
@@ -842,17 +814,16 @@ class CustomerService:
             },
         )
         db.session.commit()
-        return self._enrich_customer_dicts(company_id=company_id, customers=[customer])[0]
+        return self._enrich_customer_dicts(customers=[customer])[0]
 
     def delete_customer(
         self,
         *,
-        company_id: int,
         customer_id: int,
         ctx: RequestContext | None = None,
     ) -> None:
         resolved_ctx = self._resolve_ctx(ctx)
-        customer = self.customer_repo.get_by_id(customer_id, company_id=company_id)
+        customer = self.customer_repo.get_by_id(customer_id, )
         if customer is None:
             raise NotFoundError("客户不存在")
         if self._is_public_customer(customer):
@@ -860,9 +831,9 @@ class CustomerService:
                 raise PermissionDeniedError("仅管理员或经理可删除公海客户")
         else:
             self._assert_customer_owned(
-                company_id=company_id, customer=customer, ctx=resolved_ctx, action_label="删除"
+                customer=customer, ctx=resolved_ctx, action_label="删除"
             )
-        if self._customer_has_open_business(company_id=company_id, customer_id=customer_id):
+        if self._customer_has_open_business(customer_id=customer_id):
             raise BusinessError("该客户存在未完结订单或未结清应收，不能删除，请先结清或作废相关单据")
         customer.status = 0
         customer.soft_delete()
@@ -879,23 +850,21 @@ class CustomerService:
     def create_follow_up(
         self,
         *,
-        company_id: int,
         customer_id: int,
         payload: CustomerFollowUpCreateSchema,
         ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         resolved_ctx = self._resolve_ctx(ctx)
-        customer = self.customer_repo.get_by_id(customer_id, company_id=company_id)
+        customer = self.customer_repo.get_by_id(customer_id, )
         if customer is None:
             raise NotFoundError("客户不存在")
         self._assert_customer_visible(
-            company_id=company_id, customer=customer, ctx=resolved_ctx
+            customer=customer, ctx=resolved_ctx
         )
 
         now_naive = business_now().replace(tzinfo=None)
         next_at = self._strip_tz(payload.next_follow_at)
         record = CustomerFollowUp(
-            company_id=company_id,
             customer_id=customer.id,
             shop_id=customer.owner_shop_id,
             employee_id=resolved_ctx.employee_id if resolved_ctx else None,
@@ -926,7 +895,6 @@ class CustomerService:
 
         db.session.flush()
         AuthService.record_audit(
-            company_id=company_id,
             module="partner",
             action="create_customer_follow_up",
             biz_id=record.id,
@@ -938,12 +906,11 @@ class CustomerService:
             },
         )
         db.session.commit()
-        return self._enrich_follow_ups(company_id=company_id, records=[record])[0]
+        return self._enrich_follow_ups(records=[record])[0]
 
     def delete_follow_up(
         self,
         *,
-        company_id: int,
         follow_up_id: int,
         ctx: RequestContext | None = None,
     ) -> None:
@@ -953,7 +920,6 @@ class CustomerService:
         rec = db.session.scalars(
             select(CustomerFollowUp).where(
                 CustomerFollowUp.id == follow_up_id,
-                CustomerFollowUp.company_id == company_id,
                 CustomerFollowUp.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -963,12 +929,11 @@ class CustomerService:
         db.session.flush()
 
         # Recompute Customer's last_follow_at / next_follow_at / follow_stage from remaining records
-        customer = self.customer_repo.get_by_id(rec.customer_id, company_id=company_id)
+        customer = self.customer_repo.get_by_id(rec.customer_id, )
         if customer is not None:
             latest = db.session.scalars(
                 select(CustomerFollowUp)
                 .where(
-                    CustomerFollowUp.company_id == company_id,
                     CustomerFollowUp.customer_id == customer.id,
                     CustomerFollowUp.deleted_at == DELETED_AT_ZERO,
                 )
@@ -990,7 +955,7 @@ class CustomerService:
         db.session.commit()
 
     def _enrich_follow_ups(
-        self, *, company_id: int, records: list[CustomerFollowUp]
+        self, *, records: list[CustomerFollowUp]
     ) -> list[dict[str, Any]]:
         if not records:
             return []
@@ -1001,7 +966,7 @@ class CustomerService:
         cust_map = {
             int(c.id): c
             for c in db.session.scalars(
-                select(Customer).where(Customer.company_id == company_id, Customer.id.in_(cust_ids))
+                select(Customer).where(Customer.id.in_(cust_ids))
             ).all()
         }
         emp_map: dict[int, str] = {}
@@ -1009,7 +974,7 @@ class CustomerService:
             emp_map = {
                 int(e.id): e.name
                 for e in db.session.scalars(
-                    select(Employee).where(Employee.company_id == company_id, Employee.id.in_(emp_ids))
+                    select(Employee).where(Employee.id.in_(emp_ids))
                 ).all()
             }
         shop_map: dict[int, str] = {}
@@ -1017,7 +982,7 @@ class CustomerService:
             shop_map = {
                 int(s.id): s.shop_name
                 for s in db.session.scalars(
-                    select(Shop).where(Shop.company_id == company_id, Shop.id.in_(shop_ids))
+                    select(Shop).where(Shop.id.in_(shop_ids))
                 ).all()
             }
 
@@ -1026,7 +991,6 @@ class CustomerService:
             for cid, max_id in db.session.execute(
                 select(CustomerFollowUp.customer_id, func.max(CustomerFollowUp.id))
                 .where(
-                    CustomerFollowUp.company_id == company_id,
                     CustomerFollowUp.customer_id.in_(cust_ids),
                     CustomerFollowUp.deleted_at == DELETED_AT_ZERO,
                 )
@@ -1067,16 +1031,15 @@ class CustomerService:
     def get_customer_timeline(
         self,
         *,
-        company_id: int,
         customer_id: int,
         ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         resolved_ctx = self._resolve_ctx(ctx)
-        customer = self.customer_repo.get_by_id(customer_id, company_id=company_id)
+        customer = self.customer_repo.get_by_id(customer_id, )
         if customer is None:
             raise NotFoundError("客户不存在")
         self._assert_customer_visible(
-            company_id=company_id, customer=customer, ctx=resolved_ctx
+            customer=customer, ctx=resolved_ctx
         )
 
         # 1. Follow-up logs
@@ -1084,7 +1047,6 @@ class CustomerService:
             db.session.scalars(
                 select(CustomerFollowUp)
                 .where(
-                    CustomerFollowUp.company_id == company_id,
                     CustomerFollowUp.customer_id == customer.id,
                     CustomerFollowUp.deleted_at == DELETED_AT_ZERO,
                 )
@@ -1092,7 +1054,7 @@ class CustomerService:
                 .limit(100)
             ).all()
         )
-        enriched_fu = self._enrich_follow_ups(company_id=company_id, records=follow_ups)
+        enriched_fu = self._enrich_follow_ups(records=follow_ups)
 
         events: list[dict[str, Any]] = []
         for f in enriched_fu:
@@ -1115,7 +1077,6 @@ class CustomerService:
         samples = db.session.scalars(
             select(SampleOrder)
             .where(
-                SampleOrder.company_id == company_id,
                 SampleOrder.customer_id == customer.id,
                 SampleOrder.deleted_at == DELETED_AT_ZERO,
             )
@@ -1139,7 +1100,6 @@ class CustomerService:
         orders = db.session.scalars(
             select(OrderInfo)
             .where(
-                OrderInfo.company_id == company_id,
                 OrderInfo.customer_id == customer.id,
                 OrderInfo.deleted_at == DELETED_AT_ZERO,
                 OrderInfo.is_exclude_stat == 0,
@@ -1164,7 +1124,6 @@ class CustomerService:
         pool_logs = db.session.scalars(
             select(AuditLog)
             .where(
-                AuditLog.company_id == company_id,
                 AuditLog.module == "partner",
                 AuditLog.biz_id == str(customer.id),
                 AuditLog.action.in_(["release_customer_to_pool", "claim_customer_from_pool"]),
@@ -1178,7 +1137,7 @@ class CustomerService:
             op_map = {
                 int(e.id): e.name
                 for e in db.session.scalars(
-                    select(Employee).where(Employee.company_id == company_id, Employee.id.in_(op_ids))
+                    select(Employee).where(Employee.id.in_(op_ids))
                 ).all()
             }
         for lg in pool_logs:
@@ -1197,29 +1156,25 @@ class CustomerService:
 
         events.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
         return {
-            "customer": self._enrich_customer_dicts(company_id=company_id, customers=[customer])[0],
+            "customer": self._enrich_customer_dicts(customers=[customer])[0],
             "events": events,
         }
 
     def list_follow_ups(
         self,
         *,
-        company_id: int,
         query: FollowUpQuerySchema,
         ctx: RequestContext | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         resolved_ctx = self._resolve_ctx(ctx)
         stmt = select(CustomerFollowUp).where(
-            CustomerFollowUp.company_id == company_id,
             CustomerFollowUp.deleted_at == DELETED_AT_ZERO,
         )
         if not self._can_view_all_customers(resolved_ctx):
             vis_cust_subq = self._apply_customer_visibility(
                 select(Customer.id).where(
-                    Customer.company_id == company_id,
                     Customer.deleted_at == DELETED_AT_ZERO,
                 ),
-                company_id=company_id,
                 ctx=resolved_ctx,
             )
             conds = [CustomerFollowUp.customer_id.in_(vis_cust_subq)]
@@ -1248,7 +1203,6 @@ class CustomerService:
         if query.keyword:
             like = f"%{query.keyword}%"
             matched_cust_ids = select(Customer.id).where(
-                Customer.company_id == company_id,
                 Customer.deleted_at == DELETED_AT_ZERO,
                 Customer.customer_name.ilike(like),
             )
@@ -1260,12 +1214,11 @@ class CustomerService:
 
         stmt = stmt.order_by(CustomerFollowUp.created_at.desc(), CustomerFollowUp.id.desc())
         rows, total = self.customer_repo.paginate(stmt, page=query.page, page_size=query.page_size)
-        return self._enrich_follow_ups(company_id=company_id, records=rows), total
+        return self._enrich_follow_ups(records=rows), total
 
     def get_follow_up_summary(
         self,
         *,
-        company_id: int,
         start_date: date | None = None,
         end_date: date | None = None,
         shop_id: int | None = None,
@@ -1285,8 +1238,8 @@ class CustomerService:
         closed_stages = {CustomerFollowStage.WON.value, CustomerFollowStage.LOST.value}
 
         # 1. Visible customers for overdue / due_today / stale counts
-        cust_stmt = self.customer_repo.base_query(company_id=company_id)
-        cust_stmt = self._apply_customer_visibility(cust_stmt, company_id=company_id, ctx=resolved_ctx)
+        cust_stmt = self.customer_repo.base_query()
+        cust_stmt = self._apply_customer_visibility(cust_stmt, ctx=resolved_ctx)
         if shop_id is not None:
             cust_stmt = cust_stmt.where(Customer.owner_shop_id == shop_id)
         visible_customers = list(db.session.scalars(cust_stmt).all())
@@ -1311,7 +1264,6 @@ class CustomerService:
             biz_id_strs = [str(cid) for cid in new_cust_ids]
             create_logs = db.session.scalars(
                 select(AuditLog).where(
-                    AuditLog.company_id == company_id,
                     AuditLog.module == "partner",
                     AuditLog.action.in_(["create_customer", "release_customer_to_pool"]),
                     AuditLog.biz_id.in_(biz_id_strs),
@@ -1370,7 +1322,6 @@ class CustomerService:
 
         # 2. Follow-up records in date range
         fu_stmt = select(CustomerFollowUp).where(
-            CustomerFollowUp.company_id == company_id,
             CustomerFollowUp.deleted_at == DELETED_AT_ZERO,
             CustomerFollowUp.created_at >= dt_start,
             CustomerFollowUp.created_at <= dt_end,
@@ -1392,7 +1343,6 @@ class CustomerService:
 
         # 3. Pool release / claim audit logs in date range
         audit_stmt = select(AuditLog).where(
-            AuditLog.company_id == company_id,
             AuditLog.module == "partner",
             AuditLog.action.in_(["release_customer_to_pool", "claim_customer_from_pool"]),
             AuditLog.created_at >= dt_start,
@@ -1427,7 +1377,6 @@ class CustomerService:
         if can_all:
             active_emps = db.session.scalars(
                 select(Employee).where(
-                    Employee.company_id == company_id,
                     Employee.deleted_at == DELETED_AT_ZERO,
                     Employee.status == 1,
                 )
@@ -1438,8 +1387,7 @@ class CustomerService:
             me_emp = db.session.scalars(
                 select(Employee).where(
                     Employee.id == resolved_ctx.employee_id,
-                    Employee.company_id == company_id,
-                )
+                    )
             ).first()
             _ensure_emp(int(resolved_ctx.employee_id), me_emp.name if me_emp else resolved_ctx.username)
 
@@ -1492,7 +1440,7 @@ class CustomerService:
         missing_name_ids = [eid for eid, st in emp_stats.items() if not st["employee_name"]]
         if missing_name_ids:
             for emp in db.session.scalars(
-                select(Employee).where(Employee.company_id == company_id, Employee.id.in_(missing_name_ids))
+                select(Employee).where(Employee.id.in_(missing_name_ids))
             ).all():
                 emp_stats[int(emp.id)]["employee_name"] = emp.name
 
@@ -1533,12 +1481,11 @@ class CustomerService:
         }
 
     @staticmethod
-    def _customer_has_open_business(*, company_id: int, customer_id: int) -> bool:
+    def _customer_has_open_business(*, customer_id: int) -> bool:
         """Block deletion when the customer still carries unfinished orders or outstanding receivable."""
         open_orders = int(
             db.session.scalar(
                 select(func.count(OrderInfo.id)).where(
-                    OrderInfo.company_id == company_id,
                     OrderInfo.customer_id == customer_id,
                     OrderInfo.deleted_at == DELETED_AT_ZERO,
                     OrderInfo.order_status.notin_(
@@ -1552,7 +1499,6 @@ class CustomerService:
             return True
 
         order_ids = select(OrderInfo.id).where(
-            OrderInfo.company_id == company_id,
             OrderInfo.customer_id == customer_id,
             OrderInfo.deleted_at == DELETED_AT_ZERO,
             OrderInfo.is_exclude_stat == 0,
@@ -1569,7 +1515,6 @@ class CustomerService:
         paid = Decimal(
             db.session.scalar(
                 select(func.coalesce(func.sum(OrderPayment.pay_amount), Decimal("0.00"))).where(
-                    OrderPayment.company_id == company_id,
                     OrderPayment.order_id.in_(order_ids),
                     OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
                 )
@@ -1579,7 +1524,6 @@ class CustomerService:
         refunded = Decimal(
             db.session.scalar(
                 select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
-                    Refund.company_id == company_id,
                     Refund.order_id.in_(order_ids),
                     Refund.status == RefundStatus.SUCCESS.value,
                 )
@@ -1595,13 +1539,12 @@ class CustomerService:
     def add_contact(
         self,
         *,
-        company_id: int,
         rel_type: ContactRelType,
         rel_id: int,
         payload: CompanyContactInput,
     ) -> dict[str, Any]:
         if rel_type == ContactRelType.CUSTOMER:
-            customer = self.customer_repo.get_by_id(rel_id, company_id=company_id)
+            customer = self.customer_repo.get_by_id(rel_id, )
             if customer is None:
                 raise NotFoundError("客户不存在")
             resolved_ctx = self._resolve_ctx()
@@ -1610,20 +1553,18 @@ class CustomerService:
                     raise PermissionDeniedError("公海客户不可直接维护联系人，请先认领")
             else:
                 self._assert_customer_owned(
-                    company_id=company_id, customer=customer, ctx=resolved_ctx, action_label="维护联系人"
+                    customer=customer, ctx=resolved_ctx, action_label="维护联系人"
                 )
         elif rel_type == ContactRelType.SUPPLIER:
             sup = db.session.scalar(
                 select(Supplier.id).where(
                     Supplier.id == rel_id,
-                    Supplier.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
                     Supplier.deleted_at == DELETED_AT_ZERO,
                 )
             )
             if sup is None:
                 raise NotFoundError("供应商不存在")
         contact = CompanyContact(
-            company_id=company_id,
             rel_type=rel_type.value,
             rel_id=rel_id,
             contact_name=payload.contact_name,
@@ -1639,21 +1580,19 @@ class CustomerService:
     def list_contacts(
         self,
         *,
-        company_id: int,
         rel_type: ContactRelType,
         rel_id: int,
     ) -> list[dict[str, Any]]:
         if rel_type == ContactRelType.CUSTOMER:
-            customer = self.customer_repo.get_by_id(rel_id, company_id=company_id)
+            customer = self.customer_repo.get_by_id(rel_id, )
             if customer is None:
                 raise NotFoundError("客户不存在")
             self._assert_customer_visible(
-                company_id=company_id, customer=customer, ctx=self._resolve_ctx()
+                customer=customer, ctx=self._resolve_ctx()
             )
         rows = db.session.scalars(
             select(CompanyContact)
             .where(
-                CompanyContact.company_id == company_id,
                 CompanyContact.rel_type == rel_type.value,
                 CompanyContact.rel_id == rel_id,
             )
@@ -1673,7 +1612,6 @@ class CustomerService:
     def update_contact(
         self,
         *,
-        company_id: int,
         contact_id: int,
         payload: CompanyContactUpdateSchema,
         ctx: Any | None = None,
@@ -1681,17 +1619,16 @@ class CustomerService:
         contact = db.session.scalars(
             select(CompanyContact).where(
                 CompanyContact.id == contact_id,
-                CompanyContact.company_id == company_id,
-            )
+                )
         ).first()
         if contact is None:
             raise NotFoundError("联系人不存在")
         self._assert_contact_write_perm(contact, ctx)
         if contact.rel_type == ContactRelType.CUSTOMER.value:
-            customer = self.customer_repo.get_by_id(contact.rel_id, company_id=company_id)
+            customer = self.customer_repo.get_by_id(contact.rel_id, )
             if customer is not None:
                 self._assert_customer_owned(
-                    company_id=company_id, customer=customer, ctx=self._resolve_ctx(ctx), action_label="编辑联系人"
+                    customer=customer, ctx=self._resolve_ctx(ctx), action_label="编辑联系人"
                 )
         for k, v in payload.model_dump(exclude_none=True).items():
             setattr(contact, k, v)
@@ -1701,24 +1638,22 @@ class CustomerService:
     def delete_contact(
         self,
         *,
-        company_id: int,
         contact_id: int,
         ctx: Any | None = None,
     ) -> None:
         contact = db.session.scalars(
             select(CompanyContact).where(
                 CompanyContact.id == contact_id,
-                CompanyContact.company_id == company_id,
-            )
+                )
         ).first()
         if contact is None:
             raise NotFoundError("联系人不存在")
         self._assert_contact_write_perm(contact, ctx)
         if contact.rel_type == ContactRelType.CUSTOMER.value:
-            customer = self.customer_repo.get_by_id(contact.rel_id, company_id=company_id)
+            customer = self.customer_repo.get_by_id(contact.rel_id, )
             if customer is not None:
                 self._assert_customer_owned(
-                    company_id=company_id, customer=customer, ctx=self._resolve_ctx(ctx), action_label="删除联系人"
+                    customer=customer, ctx=self._resolve_ctx(ctx), action_label="删除联系人"
                 )
         db.session.delete(contact)
         db.session.commit()
@@ -1728,21 +1663,19 @@ class CustomerService:
     def bind_shop(
         self,
         *,
-        company_id: int,
         customer_id: int,
         payload: CustomerShopBindSchema,
     ) -> dict[str, Any]:
-        customer = self.customer_repo.get_by_id(customer_id, company_id=company_id)
+        customer = self.customer_repo.get_by_id(customer_id, )
         if customer is None:
             raise NotFoundError("客户不存在")
         resolved_ctx = self._resolve_ctx()
         self._assert_customer_owned(
-            company_id=company_id, customer=customer, ctx=resolved_ctx, action_label="绑定店铺"
+            customer=customer, ctx=resolved_ctx, action_label="绑定店铺"
         )
         shop = db.session.scalars(
             select(Shop).where(
                 Shop.id == payload.shop_id,
-                Shop.company_id == company_id,
                 Shop.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -1750,14 +1683,12 @@ class CustomerService:
             raise NotFoundError("店铺不存在")
         rel = db.session.scalars(
             select(CustomerShopRel).where(
-                CustomerShopRel.company_id == company_id,
                 CustomerShopRel.customer_id == customer_id,
                 CustomerShopRel.shop_id == payload.shop_id,
             )
         ).first()
         if rel is None:
             rel = CustomerShopRel(
-                company_id=company_id,
                 customer_id=customer_id,
                 shop_id=payload.shop_id,
             )
@@ -1765,16 +1696,15 @@ class CustomerService:
             db.session.commit()
         return rel.to_dict()
 
-    def unbind_shop(self, *, company_id: int, customer_id: int, shop_id: int) -> None:
-        customer = self.customer_repo.get_by_id(customer_id, company_id=company_id)
+    def unbind_shop(self, *, customer_id: int, shop_id: int) -> None:
+        customer = self.customer_repo.get_by_id(customer_id, )
         if customer is None:
             raise NotFoundError("客户不存在")
         self._assert_customer_owned(
-            company_id=company_id, customer=customer, ctx=self._resolve_ctx(), action_label="解绑店铺"
+            customer=customer, ctx=self._resolve_ctx(), action_label="解绑店铺"
         )
         db.session.execute(
             delete(CustomerShopRel).where(
-                CustomerShopRel.company_id == company_id,
                 CustomerShopRel.customer_id == customer_id,
                 CustomerShopRel.shop_id == shop_id,
             )
@@ -1784,18 +1714,16 @@ class CustomerService:
     def get_cross_shop_stats(
         self,
         *,
-        company_id: int,
         customer_id: int,
         include_brush: bool = False,
     ) -> dict[str, Any]:
-        customer = self.customer_repo.get_by_id(customer_id, company_id=company_id)
+        customer = self.customer_repo.get_by_id(customer_id, )
         if customer is None:
             raise NotFoundError("客户不存在")
         self._assert_customer_visible(
-            company_id=company_id, customer=customer, ctx=self._resolve_ctx()
+            customer=customer, ctx=self._resolve_ctx()
         )
         shops = self.order_repo.customer_cross_shop_matrix(
-            company_id=company_id,
             customer_id=customer_id,
             include_brush=include_brush,
         )
@@ -1809,10 +1737,9 @@ class CustomerService:
     def merge_customers(
         self,
         *,
-        company_id: int,
         payload: CustomerMergeSchema,
     ) -> dict[str, Any]:
-        target = self.customer_repo.get_by_id(payload.target_customer_id, company_id=company_id)
+        target = self.customer_repo.get_by_id(payload.target_customer_id, )
         if target is None:
             raise NotFoundError("目标主客户不存在")
 
@@ -1822,7 +1749,7 @@ class CustomerService:
 
         sources = list(
             db.session.scalars(
-                self.customer_repo.base_query(company_id=company_id).where(
+                self.customer_repo.base_query().where(
                     Customer.id.in_(source_ids)
                 )
             ).all()
@@ -1832,7 +1759,6 @@ class CustomerService:
 
         try:
             migrated = self.customer_repo.reassign_customer_references(
-                company_id=company_id,
                 source_ids=source_ids,
                 target_id=target.id,
             )
@@ -1842,7 +1768,6 @@ class CustomerService:
 
             order_cnt = db.session.scalar(
                 select(func.count(OrderInfo.id)).where(
-                    OrderInfo.company_id == company_id,
                     OrderInfo.customer_id == target.id,
                     OrderInfo.deleted_at == DELETED_AT_ZERO,
                     OrderInfo.is_exclude_stat == 0,
@@ -1865,32 +1790,27 @@ class CustomerService:
     # --- Supplier & Quotes ---
 
     def create_supplier(
-        self, *, company_id: int, payload: SupplierCreateSchema
+        self, *, payload: SupplierCreateSchema
     ) -> dict[str, Any]:
-        if payload.is_global and not get_context().is_super_admin:
-            raise PermissionDeniedError("仅管理员可创建全局共享供应商")
-        target_company_id = GLOBAL_COMPANY_ID if payload.is_global else company_id
         dup = db.session.scalars(
             select(Supplier).where(
-                Supplier.company_id == target_company_id,
                 Supplier.supplier_code == payload.supplier_code,
                 Supplier.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
         if dup is not None:
             raise ConflictError("该供应商编码已存在")
-        data = payload.model_dump(exclude={"is_global"})
+        data = payload.model_dump()
         data["taxpayer_type"] = payload.taxpayer_type.value
-        supplier = Supplier(company_id=target_company_id, status=1, **data)
+        supplier = Supplier(status=1, **data)
         db.session.add(supplier)
         db.session.commit()
         return supplier.to_dict()
 
     def list_suppliers(
-        self, *, company_id: int, query: SupplierQuerySchema
+        self, *, query: SupplierQuerySchema
     ) -> tuple[list[dict[str, Any]], int]:
         stmt = select(Supplier).where(
-            Supplier.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
             Supplier.deleted_at == DELETED_AT_ZERO,
         )
         if query.keyword:
@@ -1912,23 +1832,21 @@ class CustomerService:
         ).all()
         return [r.to_dict() for r in rows], total
 
-    def get_supplier_detail(self, *, company_id: int, supplier_id: int) -> dict[str, Any]:
+    def get_supplier_detail(self, *, supplier_id: int) -> dict[str, Any]:
         sup = db.session.scalars(
             select(Supplier).where(
                 Supplier.id == supplier_id,
-                Supplier.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
                 Supplier.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
         if sup is None:
             raise NotFoundError("供应商不存在")
         contacts = self.list_contacts(
-            company_id=company_id, rel_type=ContactRelType.SUPPLIER, rel_id=supplier_id
+            rel_type=ContactRelType.SUPPLIER, rel_id=supplier_id
         )
         quotes = db.session.scalars(
             select(SupplierQuote)
             .where(
-                SupplierQuote.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
                 SupplierQuote.supplier_id == supplier_id,
                 SupplierQuote.deleted_at == DELETED_AT_ZERO,
             )
@@ -1942,14 +1860,12 @@ class CustomerService:
     def update_supplier(
         self,
         *,
-        company_id: int,
         supplier_id: int,
         payload: SupplierUpdateSchema,
     ) -> dict[str, Any]:
         sup = db.session.scalars(
             select(Supplier).where(
                 Supplier.id == supplier_id,
-                Supplier.company_id == company_id,
                 Supplier.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -1958,7 +1874,6 @@ class CustomerService:
         if payload.supplier_code is not None and payload.supplier_code != sup.supplier_code:
             dup = db.session.scalars(
                 select(Supplier).where(
-                    Supplier.company_id == company_id,
                     Supplier.supplier_code == payload.supplier_code,
                     Supplier.id != sup.id,
                     Supplier.deleted_at == DELETED_AT_ZERO,
@@ -1974,7 +1889,7 @@ class CustomerService:
         db.session.commit()
         return sup.to_dict()
 
-    def delete_supplier(self, *, company_id: int, supplier_id: int) -> None:
+    def delete_supplier(self, *, supplier_id: int) -> None:
         from app.core.constants import PurchaseStatus
         from app.models.inventory import InventoryBatch
         from app.models.purchase import PurchaseOrder
@@ -1982,7 +1897,6 @@ class CustomerService:
         sup = db.session.scalars(
             select(Supplier).where(
                 Supplier.id == supplier_id,
-                Supplier.company_id == company_id,
                 Supplier.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -1991,7 +1905,6 @@ class CustomerService:
 
         remaining_stock = db.session.scalar(
             select(func.coalesce(func.sum(InventoryBatch.stock_qty), 0)).where(
-                InventoryBatch.company_id == company_id,
                 InventoryBatch.supplier_id == supplier_id,
                 InventoryBatch.deleted_at == DELETED_AT_ZERO,
             )
@@ -2003,7 +1916,6 @@ class CustomerService:
 
         open_po_cnt = db.session.scalar(
             select(func.count(PurchaseOrder.id)).where(
-                PurchaseOrder.company_id == company_id,
                 PurchaseOrder.supplier_id == supplier_id,
                 PurchaseOrder.deleted_at == DELETED_AT_ZERO,
                 PurchaseOrder.status.in_(
@@ -2017,7 +1929,6 @@ class CustomerService:
         sup.status = 0
         sup.soft_delete()
         AuthService.record_audit(
-            company_id=company_id,
             module="partner",
             action="delete_supplier",
             biz_id=sup.id,
@@ -2026,16 +1937,11 @@ class CustomerService:
         db.session.commit()
 
     def create_supplier_quote(
-        self, *, company_id: int, payload: SupplierQuoteCreateSchema
+        self, *, payload: SupplierQuoteCreateSchema
     ) -> dict[str, Any]:
-        if payload.is_global and not get_context().is_super_admin:
-            raise PermissionDeniedError("仅管理员可创建全局通用报价")
-        target_company_id = GLOBAL_COMPANY_ID if payload.is_global else company_id
-        allowed_cids = [GLOBAL_COMPANY_ID] if payload.is_global else [GLOBAL_COMPANY_ID, company_id]
         sup_exists = db.session.scalar(
             select(Supplier.id).where(
                 Supplier.id == payload.supplier_id,
-                Supplier.company_id.in_(allowed_cids),
                 Supplier.deleted_at == DELETED_AT_ZERO,
             )
         )
@@ -2044,7 +1950,6 @@ class CustomerService:
         sku_exists = db.session.scalar(
             select(ProductSku.id).where(
                 ProductSku.id == payload.sku_id,
-                ProductSku.company_id.in_(allowed_cids),
                 ProductSku.deleted_at == DELETED_AT_ZERO,
             )
         )
@@ -2052,8 +1957,7 @@ class CustomerService:
             raise NotFoundError("SKU 不存在或无权引用")
         today = today_business()
         quote = SupplierQuote(
-            company_id=target_company_id,
-            quote_no=next_doc_no(company_id=target_company_id, prefix=DocPrefix.QUOTE.value),
+            quote_no=next_doc_no(prefix=DocPrefix.QUOTE.value),
             supplier_id=payload.supplier_id,
             sku_id=payload.sku_id,
             quote_price=payload.quote_price,
@@ -2070,15 +1974,12 @@ class CustomerService:
         return quote.to_dict()
 
     def create_supplier_quotes_batch(
-        self, *, company_id: int, payload: SupplierQuoteBatchCreateSchema
+        self, *, payload: SupplierQuoteBatchCreateSchema
     ) -> dict[str, Any]:
         """Batch-create multiple SKU quotes for a supplier under one shared quote sheet prefix."""
-        if payload.is_global and not get_context().is_super_admin:
-            raise PermissionDeniedError("仅管理员可创建全局通用报价")
         supplier = db.session.scalars(
             select(Supplier).where(
                 Supplier.id == payload.supplier_id,
-                Supplier.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
                 Supplier.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -2090,7 +1991,6 @@ class CustomerService:
             db.session.scalars(
                 select(ProductSku.id).where(
                     ProductSku.id.in_(sku_ids),
-                    ProductSku.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
                     ProductSku.deleted_at == DELETED_AT_ZERO,
                 )
             ).all()
@@ -2098,12 +1998,10 @@ class CustomerService:
         missing = [sid for sid in sku_ids if sid not in existing_skus]
         if missing:
             raise NotFoundError(f"部分 SKU 不存在: {missing}")
-
-        target_company_id = GLOBAL_COMPANY_ID if payload.is_global else company_id
         today = today_business()
         quote_date = payload.quote_date or today
         valid_start = payload.valid_start_date or today
-        base_no = next_doc_no(company_id=target_company_id, prefix=DocPrefix.QUOTE.value)
+        base_no = next_doc_no(prefix=DocPrefix.QUOTE.value)
         total_items = len(payload.items)
 
         created: list[SupplierQuote] = []
@@ -2117,7 +2015,6 @@ class CustomerService:
                 else (item_remark or header_remark)
             )[:500]
             q = SupplierQuote(
-                company_id=target_company_id,
                 quote_no=quote_no,
                 supplier_id=payload.supplier_id,
                 sku_id=item.sku_id,
@@ -2139,7 +2036,6 @@ class CustomerService:
 
         db.session.flush()
         AuthService.record_audit(
-            company_id=company_id,
             module="partner",
             action="create_supplier_quotes",
             biz_id=base_no,
@@ -2162,10 +2058,9 @@ class CustomerService:
         }
 
     def list_supplier_quotes(
-        self, *, company_id: int, query: SupplierQuoteQuerySchema
+        self, *, query: SupplierQuoteQuerySchema
     ) -> tuple[list[dict[str, Any]], int]:
         stmt = select(SupplierQuote).where(
-            SupplierQuote.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
             SupplierQuote.deleted_at == DELETED_AT_ZERO,
         )
         if query.supplier_id is not None:
@@ -2199,8 +2094,7 @@ class CustomerService:
             sup_rows = db.session.execute(
                 select(Supplier.id, Supplier.supplier_name).where(
                     Supplier.id.in_(supplier_ids),
-                    Supplier.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
-                )
+                    )
             ).all()
             supplier_map = {int(sid): str(name) for sid, name in sup_rows if name}
         items = []
@@ -2213,14 +2107,12 @@ class CustomerService:
     def update_supplier_quote(
         self,
         *,
-        company_id: int,
         quote_id: int,
         payload: SupplierQuoteUpdateSchema,
     ) -> dict[str, Any]:
         quote = db.session.scalars(
             select(SupplierQuote).where(
                 SupplierQuote.id == quote_id,
-                SupplierQuote.company_id == company_id,
                 SupplierQuote.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -2231,11 +2123,10 @@ class CustomerService:
         db.session.commit()
         return quote.to_dict()
 
-    def void_supplier_quote(self, *, company_id: int, quote_id: int) -> dict[str, Any]:
+    def void_supplier_quote(self, *, quote_id: int) -> dict[str, Any]:
         quote = db.session.scalars(
             select(SupplierQuote).where(
                 SupplierQuote.id == quote_id,
-                SupplierQuote.company_id == company_id,
                 SupplierQuote.deleted_at == DELETED_AT_ZERO,
             )
         ).first()

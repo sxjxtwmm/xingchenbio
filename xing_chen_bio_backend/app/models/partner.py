@@ -18,23 +18,21 @@ from app.core.constants import (
 from app.models.base import (
     BaseModel,
     CreatedOnlyMixin,
-    SharedTenantMixin,
     SoftDeleteMixin,
-    TenantMixin,
     TimestampMixin,
     UBigInt,
     UTinyInt,
 )
 
 
-class Customer(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+class Customer(BaseModel, TimestampMixin, SoftDeleteMixin):
     """客户信息表 (`customer`)."""
 
     __tablename__ = "customer"
     __table_args__ = (
-        Index("idx_customer_company_phone", "company_id", "phone"),
-        Index("idx_customer_company_taxno", "company_id", "credit_code"),
-        Index("idx_customer_company_pool_shop", "company_id", "is_public_pool", "owner_shop_id"),
+        Index("idx_customer_company_phone", "phone"),
+        Index("idx_customer_company_taxno", "credit_code"),
+        Index("idx_customer_company_pool_shop", "is_public_pool", "owner_shop_id"),
     )
 
     customer_type: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)
@@ -66,11 +64,11 @@ class Customer(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)
 
 
-class CompanyContact(BaseModel, TenantMixin, TimestampMixin):
+class CompanyContact(BaseModel, TimestampMixin):
     """客户/供应商联系人表 (`company_contact`, 无 deleted_at)."""
 
     __tablename__ = "company_contact"
-    __table_args__ = (Index("idx_cc_company_rel", "company_id", "rel_type", "rel_id"),)
+    __table_args__ = (Index("idx_cc_company_rel", "rel_type", "rel_id"),)
 
     rel_type: Mapped[str] = mapped_column(String(20), nullable=False)  # CUSTOMER / SUPPLIER
     rel_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
@@ -81,28 +79,28 @@ class CompanyContact(BaseModel, TenantMixin, TimestampMixin):
     remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
 
 
-class CustomerShopRel(BaseModel, TenantMixin, CreatedOnlyMixin):
+class CustomerShopRel(BaseModel, CreatedOnlyMixin):
     """客户店铺关联表 (`customer_shop_rel`, 无 deleted_at / updated_at)."""
 
     __tablename__ = "customer_shop_rel"
     __table_args__ = (
-        UniqueConstraint("company_id", "customer_id", "shop_id", name="uk_customer_shop"),
-        Index("idx_csr_company_shop", "company_id", "shop_id"),
+        UniqueConstraint("customer_id", "shop_id", name="uk_customer_shop"),
+        Index("idx_csr_company_shop", "shop_id"),
     )
 
     customer_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
     shop_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
 
 
-class CustomerFollowUp(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+class CustomerFollowUp(BaseModel, TimestampMixin, SoftDeleteMixin):
     """客户跟进记录表 (`customer_follow_up`)."""
 
     __tablename__ = "customer_follow_up"
     __table_args__ = (
-        Index("idx_cfu_company_customer_time", "company_id", "customer_id", "created_at"),
-        Index("idx_cfu_company_emp_time", "company_id", "employee_id", "created_at"),
-        Index("idx_cfu_company_shop_time", "company_id", "shop_id", "created_at"),
-        Index("idx_cfu_company_next", "company_id", "next_follow_at"),
+        Index("idx_cfu_company_customer_time", "customer_id", "created_at"),
+        Index("idx_cfu_company_emp_time", "employee_id", "created_at"),
+        Index("idx_cfu_company_shop_time", "shop_id", "created_at"),
+        Index("idx_cfu_company_next", "next_follow_at"),
     )
 
     customer_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
@@ -119,14 +117,14 @@ class CustomerFollowUp(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     next_plan: Mapped[str | None] = mapped_column(String(500), nullable=True, default="")
 
 
-class Supplier(BaseModel, SharedTenantMixin, TimestampMixin, SoftDeleteMixin):
+class Supplier(BaseModel, TimestampMixin, SoftDeleteMixin):
     """供应商信息表 (`supplier`, company_id=0 为全局共享供应商)."""
 
     __tablename__ = "supplier"
     __table_args__ = (
-        Index("idx_supplier_company_code", "company_id", "supplier_code"),
-        Index("idx_supplier_company_taxno", "company_id", "credit_code"),
-        Index("idx_supplier_company_status", "company_id", "status"),
+        Index("idx_supplier_company_code", "supplier_code"),
+        Index("idx_supplier_company_taxno", "credit_code"),
+        Index("idx_supplier_company_status", "status"),
     )
 
     supplier_code: Mapped[str] = mapped_column(String(64), nullable=False, default="")
@@ -145,16 +143,15 @@ class Supplier(BaseModel, SharedTenantMixin, TimestampMixin, SoftDeleteMixin):
     status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)
 
 
-class SupplierQuote(BaseModel, SharedTenantMixin, TimestampMixin, SoftDeleteMixin):
+class SupplierQuote(BaseModel, TimestampMixin, SoftDeleteMixin):
     """供应商SKU报价台账 (`supplier_quote`, company_id=0 为全局通用报价)."""
 
     __tablename__ = "supplier_quote"
     __table_args__ = (
-        UniqueConstraint("company_id", "quote_no", "deleted_at", name="uk_quote_company_no"),
-        Index("idx_quote_company_supplier_sku", "company_id", "supplier_id", "sku_id"),
+        UniqueConstraint("quote_no", "deleted_at", name="uk_quote_company_no"),
+        Index("idx_quote_company_supplier_sku", "supplier_id", "sku_id"),
         Index(
             "idx_quote_company_sku_valid",
-            "company_id",
             "sku_id",
             "status",
             "valid_start_date",

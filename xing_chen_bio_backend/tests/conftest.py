@@ -5,7 +5,11 @@ from __future__ import annotations
 import pytest
 
 from app import create_app
+from app.core.constants import DataScope
 from app.extensions import db
+from app.models.auth import UserAccount
+from app.models.org import Employee
+from app.services.auth_service import AuthService
 
 
 @pytest.fixture()
@@ -13,6 +17,25 @@ def app():
     application = create_app("testing")
     with application.app_context():
         db.create_all()
+        AuthService.ensure_builtin_permissions(commit=True)
+        AuthService.seed_preset_roles(commit=True)
+
+        employee = Employee(name="张经理", status=1)
+        db.session.add(employee)
+        db.session.flush()
+
+        admin = UserAccount(
+            username="admin",
+            employee_id=employee.id,
+            is_super_admin=1,
+            data_scope=DataScope.COMPANY.value,
+            status=1,
+            token_version=1,
+        )
+        admin.set_password("Password123!")
+        db.session.add(admin)
+        db.session.commit()
+
         yield application
         db.session.remove()
         db.drop_all()
@@ -25,26 +48,10 @@ def client(app):
 
 @pytest.fixture()
 def auth_headers(client):
-    """Bootstrap a tenant company + super-admin user and return Bearer auth headers."""
-    resp = client.post(
-        "/api/v1/auth/bootstrap",
-        json={
-            "company_code": "XC001",
-            "company_name": "星尘生物",
-            "username": "admin",
-            "password": "Password123!",
-            "employee_name": "张经理",
-        },
-    )
-    assert resp.status_code == 201
-
+    """Log in the seeded single-tenant administrator and return Bearer headers."""
     login_resp = client.post(
         "/api/v1/auth/login",
-        json={
-            "company_code": "XC001",
-            "username": "admin",
-            "password": "Password123!",
-        },
+        json={"username": "admin", "password": "Password123!"},
     )
     assert login_resp.status_code == 200
     token = login_resp.get_json()["data"]["access_token"]

@@ -22,7 +22,7 @@ from app.core.exceptions import (
 from app.core.permissions import BUILTIN_PERMISSIONS, PRESET_ROLE_TEMPLATES, merge_data_scopes
 from app.extensions import db
 from app.models.auth import AuditLog, Permission, Role, RolePermission, UserAccount, UserRole
-from app.models.org import Company, Employee, EmployeeShopCharge
+from app.models.org import Employee, EmployeeShopCharge
 from app.schemas.auth import (
     AuditLogQuerySchema,
     ChangePasswordSchema,
@@ -41,7 +41,6 @@ class AuthService:
     @staticmethod
     def record_audit(
         *,
-        company_id: int,
         operator_id: int | None = None,
         module: str,
         action: str,
@@ -54,7 +53,6 @@ class AuthService:
             resolved_op = get_employee_id()
         trace_id = get_trace_id() if has_request_context() else ""
         log = AuditLog(
-            company_id=company_id,
             operator_id=resolved_op,
             module=module,
             action=action,
@@ -93,14 +91,13 @@ class AuthService:
         return existing
 
     @classmethod
-    def seed_preset_roles(cls, *, company_id: int, commit: bool = True) -> list[dict[str, Any]]:
+    def seed_preset_roles(cls, *, commit: bool = True) -> list[dict[str, Any]]:
         """Idempotently seed preset trading-company roles (sales/shop_manager/purchaser/warehouse/finance)."""
         perm_map = cls.ensure_builtin_permissions(commit=False)
         existing_roles = {
             r.role_code: r
             for r in db.session.scalars(
                 select(Role).where(
-                    Role.company_id == company_id,
                     Role.deleted_at == DELETED_AT_ZERO,
                 )
             ).all()
@@ -111,7 +108,6 @@ class AuthService:
             if code in existing_roles:
                 continue
             role = Role(
-                company_id=company_id,
                 role_code=code,
                 role_name=str(tpl["role_name"]),
                 data_scope=str(tpl["data_scope"]),
@@ -124,7 +120,6 @@ class AuthService:
                 if perm is not None:
                     db.session.add(
                         RolePermission(
-                            company_id=company_id,
                             role_id=role.id,
                             permission_id=perm.id,
                         )
@@ -134,66 +129,12 @@ class AuthService:
             db.session.commit()
         return [r.to_dict() for r in created_roles]
 
-    @classmethod
-    def bootstrap_company_admin(
-        cls,
-        *,
-        company_code: str,
-        company_name: str,
-        username: str,
-        password: str,
-        employee_name: str = "系统管理员",
-    ) -> dict[str, Any]:
-        existing = db.session.scalars(
-            select(Company).where(
-                Company.company_code == company_code,
-                Company.deleted_at == DELETED_AT_ZERO,
-            )
-        ).first()
-        if existing is not None:
-            raise ConflictError(f"公司编码 {company_code} 已存在")
-
-        company = Company(
-            company_code=company_code,
-            company_name=company_name,
-            short_name=company_name[:100],
-            status=1,
-        )
-        db.session.add(company)
-        db.session.flush()
-
-        employee = Employee(company_id=company.id, name=employee_name, status=1)
-        db.session.add(employee)
-        db.session.flush()
-
-        user = UserAccount(
-            company_id=company.id,
-            username=username,
-            employee_id=employee.id,
-            is_super_admin=1,
-            data_scope=DataScope.COMPANY.value,
-            status=1,
-            token_version=1,
-        )
-        user.set_password(password)
-        db.session.add(user)
-        db.session.flush()
-        cls.seed_preset_roles(company_id=company.id, commit=False)
-        db.session.commit()
-
-        return {
-            "company": company.to_dict(),
-            "employee": employee.to_dict(),
-            "user": user.to_dict(exclude={"password_hash"}),
-        }
-
     @staticmethod
     def _build_claims(user: UserAccount) -> dict[str, Any]:
         role_rows = db.session.scalars(
             select(Role)
             .join(UserRole, UserRole.role_id == Role.id)
             .where(
-                UserRole.company_id == user.company_id,
                 UserRole.user_id == user.id,
                 Role.deleted_at == DELETED_AT_ZERO,
             )
@@ -209,7 +150,6 @@ class AuthService:
                 select(Permission.perm_code)
                 .join(RolePermission, RolePermission.permission_id == Permission.id)
                 .where(
-                    RolePermission.company_id == user.company_id,
                     RolePermission.role_id.in_(role_ids),
                 )
             ).all()
@@ -221,7 +161,6 @@ class AuthService:
             shop_ids = list(
                 db.session.scalars(
                     select(EmployeeShopCharge.shop_id).where(
-                        EmployeeShopCharge.company_id == user.company_id,
                         EmployeeShopCharge.employee_id == user.employee_id,
                         EmployeeShopCharge.is_valid == 1,
                         EmployeeShopCharge.deleted_at == DELETED_AT_ZERO,
@@ -239,7 +178,6 @@ class AuthService:
         )
 
         return {
-            "company_id": user.company_id,
             "employee_id": user.employee_id,
             "username": user.username,
             "roles": role_codes,
@@ -254,7 +192,7 @@ class AuthService:
     def verify_active_session(
         cls, *, user_id: int, token_version: int | None
     ) -> dict[str, Any]:
-        """Verify user, company, lock status & linked employee are active and token_version matches."""
+        """Verify user, lock status and linked employee, then return fresh claims."""
         user = db.session.scalars(
             select(UserAccount).where(
                 UserAccount.id == user_id,
@@ -268,20 +206,10 @@ class AuthService:
             raise AuthError("账号已被临时锁定，请稍后再试或联系管理员解锁")
         if token_version is None or int(user.token_version or 1) != int(token_version):
             raise AuthError("登录状态已失效（密码或账号状态已变更），请重新登录")
-        company = db.session.scalars(
-            select(Company).where(
-                Company.id == user.company_id,
-                Company.status == 1,
-                Company.deleted_at == DELETED_AT_ZERO,
-            )
-        ).first()
-        if company is None:
-            raise AuthError("公司账号已停用或不存在")
         if user.employee_id is not None:
             emp = db.session.scalars(
                 select(Employee).where(
                     Employee.id == user.employee_id,
-                    Employee.company_id == user.company_id,
                     Employee.deleted_at == DELETED_AT_ZERO,
                 )
             ).first()
@@ -293,22 +221,10 @@ class AuthService:
     LOGIN_LOCK_MINUTES = 15
 
     @classmethod
-    def login(cls, *, company_code: str, username: str, password: str) -> dict[str, Any]:
-        # 统一错误提示，防止枚举公司编码或用户名
-        generic_auth_err = "公司编码、用户名或密码错误"
-        company = db.session.scalars(
-            select(Company).where(
-                Company.company_code == company_code,
-                Company.status == 1,
-                Company.deleted_at == DELETED_AT_ZERO,
-            )
-        ).first()
-        if company is None:
-            raise AuthError(generic_auth_err)
-
+    def login(cls, *, username: str, password: str) -> dict[str, Any]:
+        generic_auth_err = "用户名或密码错误"
         user = db.session.scalars(
             select(UserAccount).where(
-                UserAccount.company_id == company.id,
                 UserAccount.username == username,
                 UserAccount.status == 1,
                 UserAccount.deleted_at == DELETED_AT_ZERO,
@@ -329,7 +245,6 @@ class AuthService:
                 user.locked_until = now + timedelta(minutes=cls.LOGIN_LOCK_MINUTES)
                 user.failed_login_count = 0
                 cls.record_audit(
-                    company_id=company.id,
                     operator_id=user.employee_id,
                     module="auth",
                     action="login_locked",
@@ -347,7 +262,6 @@ class AuthService:
             emp = db.session.scalars(
                 select(Employee).where(
                     Employee.id == user.employee_id,
-                    Employee.company_id == company.id,
                     Employee.deleted_at == DELETED_AT_ZERO,
                 )
             ).first()
@@ -358,7 +272,6 @@ class AuthService:
         user.locked_until = None
         user.last_login_at = now
         cls.record_audit(
-            company_id=company.id,
             operator_id=user.employee_id,
             module="auth",
             action="login",
@@ -376,9 +289,6 @@ class AuthService:
             "user": {
                 "id": user.id,
                 "username": user.username,
-                "company_id": user.company_id,
-                "company_code": company.company_code,
-                "company_name": company.company_name,
                 "employee_id": user.employee_id,
                 "roles": claims["roles"],
                 "permissions": claims["permissions"],
@@ -407,16 +317,6 @@ class AuthService:
         if user.locked_until is not None and user.locked_until > datetime.now().replace(microsecond=0):
             raise AuthError("账号已被临时锁定，请稍后再试")
 
-        company = db.session.scalars(
-            select(Company).where(
-                Company.id == user.company_id,
-                Company.status == 1,
-                Company.deleted_at == DELETED_AT_ZERO,
-            )
-        ).first()
-        if company is None:
-            raise AuthError("公司账号已停用")
-
         if token_claims is not None:
             token_tv = token_claims.get("token_version")
             current_tv = int(user.token_version or 1)
@@ -427,7 +327,6 @@ class AuthService:
             emp = db.session.scalars(
                 select(Employee).where(
                     Employee.id == user.employee_id,
-                    Employee.company_id == user.company_id,
                     Employee.deleted_at == DELETED_AT_ZERO,
                 )
             ).first()
@@ -442,7 +341,6 @@ class AuthService:
     def change_own_password(
         cls,
         *,
-        company_id: int,
         user_id: int,
         payload: ChangePasswordSchema,
     ) -> dict[str, Any]:
@@ -450,7 +348,6 @@ class AuthService:
         user = db.session.scalars(
             select(UserAccount).where(
                 UserAccount.id == user_id,
-                UserAccount.company_id == company_id,
                 UserAccount.status == 1,
                 UserAccount.deleted_at == DELETED_AT_ZERO,
             )
@@ -464,7 +361,6 @@ class AuthService:
         user.set_password(payload.new_password)
         user.token_version = int(user.token_version or 1) + 1
         cls.record_audit(
-            company_id=company_id,
             operator_id=user.employee_id,
             module="auth",
             action="change_password",
@@ -481,12 +377,11 @@ class AuthService:
     # --- RBAC User / Role / Permission CRUD ---
 
     @classmethod
-    def create_user(cls, *, company_id: int, payload: UserCreateSchema) -> dict[str, Any]:
+    def create_user(cls, *, payload: UserCreateSchema) -> dict[str, Any]:
         if payload.is_super_admin and not get_context().is_super_admin:
             raise PermissionDeniedError("仅超级管理员可创建超级管理员账号")
         exists = db.session.scalars(
             select(UserAccount).where(
-                UserAccount.company_id == company_id,
                 UserAccount.username == payload.username,
                 UserAccount.deleted_at == DELETED_AT_ZERO,
             )
@@ -499,7 +394,6 @@ class AuthService:
             valid_roles = set(
                 db.session.scalars(
                     select(Role.id).where(
-                        Role.company_id == company_id,
                         Role.id.in_(unique_role_ids),
                         Role.deleted_at == DELETED_AT_ZERO,
                     )
@@ -512,7 +406,6 @@ class AuthService:
             emp_exists = db.session.scalar(
                 select(Employee.id).where(
                     Employee.id == payload.employee_id,
-                    Employee.company_id == company_id,
                     Employee.deleted_at == DELETED_AT_ZERO,
                 )
             )
@@ -520,7 +413,6 @@ class AuthService:
                 raise NotFoundError("关联员工不存在或不属于当前公司")
 
         user = UserAccount(
-            company_id=company_id,
             username=payload.username,
             employee_id=payload.employee_id,
             data_scope=payload.data_scope.value,
@@ -533,9 +425,8 @@ class AuthService:
         db.session.flush()
 
         for role_id in unique_role_ids:
-            db.session.add(UserRole(company_id=company_id, user_id=user.id, role_id=role_id))
+            db.session.add(UserRole(user_id=user.id, role_id=role_id))
         cls.record_audit(
-            company_id=company_id,
             module="auth",
             action="create_user",
             biz_id=user.id,
@@ -549,11 +440,10 @@ class AuthService:
         return user.to_dict(exclude={"password_hash"})
 
     @staticmethod
-    def list_users(*, company_id: int) -> list[dict[str, Any]]:
+    def list_users() -> list[dict[str, Any]]:
         rows = db.session.scalars(
             select(UserAccount)
             .where(
-                UserAccount.company_id == company_id,
                 UserAccount.deleted_at == DELETED_AT_ZERO,
             )
             .order_by(UserAccount.id.desc())
@@ -563,7 +453,6 @@ class AuthService:
         if user_ids:
             for uid, rid in db.session.execute(
                 select(UserRole.user_id, UserRole.role_id).where(
-                    UserRole.company_id == company_id,
                     UserRole.user_id.in_(user_ids),
                 )
             ).all():
@@ -577,12 +466,11 @@ class AuthService:
 
     @classmethod
     def update_user(
-        cls, *, company_id: int, user_id: int, payload: UserUpdateSchema
+        cls, *, user_id: int, payload: UserUpdateSchema
     ) -> dict[str, Any]:
         user = db.session.scalars(
             select(UserAccount).where(
                 UserAccount.id == user_id,
-                UserAccount.company_id == company_id,
                 UserAccount.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -594,7 +482,6 @@ class AuthService:
             active_admins = int(
                 db.session.scalar(
                     select(func.count(UserAccount.id)).where(
-                        UserAccount.company_id == company_id,
                         UserAccount.is_super_admin == 1,
                         UserAccount.status == 1,
                         UserAccount.deleted_at == DELETED_AT_ZERO,
@@ -610,7 +497,6 @@ class AuthService:
             emp_exists = db.session.scalar(
                 select(Employee.id).where(
                     Employee.id == payload.employee_id,
-                    Employee.company_id == company_id,
                     Employee.deleted_at == DELETED_AT_ZERO,
                 )
             )
@@ -632,7 +518,6 @@ class AuthService:
             user.token_version = int(user.token_version or 1) + 1
 
         cls.record_audit(
-            company_id=company_id,
             module="auth",
             action="update_user",
             biz_id=user.id,
@@ -647,11 +532,10 @@ class AuthService:
         return user.to_dict(exclude={"password_hash"})
 
     @classmethod
-    def delete_user(cls, *, company_id: int, user_id: int) -> None:
+    def delete_user(cls, *, user_id: int) -> None:
         user = db.session.scalars(
             select(UserAccount).where(
                 UserAccount.id == user_id,
-                UserAccount.company_id == company_id,
                 UserAccount.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -663,7 +547,6 @@ class AuthService:
             active_admins = int(
                 db.session.scalar(
                     select(func.count(UserAccount.id)).where(
-                        UserAccount.company_id == company_id,
                         UserAccount.is_super_admin == 1,
                         UserAccount.status == 1,
                         UserAccount.deleted_at == DELETED_AT_ZERO,
@@ -677,7 +560,6 @@ class AuthService:
         user.token_version = int(user.token_version or 1) + 1
         user.soft_delete()
         cls.record_audit(
-            company_id=company_id,
             module="auth",
             action="delete_user",
             biz_id=user.id,
@@ -686,10 +568,9 @@ class AuthService:
         db.session.commit()
 
     @staticmethod
-    def create_role(*, company_id: int, payload: RoleCreateSchema) -> dict[str, Any]:
+    def create_role(*, payload: RoleCreateSchema) -> dict[str, Any]:
         exists = db.session.scalars(
             select(Role).where(
-                Role.company_id == company_id,
                 Role.role_code == payload.role_code,
                 Role.deleted_at == DELETED_AT_ZERO,
             )
@@ -697,7 +578,6 @@ class AuthService:
         if exists is not None:
             raise ConflictError(f"角色编码 {payload.role_code} 已存在")
         role = Role(
-            company_id=company_id,
             role_code=payload.role_code,
             role_name=payload.role_name,
             data_scope=payload.data_scope.value,
@@ -708,9 +588,9 @@ class AuthService:
         return role.to_dict()
 
     @staticmethod
-    def list_roles(*, company_id: int) -> list[dict[str, Any]]:
+    def list_roles() -> list[dict[str, Any]]:
         rows = db.session.scalars(
-            select(Role).where(Role.company_id == company_id, Role.deleted_at == DELETED_AT_ZERO)
+            select(Role).where(Role.deleted_at == DELETED_AT_ZERO)
         ).all()
         role_ids = [r.id for r in rows]
         perm_map: dict[int, list[int]] = {rid: [] for rid in role_ids}
@@ -730,12 +610,11 @@ class AuthService:
 
     @staticmethod
     def update_role(
-        *, company_id: int, role_id: int, payload: RoleUpdateSchema
+        *, role_id: int, payload: RoleUpdateSchema
     ) -> dict[str, Any]:
         role = db.session.scalars(
             select(Role).where(
                 Role.id == role_id,
-                Role.company_id == company_id,
                 Role.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -751,11 +630,10 @@ class AuthService:
         return role.to_dict()
 
     @staticmethod
-    def delete_role(*, company_id: int, role_id: int) -> None:
+    def delete_role(*, role_id: int) -> None:
         role = db.session.scalars(
             select(Role).where(
                 Role.id == role_id,
-                Role.company_id == company_id,
                 Role.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -784,12 +662,11 @@ class AuthService:
 
     @classmethod
     def assign_user_roles(
-        cls, *, company_id: int, user_id: int, role_ids: list[int]
+        cls, *, user_id: int, role_ids: list[int]
     ) -> dict[str, Any]:
         user = db.session.scalars(
             select(UserAccount).where(
                 UserAccount.id == user_id,
-                UserAccount.company_id == company_id,
                 UserAccount.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -802,7 +679,6 @@ class AuthService:
             valid_ids = set(
                 db.session.scalars(
                     select(Role.id).where(
-                        Role.company_id == company_id,
                         Role.id.in_(unique_ids),
                         Role.deleted_at == DELETED_AT_ZERO,
                     )
@@ -812,13 +688,12 @@ class AuthService:
                 raise NotFoundError("部分角色不存在或不属于当前公司")
         db.session.execute(
             delete(UserRole).where(
-                UserRole.company_id == company_id, UserRole.user_id == user_id
+                UserRole.user_id == user_id
             )
         )
         for rid in unique_ids:
-            db.session.add(UserRole(company_id=company_id, user_id=user_id, role_id=rid))
+            db.session.add(UserRole(user_id=user_id, role_id=rid))
         cls.record_audit(
-            company_id=company_id,
             module="auth",
             action="assign_user_roles",
             biz_id=user.id,
@@ -829,12 +704,11 @@ class AuthService:
 
     @classmethod
     def assign_role_permissions(
-        cls, *, company_id: int, role_id: int, permission_ids: list[int]
+        cls, *, role_id: int, permission_ids: list[int]
     ) -> dict[str, Any]:
         role = db.session.scalars(
             select(Role).where(
                 Role.id == role_id,
-                Role.company_id == company_id,
                 Role.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -851,16 +725,14 @@ class AuthService:
                 raise NotFoundError("部分权限码不存在")
         db.session.execute(
             delete(RolePermission).where(
-                RolePermission.company_id == company_id,
                 RolePermission.role_id == role_id,
             )
         )
         for pid in unique_ids:
             db.session.add(
-                RolePermission(company_id=company_id, role_id=role_id, permission_id=pid)
+                RolePermission(role_id=role_id, permission_id=pid)
             )
         cls.record_audit(
-            company_id=company_id,
             module="auth",
             action="assign_role_permissions",
             biz_id=role.id,
@@ -871,9 +743,9 @@ class AuthService:
 
     @staticmethod
     def list_audit_logs(
-        *, company_id: int, query: AuditLogQuerySchema
+        *, query: AuditLogQuerySchema
     ) -> tuple[list[dict[str, Any]], int]:
-        stmt = select(AuditLog).where(AuditLog.company_id == company_id)
+        stmt = select(AuditLog).where()
         if query.module:
             stmt = stmt.where(AuditLog.module == query.module)
         if query.action:

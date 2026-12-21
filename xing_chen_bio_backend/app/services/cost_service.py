@@ -13,9 +13,9 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from sqlalchemy import case, func, select
+from sqlalchemy import func, select
 
-from app.core.constants import DELETED_AT_ZERO, GLOBAL_COMPANY_ID, PurchaseStatus
+from app.core.constants import DELETED_AT_ZERO, PurchaseStatus
 from app.extensions import db
 from app.models.inventory import InventoryBatch
 from app.models.partner import SupplierQuote
@@ -37,7 +37,6 @@ class CostSnapshot:
 
 def resolve_sku_costs_batch(
     *,
-    company_id: int,
     sku_ids: list[int],
     warehouse_id: int | None = None,
 ) -> dict[int, CostSnapshot]:
@@ -51,7 +50,6 @@ def resolve_sku_costs_batch(
 
     # 1. Weighted-average cost from non-expired available inventory batches (1 SQL)
     batch_filters = [
-        InventoryBatch.company_id == company_id,
         InventoryBatch.sku_id.in_(unique_ids),
         InventoryBatch.deleted_at == DELETED_AT_ZERO,
         InventoryBatch.available_qty > 0,
@@ -90,8 +88,6 @@ def resolve_sku_costs_batch(
 
     remaining = [sid for sid in unique_ids if sid not in resolved]
     if remaining:
-        # 2. Latest active supplier quote per remaining SKU (tenant private quote prioritized over global)
-        tenant_priority = case((SupplierQuote.company_id == company_id, 0), else_=1)
         quote_rows = db.session.execute(
             select(
                 SupplierQuote.sku_id,
@@ -99,7 +95,6 @@ def resolve_sku_costs_batch(
                 SupplierQuote.is_tax_included,
             )
             .where(
-                SupplierQuote.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
                 SupplierQuote.sku_id.in_(remaining),
                 SupplierQuote.status == 1,
                 SupplierQuote.deleted_at == DELETED_AT_ZERO,
@@ -109,7 +104,6 @@ def resolve_sku_costs_batch(
             )
             .order_by(
                 SupplierQuote.sku_id.asc(),
-                tenant_priority.asc(),
                 SupplierQuote.quote_date.desc(),
                 SupplierQuote.id.desc(),
             )
@@ -137,10 +131,8 @@ def resolve_sku_costs_batch(
             )
             .join(PurchaseOrder, PurchaseOrder.id == PurchaseOrderItem.purchase_id)
             .where(
-                PurchaseOrderItem.company_id == company_id,
                 PurchaseOrderItem.sku_id.in_(remaining),
                 PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
-                PurchaseOrder.company_id == company_id,
                 PurchaseOrder.deleted_at == DELETED_AT_ZERO,
                 PurchaseOrder.status != PurchaseStatus.CANCELLED.value,
             )
@@ -176,13 +168,11 @@ def resolve_sku_costs_batch(
 
 def resolve_sku_current_cost(
     *,
-    company_id: int,
     sku_id: int,
     warehouse_id: int | None = None,
 ) -> CostSnapshot:
     """Resolve live reference cost price for a single SKU."""
     return resolve_sku_costs_batch(
-        company_id=company_id,
         sku_ids=[sku_id],
         warehouse_id=warehouse_id,
     )[sku_id]
@@ -190,7 +180,6 @@ def resolve_sku_current_cost(
 
 def list_sku_cost_catalog(
     *,
-    company_id: int,
     keyword: str | None = None,
     warehouse_id: int | None = None,
     limit: int = 200,
@@ -200,10 +189,8 @@ def list_sku_cost_catalog(
         select(ProductSku, Product)
         .join(Product, Product.id == ProductSku.product_id)
         .where(
-            ProductSku.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
             ProductSku.deleted_at == DELETED_AT_ZERO,
             ProductSku.status == 1,
-            Product.company_id.in_([GLOBAL_COMPANY_ID, company_id]),
             Product.deleted_at == DELETED_AT_ZERO,
         )
         .order_by(ProductSku.id.desc())
@@ -221,7 +208,6 @@ def list_sku_cost_catalog(
     rows = db.session.execute(stmt).all()
     sku_ids = [sku.id for sku, _ in rows]
     cost_map = resolve_sku_costs_batch(
-        company_id=company_id,
         sku_ids=sku_ids,
         warehouse_id=warehouse_id,
     )

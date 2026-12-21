@@ -39,8 +39,8 @@ export const useAuthStore = defineStore("auth", () => {
     return list.some((p) => hasPerm(p));
   }
 
-  async function login(companyCode: string, username: string, password: string) {
-    const res = await authApi.login({ company_code: companyCode, username, password });
+  async function login(username: string, password: string) {
+    const res = await authApi.login({ username, password });
     accessToken.value = res.access_token;
     user.value = res.user;
     tokenStorage.setTokens(res.access_token, res.refresh_token);

@@ -8,7 +8,7 @@ from flask import Blueprint, g, request
 from sqlalchemy import select
 
 from app.core.constants import DELETED_AT_ZERO
-from app.core.context import RequestContext, get_company_id, get_context, get_employee_id
+from app.core.context import RequestContext, get_context, get_employee_id
 from app.core.decorators import require_auth, require_perm, validate_body, validate_query
 from app.core.exceptions import NotFoundError
 from app.core.response import ok
@@ -60,7 +60,6 @@ def _mask_supplier_source(row: dict[str, Any], ctx: RequestContext) -> dict[str,
 def preview_inbound_no():
     q: InboundNoPreviewQuerySchema = g.query
     data = _service.preview_inbound_no(
-        company_id=get_company_id(),
         inbound_type=q.inbound_type,
         warehouse_id=q.warehouse_id,
         biz_date=q.biz_date,
@@ -74,7 +73,6 @@ def preview_inbound_no():
 def next_inbound_no():
     body: InboundNoNextSchema = g.body
     inbound_no = _service.next_inbound_no(
-        company_id=get_company_id(),
         inbound_type=body.inbound_type,
         warehouse_id=body.warehouse_id,
         biz_date=body.biz_date,
@@ -88,7 +86,6 @@ def next_inbound_no():
 @validate_body(BatchInboundSchema)
 def batch_inbound():
     data = _service.inbound_batch(
-        company_id=get_company_id(),
         payload=g.body,
         operator_id=get_employee_id(),
     )
@@ -100,7 +97,6 @@ def batch_inbound():
 @validate_body(BatchInboundBatchSchema)
 def batch_inbound_bulk():
     data = _service.inbound_batches_bulk(
-        company_id=get_company_id(),
         payload=g.body,
         operator_id=get_employee_id(),
     )
@@ -113,7 +109,6 @@ def batch_inbound_bulk():
 def fefo_deduct():
     body: FefoDeductSchema = g.body
     slices = _service.deduct_fefo(
-        company_id=get_company_id(),
         warehouse_id=body.warehouse_id,
         sku_id=body.sku_id,
         qty=body.qty,
@@ -143,7 +138,6 @@ def fefo_deduct():
 def lock_batch():
     body: BatchLockSchema = g.body
     data = _service.lock_batch(
-        company_id=get_company_id(),
         batch_id=body.batch_id,
         qty=body.qty,
         ref_type=body.ref_type,
@@ -160,7 +154,6 @@ def lock_batch():
 def unlock_batch():
     body: BatchLockSchema = g.body
     data = _service.unlock_batch(
-        company_id=get_company_id(),
         batch_id=body.batch_id,
         qty=body.qty,
         ref_type=body.ref_type,
@@ -177,7 +170,6 @@ def unlock_batch():
 def scrap_batch():
     body: BatchScrapSchema = g.body
     data = _service.scrap_batch(
-        company_id=get_company_id(),
         batch_id=body.batch_id,
         qty=body.qty,
         reason=body.reason,
@@ -195,7 +187,6 @@ def list_batches():
     limit = request.args.get("limit", default=500, type=int)
     safe_limit = min(max(limit or 500, 1), 2000)
     stmt = select(InventoryBatch).where(
-        InventoryBatch.company_id == get_company_id(),
         InventoryBatch.deleted_at == DELETED_AT_ZERO,
     )
     if warehouse_id is not None:
@@ -212,13 +203,12 @@ def list_batches():
 @bp.get("/batches/<int:batch_id>")
 @require_auth
 def get_batch_detail(batch_id: int):
-    cid = get_company_id()
-    batch = _repo.get_by_id(batch_id, company_id=cid)
+    batch = _repo.get_by_id(batch_id, )
     if batch is None:
         raise NotFoundError("库存批次不存在")
     logs = db.session.scalars(
         select(InventoryLog)
-        .where(InventoryLog.company_id == cid, InventoryLog.batch_id == batch_id)
+        .where(InventoryLog.batch_id == batch_id)
         .order_by(InventoryLog.id.desc())
         .limit(50)
     ).all()
@@ -231,7 +221,7 @@ def get_batch_detail(batch_id: int):
 @require_auth
 def stock_summary():
     warehouse_id = request.args.get("warehouse_id", type=int)
-    data = _repo.sum_stock_by_sku(company_id=get_company_id(), warehouse_id=warehouse_id)
+    data = _repo.sum_stock_by_sku(warehouse_id=warehouse_id)
     return ok(data)
 
 
@@ -241,7 +231,6 @@ def stock_summary():
 def expiry_alerts():
     query: ExpiryAlertQuerySchema = g.query
     data = _service.list_expiry_alerts(
-        company_id=get_company_id(),
         warning_days=query.warning_days,
         warehouse_id=query.warehouse_id,
     )
@@ -255,7 +244,7 @@ def list_logs():
     sku_id = request.args.get("sku_id", type=int)
     batch_id = request.args.get("batch_id", type=int)
     log_type = request.args.get("type")
-    stmt = select(InventoryLog).where(InventoryLog.company_id == get_company_id())
+    stmt = select(InventoryLog).where()
     if sku_id is not None:
         stmt = stmt.where(InventoryLog.sku_id == sku_id)
     if batch_id is not None:

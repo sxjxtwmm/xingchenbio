@@ -10,14 +10,7 @@ import type {
 } from "@/types/api";
 
 export const authApi = {
-  bootstrap: (data: {
-    company_code: string;
-    company_name: string;
-    username: string;
-    password: string;
-    employee_name?: string;
-  }) => http.post("/auth/bootstrap", data),
-  login: (data: { company_code: string; username: string; password: string }) =>
+  login: (data: { username: string; password: string }) =>
     http.post<LoginResponse>("/auth/login", data),
   me: () => http.get<CurrentUser>("/auth/me"),
   changePassword: (data: { old_password: string; new_password: string }) =>

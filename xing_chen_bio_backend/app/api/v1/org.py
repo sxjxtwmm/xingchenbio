@@ -7,8 +7,8 @@ from decimal import Decimal
 from flask import Blueprint, g, request
 from sqlalchemy import func, select
 
-from app.core.constants import DELETED_AT_ZERO, GLOBAL_DICT_COMPANY_ID
-from app.core.context import get_company_id, get_context
+from app.core.constants import DELETED_AT_ZERO
+from app.core.context import get_context
 from app.core.decorators import require_auth, require_perm, validate_body
 from app.core.exceptions import BusinessError, ConflictError, NotFoundError, PermissionDeniedError
 from app.core.response import ok
@@ -46,7 +46,7 @@ bp = Blueprint("org", __name__, url_prefix="/org")
 # --- Legal Entities (经营主体 / 公司档案) ---
 
 
-def _enrich_shops(company_id: int, shops: list[Shop]) -> list[dict]:
+def _enrich_shops(shops: list[Shop]) -> list[dict]:
     if not shops:
         return []
     entity_ids = {s.entity_id for s in shops if s.entity_id is not None}
@@ -54,7 +54,6 @@ def _enrich_shops(company_id: int, shops: list[Shop]) -> list[dict]:
     if entity_ids:
         entities = db.session.scalars(
             select(LegalEntity).where(
-                LegalEntity.company_id == company_id,
                 LegalEntity.id.in_(entity_ids),
             )
         ).all()
@@ -77,11 +76,9 @@ def _enrich_shops(company_id: int, shops: list[Shop]) -> list[dict]:
 @validate_body(LegalEntityCreateSchema)
 def create_legal_entity():
     body: LegalEntityCreateSchema = g.body
-    company_id = get_company_id()
     if body.tax_no:
         dup = db.session.scalars(
             select(LegalEntity).where(
-                LegalEntity.company_id == company_id,
                 LegalEntity.tax_no == body.tax_no,
                 LegalEntity.deleted_at == DELETED_AT_ZERO,
             )
@@ -90,11 +87,10 @@ def create_legal_entity():
             raise ConflictError("该统一社会信用代码（税号）的公司主体已存在")
     data = body.model_dump()
     data["taxpayer_type"] = body.taxpayer_type.value
-    ent = LegalEntity(company_id=company_id, **data)
+    ent = LegalEntity(**data)
     db.session.add(ent)
     db.session.flush()
     AuthService.record_audit(
-        company_id=company_id,
         module="org",
         action="create_legal_entity",
         biz_id=ent.id,
@@ -107,12 +103,10 @@ def create_legal_entity():
 @bp.get("/entities")
 @require_auth
 def list_legal_entities():
-    company_id = get_company_id()
     taxpayer_type = request.args.get("taxpayer_type")
     status = request.args.get("status", type=int)
     keyword = (request.args.get("keyword") or "").strip()
     stmt = select(LegalEntity).where(
-        LegalEntity.company_id == company_id,
         LegalEntity.deleted_at == DELETED_AT_ZERO,
     )
     if taxpayer_type:
@@ -135,7 +129,6 @@ def list_legal_entities():
             for eid, cnt in db.session.execute(
                 select(Shop.entity_id, func.count(Shop.id))
                 .where(
-                    Shop.company_id == company_id,
                     Shop.entity_id.in_(ent_ids),
                     Shop.deleted_at == DELETED_AT_ZERO,
                 )
@@ -157,11 +150,9 @@ def list_legal_entities():
 @bp.get("/entities/<int:entity_id>")
 @require_auth
 def get_legal_entity(entity_id: int):
-    company_id = get_company_id()
     ent = db.session.scalars(
         select(LegalEntity).where(
             LegalEntity.id == entity_id,
-            LegalEntity.company_id == company_id,
             LegalEntity.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -171,7 +162,6 @@ def get_legal_entity(entity_id: int):
     shops = list(
         db.session.scalars(
             select(Shop).where(
-                Shop.company_id == company_id,
                 Shop.entity_id == ent.id,
                 Shop.deleted_at == DELETED_AT_ZERO,
             )
@@ -187,11 +177,9 @@ def get_legal_entity(entity_id: int):
 @validate_body(LegalEntityUpdateSchema)
 def update_legal_entity(entity_id: int):
     body: LegalEntityUpdateSchema = g.body
-    company_id = get_company_id()
     ent = db.session.scalars(
         select(LegalEntity).where(
             LegalEntity.id == entity_id,
-            LegalEntity.company_id == company_id,
             LegalEntity.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -200,7 +188,6 @@ def update_legal_entity(entity_id: int):
     if body.tax_no is not None and body.tax_no and body.tax_no != ent.tax_no:
         dup = db.session.scalars(
             select(LegalEntity).where(
-                LegalEntity.company_id == company_id,
                 LegalEntity.tax_no == body.tax_no,
                 LegalEntity.id != ent.id,
                 LegalEntity.deleted_at == DELETED_AT_ZERO,
@@ -220,11 +207,9 @@ def update_legal_entity(entity_id: int):
 @bp.delete("/entities/<int:entity_id>")
 @require_perm("org:write")
 def delete_legal_entity(entity_id: int):
-    company_id = get_company_id()
     ent = db.session.scalars(
         select(LegalEntity).where(
             LegalEntity.id == entity_id,
-            LegalEntity.company_id == company_id,
             LegalEntity.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -232,7 +217,6 @@ def delete_legal_entity(entity_id: int):
         raise NotFoundError("经营主体不存在")
     bound_shops = db.session.scalar(
         select(func.count(Shop.id)).where(
-            Shop.company_id == company_id,
             Shop.entity_id == ent.id,
             Shop.deleted_at == DELETED_AT_ZERO,
         )
@@ -242,7 +226,6 @@ def delete_legal_entity(entity_id: int):
     ent.status = 0
     ent.soft_delete()
     AuthService.record_audit(
-        company_id=company_id,
         module="org",
         action="delete_legal_entity",
         biz_id=ent.id,
@@ -260,11 +243,9 @@ def delete_legal_entity(entity_id: int):
 @validate_body(ShopCreateSchema)
 def create_shop():
     body: ShopCreateSchema = g.body
-    company_id = get_company_id()
     ent = db.session.scalars(
         select(LegalEntity).where(
             LegalEntity.id == body.entity_id,
-            LegalEntity.company_id == company_id,
             LegalEntity.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -273,7 +254,6 @@ def create_shop():
     if int(ent.status or 0) != 1:
         raise BusinessError(f"归属经营主体「{ent.entity_name}」已停用，禁止绑定新店铺")
     shop = Shop(
-        company_id=company_id,
         entity_id=ent.id,
         shop_name=body.shop_name,
         platform=body.platform.value,
@@ -282,18 +262,16 @@ def create_shop():
     )
     db.session.add(shop)
     db.session.commit()
-    return ok(_enrich_shops(company_id, [shop])[0], status_code=201)
+    return ok(_enrich_shops([shop])[0], status_code=201)
 
 
 @bp.get("/shops")
 @require_auth
 def list_shops():
-    company_id = get_company_id()
     platform = request.args.get("platform")
     entity_id = request.args.get("entity_id", type=int)
     taxpayer_type = request.args.get("taxpayer_type")
     stmt = select(Shop).where(
-        Shop.company_id == company_id,
         Shop.deleted_at == DELETED_AT_ZERO,
     )
     if platform:
@@ -302,29 +280,26 @@ def list_shops():
         stmt = stmt.where(Shop.entity_id == entity_id)
     if taxpayer_type:
         valid_ent_ids = select(LegalEntity.id).where(
-            LegalEntity.company_id == company_id,
             LegalEntity.taxpayer_type == taxpayer_type,
             LegalEntity.deleted_at == DELETED_AT_ZERO,
         )
         stmt = stmt.where(Shop.entity_id.in_(valid_ent_ids))
     rows = list(db.session.scalars(stmt.order_by(Shop.id.desc())).all())
-    return ok(_enrich_shops(company_id, rows))
+    return ok(_enrich_shops(rows))
 
 
 @bp.get("/shops/<int:shop_id>")
 @require_auth
 def get_shop(shop_id: int):
-    company_id = get_company_id()
     shop = db.session.scalars(
         select(Shop).where(
             Shop.id == shop_id,
-            Shop.company_id == company_id,
             Shop.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
     if shop is None:
         raise NotFoundError("店铺不存在")
-    return ok(_enrich_shops(company_id, [shop])[0])
+    return ok(_enrich_shops([shop])[0])
 
 
 @bp.put("/shops/<int:shop_id>")
@@ -332,11 +307,9 @@ def get_shop(shop_id: int):
 @validate_body(ShopUpdateSchema)
 def update_shop(shop_id: int):
     body: ShopUpdateSchema = g.body
-    company_id = get_company_id()
     shop = db.session.scalars(
         select(Shop).where(
             Shop.id == shop_id,
-            Shop.company_id == company_id,
             Shop.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -350,7 +323,6 @@ def update_shop(shop_id: int):
             ent = db.session.scalars(
                 select(LegalEntity).where(
                     LegalEntity.id == body.entity_id,
-                    LegalEntity.company_id == company_id,
                     LegalEntity.deleted_at == DELETED_AT_ZERO,
                 )
             ).first()
@@ -360,14 +332,13 @@ def update_shop(shop_id: int):
     for k, v in updates.items():
         setattr(shop, k, v.value if k == "platform" else v)
     AuthService.record_audit(
-        company_id=company_id,
         module="org",
         action="update_shop",
         biz_id=shop.id,
         detail={"shop_name": shop.shop_name, "entity_id": shop.entity_id},
     )
     db.session.commit()
-    return ok(_enrich_shops(company_id, [shop])[0])
+    return ok(_enrich_shops([shop])[0])
 
 
 @bp.delete("/shops/<int:shop_id>")
@@ -375,12 +346,9 @@ def update_shop(shop_id: int):
 def delete_shop(shop_id: int):
     from app.core.constants import OrderStatus
     from app.models.order import OrderInfo
-
-    company_id = get_company_id()
     shop = db.session.scalars(
         select(Shop).where(
             Shop.id == shop_id,
-            Shop.company_id == company_id,
             Shop.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -388,7 +356,6 @@ def delete_shop(shop_id: int):
         raise NotFoundError("店铺不存在")
     open_orders = db.session.scalar(
         select(func.count(OrderInfo.id)).where(
-            OrderInfo.company_id == company_id,
             OrderInfo.shop_id == shop_id,
             OrderInfo.deleted_at == DELETED_AT_ZERO,
             OrderInfo.order_status.in_(
@@ -405,7 +372,6 @@ def delete_shop(shop_id: int):
     shop.status = 0
     shop.soft_delete()
     AuthService.record_audit(
-        company_id=company_id,
         module="org",
         action="delete_shop",
         biz_id=shop.id,
@@ -423,7 +389,7 @@ def delete_shop(shop_id: int):
 @validate_body(WarehouseCreateSchema)
 def create_warehouse():
     body: WarehouseCreateSchema = g.body
-    wh = Warehouse(company_id=get_company_id(), **body.model_dump())
+    wh = Warehouse(**body.model_dump())
     db.session.add(wh)
     db.session.commit()
     return ok(wh.to_dict(), status_code=201)
@@ -435,7 +401,6 @@ def list_warehouses():
     rows = db.session.scalars(
         select(Warehouse)
         .where(
-            Warehouse.company_id == get_company_id(),
             Warehouse.deleted_at == DELETED_AT_ZERO,
         )
         .order_by(Warehouse.id.desc())
@@ -449,7 +414,6 @@ def get_warehouse(warehouse_id: int):
     wh = db.session.scalars(
         select(Warehouse).where(
             Warehouse.id == warehouse_id,
-            Warehouse.company_id == get_company_id(),
             Warehouse.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -466,7 +430,6 @@ def update_warehouse(warehouse_id: int):
     wh = db.session.scalars(
         select(Warehouse).where(
             Warehouse.id == warehouse_id,
-            Warehouse.company_id == get_company_id(),
             Warehouse.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -484,12 +447,9 @@ def delete_warehouse(warehouse_id: int):
     from app.core.constants import PurchaseStatus, SampleStatus
     from app.models.fulfillment import SampleOrder
     from app.models.purchase import PurchaseOrder
-
-    company_id = get_company_id()
     wh = db.session.scalars(
         select(Warehouse).where(
             Warehouse.id == warehouse_id,
-            Warehouse.company_id == company_id,
             Warehouse.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -497,7 +457,6 @@ def delete_warehouse(warehouse_id: int):
         raise NotFoundError("仓库不存在")
     remaining_stock = db.session.scalar(
         select(func.coalesce(func.sum(InventoryBatch.stock_qty), 0)).where(
-            InventoryBatch.company_id == company_id,
             InventoryBatch.warehouse_id == warehouse_id,
             InventoryBatch.deleted_at == DELETED_AT_ZERO,
         )
@@ -508,7 +467,6 @@ def delete_warehouse(warehouse_id: int):
         )
     open_po = db.session.scalar(
         select(func.count(PurchaseOrder.id)).where(
-            PurchaseOrder.company_id == company_id,
             PurchaseOrder.warehouse_id == warehouse_id,
             PurchaseOrder.deleted_at == DELETED_AT_ZERO,
             PurchaseOrder.status.in_(
@@ -520,7 +478,6 @@ def delete_warehouse(warehouse_id: int):
         raise BusinessError("该仓库存在待入库或部分入库的在途采购单，请先收货完结或取消采购单后再删除")
     open_smp = db.session.scalar(
         select(func.count(SampleOrder.id)).where(
-            SampleOrder.company_id == company_id,
             SampleOrder.warehouse_id == warehouse_id,
             SampleOrder.deleted_at == DELETED_AT_ZERO,
             SampleOrder.status.in_((SampleStatus.INIT.value, SampleStatus.PROCESSING.value)),
@@ -531,7 +488,6 @@ def delete_warehouse(warehouse_id: int):
     wh.is_enable = 0
     wh.soft_delete()
     AuthService.record_audit(
-        company_id=company_id,
         module="org",
         action="delete_warehouse",
         biz_id=wh.id,
@@ -549,11 +505,9 @@ def delete_warehouse(warehouse_id: int):
 @validate_body(EmployeeCreateSchema)
 def create_employee():
     body: EmployeeCreateSchema = g.body
-    company_id = get_company_id()
     if body.id_card:
         dup = db.session.scalars(
             select(Employee).where(
-                Employee.company_id == company_id,
                 Employee.id_card == body.id_card,
                 Employee.deleted_at == DELETED_AT_ZERO,
             )
@@ -562,7 +516,7 @@ def create_employee():
             raise ConflictError("该身份证号已存在员工档案")
     data = body.model_dump()
     data["gender"] = body.gender.value if hasattr(body.gender, "value") else body.gender
-    emp = Employee(company_id=company_id, **data)
+    emp = Employee(**data)
     db.session.add(emp)
     db.session.commit()
     return ok(emp.to_dict(), status_code=201)
@@ -592,7 +546,6 @@ def _serialize_employee(emp: Employee) -> dict:
 def list_employees():
     status = request.args.get("status", type=int)
     stmt = select(Employee).where(
-        Employee.company_id == get_company_id(),
         Employee.deleted_at == DELETED_AT_ZERO,
     )
     if status is not None:
@@ -607,7 +560,6 @@ def get_employee(employee_id: int):
     emp = db.session.scalars(
         select(Employee).where(
             Employee.id == employee_id,
-            Employee.company_id == get_company_id(),
             Employee.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -624,7 +576,6 @@ def update_employee(employee_id: int):
     emp = db.session.scalars(
         select(Employee).where(
             Employee.id == employee_id,
-            Employee.company_id == get_company_id(),
             Employee.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -646,7 +597,6 @@ def update_employee_status(employee_id: int):
     emp = db.session.scalars(
         select(Employee).where(
             Employee.id == employee_id,
-            Employee.company_id == get_company_id(),
             Employee.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -658,7 +608,6 @@ def update_employee_status(employee_id: int):
     if body.status == 0:
         linked_users = db.session.scalars(
             select(UserAccount).where(
-                UserAccount.company_id == get_company_id(),
                 UserAccount.employee_id == emp.id,
                 UserAccount.deleted_at == DELETED_AT_ZERO,
             )
@@ -666,7 +615,6 @@ def update_employee_status(employee_id: int):
         for acc in linked_users:
             acc.token_version = int(acc.token_version or 1) + 1
     AuthService.record_audit(
-        company_id=get_company_id(),
         module="org",
         action="update_employee_status",
         biz_id=emp.id,
@@ -690,11 +638,9 @@ def delete_employee(employee_id: int):
 @validate_body(EmployeeShopChargeCreateSchema)
 def create_shop_charge():
     body: EmployeeShopChargeCreateSchema = g.body
-    company_id = get_company_id()
     shop = db.session.scalars(
         select(Shop).where(
             Shop.id == body.shop_id,
-            Shop.company_id == company_id,
             Shop.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -703,7 +649,6 @@ def create_shop_charge():
     emp = db.session.scalars(
         select(Employee).where(
             Employee.id == body.employee_id,
-            Employee.company_id == company_id,
             Employee.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -718,7 +663,6 @@ def create_shop_charge():
         prev_active = list(
             db.session.scalars(
                 select(EmployeeShopCharge).where(
-                    EmployeeShopCharge.company_id == company_id,
                     EmployeeShopCharge.shop_id == body.shop_id,
                     EmployeeShopCharge.is_valid == 1,
                     EmployeeShopCharge.deleted_at == DELETED_AT_ZERO,
@@ -734,7 +678,6 @@ def create_shop_charge():
             db.session.flush()
 
     rel = EmployeeShopCharge(
-        company_id=company_id,
         employee_id=body.employee_id,
         shop_id=body.shop_id,
         start_date=start_date,
@@ -744,7 +687,6 @@ def create_shop_charge():
     db.session.add(rel)
     db.session.flush()
     AuthService.record_audit(
-        company_id=company_id,
         module="org",
         action="assign_shop_charge",
         biz_id=rel.id,
@@ -768,7 +710,6 @@ def list_shop_charges():
     employee_id = request.args.get("employee_id", type=int)
     is_valid = request.args.get("is_valid", type=int)
     stmt = select(EmployeeShopCharge).where(
-        EmployeeShopCharge.company_id == get_company_id(),
         EmployeeShopCharge.deleted_at == DELETED_AT_ZERO,
     )
     if shop_id is not None:
@@ -787,7 +728,6 @@ def deactivate_shop_charge(charge_id: int):
     rel = db.session.scalars(
         select(EmployeeShopCharge).where(
             EmployeeShopCharge.id == charge_id,
-            EmployeeShopCharge.company_id == get_company_id(),
             EmployeeShopCharge.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -806,7 +746,6 @@ def delete_shop_charge(charge_id: int):
     rel = db.session.scalars(
         select(EmployeeShopCharge).where(
             EmployeeShopCharge.id == charge_id,
-            EmployeeShopCharge.company_id == get_company_id(),
             EmployeeShopCharge.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -826,7 +765,7 @@ def delete_shop_charge(charge_id: int):
 @validate_body(SysDictCreateSchema)
 def create_dict():
     body: SysDictCreateSchema = g.body
-    item = SysDict(company_id=get_company_id(), status=1, **body.model_dump())
+    item = SysDict(status=1, **body.model_dump())
     db.session.add(item)
     db.session.commit()
     return ok(item.to_dict(), status_code=201)
@@ -837,7 +776,6 @@ def create_dict():
 def list_dicts():
     dict_type = request.args.get("dict_type")
     stmt = select(SysDict).where(
-        SysDict.company_id.in_([GLOBAL_DICT_COMPANY_ID, get_company_id()]),
         SysDict.deleted_at == DELETED_AT_ZERO,
         SysDict.status == 1,
     )
@@ -855,7 +793,6 @@ def update_dict(dict_id: int):
     item = db.session.scalars(
         select(SysDict).where(
             SysDict.id == dict_id,
-            SysDict.company_id == get_company_id(),
             SysDict.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -873,7 +810,6 @@ def delete_dict(dict_id: int):
     item = db.session.scalars(
         select(SysDict).where(
             SysDict.id == dict_id,
-            SysDict.company_id == get_company_id(),
             SysDict.deleted_at == DELETED_AT_ZERO,
         )
     ).first()

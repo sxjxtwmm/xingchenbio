@@ -13,24 +13,23 @@ from app.models.base import (
     BaseModel,
     CreatedOnlyMixin,
     SoftDeleteMixin,
-    TenantMixin,
     TimestampMixin,
     UBigInt,
     UTinyInt,
 )
 
 
-class OrderInfo(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+class OrderInfo(BaseModel, TimestampMixin, SoftDeleteMixin):
     """销售订单主表 (`order_info`)."""
 
     __tablename__ = "order_info"
     __table_args__ = (
-        UniqueConstraint("company_id", "order_no", "deleted_at", name="uk_order_company_no"),
-        Index("idx_order_company_shop_status", "company_id", "shop_id", "order_status"),
-        Index("idx_order_company_platformno", "company_id", "platform_order_no"),
-        Index("idx_order_company_customer", "company_id", "customer_id"),
-        Index("idx_order_company_ctime", "company_id", "created_at"),
-        Index("idx_order_company_employee", "company_id", "employee_id"),
+        UniqueConstraint("order_no", "deleted_at", name="uk_order_company_no"),
+        Index("idx_order_company_shop_status", "shop_id", "order_status"),
+        Index("idx_order_company_platformno", "platform_order_no"),
+        Index("idx_order_company_customer", "customer_id"),
+        Index("idx_order_company_ctime", "created_at"),
+        Index("idx_order_company_employee", "employee_id"),
     )
 
     shop_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
@@ -70,13 +69,13 @@ class OrderInfo(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     )
 
 
-class OrderItem(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+class OrderItem(BaseModel, TimestampMixin, SoftDeleteMixin):
     """销售订单明细表 (`order_item`)."""
 
     __tablename__ = "order_item"
     __table_args__ = (
-        Index("idx_oi_company_order", "company_id", "order_id"),
-        Index("idx_oi_company_sku", "company_id", "sku_id"),
+        Index("idx_oi_company_order", "order_id"),
+        Index("idx_oi_company_sku", "sku_id"),
     )
 
     order_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
@@ -91,14 +90,14 @@ class OrderItem(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     total_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
 
 
-class OrderItemBatch(BaseModel, TenantMixin, CreatedOnlyMixin):
+class OrderItemBatch(BaseModel, CreatedOnlyMixin):
     """订单出库批次关联表 (`order_item_batch`, 无 deleted_at / updated_at)."""
 
     __tablename__ = "order_item_batch"
     __table_args__ = (
-        Index("idx_oib_company_item", "company_id", "order_item_id"),
-        Index("idx_oib_company_batch", "company_id", "batch_id"),
-        Index("idx_oib_company_delivery_item", "company_id", "delivery_item_id"),
+        Index("idx_oib_company_item", "order_item_id"),
+        Index("idx_oib_company_batch", "batch_id"),
+        Index("idx_oib_company_delivery_item", "delivery_item_id"),
     )
 
     shop_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
@@ -112,13 +111,13 @@ class OrderItemBatch(BaseModel, TenantMixin, CreatedOnlyMixin):
     )
 
 
-class BrushOrderCost(BaseModel, TenantMixin, TimestampMixin):
+class BrushOrderCost(BaseModel, TimestampMixin):
     """刷单运营费用表 (`brush_order_cost`, 无 deleted_at)."""
 
     __tablename__ = "brush_order_cost"
     __table_args__ = (
-        UniqueConstraint("company_id", "order_id", name="uk_boc_company_order"),
-        Index("idx_boc_company_shop_pay", "company_id", "shop_id", "pay_status"),
+        UniqueConstraint("order_id", name="uk_boc_company_order"),
+        Index("idx_boc_company_shop_pay", "shop_id", "pay_status"),
     )
 
     shop_id: Mapped[int] = mapped_column(UBigInt, nullable=False)

@@ -23,14 +23,13 @@ class ObjectStorageClient:
         self.access_key = access_key
         self.secret_key = secret_key
 
-    def build_object_key(self, *, company_id: int, category: str, filename: str) -> str:
+    def build_object_key(self, *, category: str, filename: str) -> str:
         safe_name = PurePosixPath(filename).name
-        return f"tenant-{company_id}/{category}/{safe_name}"
+        return f"{category}/{safe_name}"
 
     def upload_bytes(
         self,
         *,
-        company_id: int,
         category: str,
         filename: str,
         content: bytes,
@@ -40,7 +39,7 @@ class ObjectStorageClient:
 
         注意：SDK 尚未接入时必须显式失败，不能返回一个看似可用的 URL 让调用方误以为上传成功。
         """
-        _ = (company_id, category, filename, content, content_type)
+        _ = (category, filename, content, content_type)
         raise NotImplementedError(
             f"对象存储（{self.provider}）SDK 尚未接入，请先配置 boto3 / oss2 凭证"
         )

@@ -7,7 +7,7 @@ import re
 
 from flask import Blueprint, request, send_file
 
-from app.core.context import get_company_id, get_context
+from app.core.context import get_context
 from app.core.decorators import require_any_perm, require_auth
 from app.core.exceptions import ValidationError
 from app.core.response import ok
@@ -30,7 +30,6 @@ def dashboard():
     entity_id = request.args.get("entity_id", type=int)
     taxpayer_type = request.args.get("taxpayer_type") or None
     data = _report_service.get_dashboard_summary(
-        company_id=get_company_id(),
         start_date=start_d,
         end_date=end_d,
         entity_id=entity_id,
@@ -50,7 +49,6 @@ def sku_velocity():
     taxpayer_type = request.args.get("taxpayer_type") or None
     limit = request.args.get("limit", default=50, type=int)
     data = _report_service.get_sku_velocity(
-        company_id=get_company_id(),
         start_date=start_d,
         end_date=end_d,
         entity_id=entity_id,
@@ -72,7 +70,6 @@ def export_sales_performance():
     entity_id = request.args.get("entity_id", type=int)
     taxpayer_type = request.args.get("taxpayer_type") or None
     rows_data = _order_service.get_sales_performance(
-        company_id=get_company_id(),
         start_date=start_d,
         end_date=end_d,
         entity_id=entity_id,
@@ -155,7 +152,6 @@ def export_customer_statement(customer_id: int):
     period_label = "全部历史" if is_all else raw_period
     file_suffix = "ALL" if is_all else re.sub(r"[^0-9A-Za-z_-]+", "_", raw_period)
     customer_name, records = _report_service.build_customer_statement_rows(
-        company_id=get_company_id(),
         customer_id=customer_id,
         period=None if is_all else raw_period,
         ctx=get_context(),

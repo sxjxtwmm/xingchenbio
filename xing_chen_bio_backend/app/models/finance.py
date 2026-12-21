@@ -12,22 +12,21 @@ from app.core.constants import RefundStatus, StatementStatus
 from app.models.base import (
     BaseModel,
     SoftDeleteMixin,
-    TenantMixin,
     TimestampMixin,
     UBigInt,
     UTinyInt,
 )
 
 
-class OrderPayment(BaseModel, TenantMixin, TimestampMixin):
+class OrderPayment(BaseModel, TimestampMixin):
     """订单支付流水表 (`order_payment`, 永久留存无 deleted_at)."""
 
     __tablename__ = "order_payment"
     __table_args__ = (
-        UniqueConstraint("company_id", "pay_no", name="uk_pay_company_no"),
-        UniqueConstraint("company_id", "third_party_no", name="uk_pay_company_third"),
-        Index("idx_pay_company_order", "company_id", "order_id"),
-        Index("idx_pay_company_time", "company_id", "pay_time"),
+        UniqueConstraint("pay_no", name="uk_pay_company_no"),
+        UniqueConstraint("third_party_no", name="uk_pay_company_third"),
+        Index("idx_pay_company_order", "order_id"),
+        Index("idx_pay_company_time", "pay_time"),
     )
 
     pay_no: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -45,16 +44,16 @@ class OrderPayment(BaseModel, TenantMixin, TimestampMixin):
         return value or None
 
 
-class Refund(BaseModel, TenantMixin, TimestampMixin):
+class Refund(BaseModel, TimestampMixin):
     """退款流水表 (`refund`, 永久留存无 deleted_at)."""
 
     __tablename__ = "refund"
     __table_args__ = (
-        UniqueConstraint("company_id", "refund_no", name="uk_refund_company_no"),
-        UniqueConstraint("company_id", "third_party_no", name="uk_refund_company_third"),
-        Index("idx_refund_company_order", "company_id", "order_id"),
-        Index("idx_refund_company_return", "company_id", "return_id"),
-        Index("idx_refund_company_time", "company_id", "refund_time"),
+        UniqueConstraint("refund_no", name="uk_refund_company_no"),
+        UniqueConstraint("third_party_no", name="uk_refund_company_third"),
+        Index("idx_refund_company_order", "order_id"),
+        Index("idx_refund_company_return", "return_id"),
+        Index("idx_refund_company_time", "refund_time"),
     )
 
     refund_no: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -75,14 +74,14 @@ class Refund(BaseModel, TenantMixin, TimestampMixin):
         return value or None
 
 
-class MonthlyStatement(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+class MonthlyStatement(BaseModel, TimestampMixin, SoftDeleteMixin):
     """月结对账单主表 (`monthly_statement`)."""
 
     __tablename__ = "monthly_statement"
     __table_args__ = (
-        UniqueConstraint("company_id", "statement_no", "deleted_at", name="uk_ms_company_no"),
-        Index("idx_ms_company_customer_period", "company_id", "customer_id", "period"),
-        Index("idx_ms_company_status_due", "company_id", "status", "due_date"),
+        UniqueConstraint("statement_no", "deleted_at", name="uk_ms_company_no"),
+        Index("idx_ms_company_customer_period", "customer_id", "period"),
+        Index("idx_ms_company_status_due", "status", "due_date"),
     )
 
     statement_no: Mapped[str] = mapped_column(String(32), nullable=False)

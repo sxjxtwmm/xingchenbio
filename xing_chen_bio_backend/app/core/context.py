@@ -1,4 +1,4 @@
-"""Multi-tenant and operator request context helpers."""
+"""Request context helpers for the single-tenant application."""
 
 from __future__ import annotations
 
@@ -12,10 +12,9 @@ from app.core.constants import DataScope
 
 @dataclass
 class RequestContext:
-    """Tenant and authenticated operator context stored per request."""
+    """Authenticated operator context stored per request."""
 
     trace_id: str = ""
-    company_id: int | None = None
     user_id: int | None = None
     employee_id: int | None = None
     username: str = ""
@@ -47,7 +46,6 @@ def populate_context_from_claims(claims: dict[str, Any], identity: str | int) ->
     """Populate RequestContext from decoded JWT claims."""
     ctx = RequestContext(
         trace_id=getattr(g, "trace_id", ""),
-        company_id=claims.get("company_id"),
         user_id=int(identity),
         employee_id=claims.get("employee_id"),
         username=claims.get("username", ""),
@@ -59,10 +57,6 @@ def populate_context_from_claims(claims: dict[str, Any], identity: str | int) ->
     )
     set_context(ctx)
     return ctx
-
-
-def get_company_id() -> int | None:
-    return get_context().company_id
 
 
 def get_employee_id() -> int | None:

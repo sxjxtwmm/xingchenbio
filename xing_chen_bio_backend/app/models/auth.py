@@ -13,17 +13,16 @@ from app.models.base import (
     BaseModel,
     CreatedOnlyMixin,
     SoftDeleteMixin,
-    TenantMixin,
     TimestampMixin,
     UBigInt,
     UTinyInt,
 )
 
 
-class UserAccount(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+class UserAccount(BaseModel, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "auth_user_account"
     __table_args__ = (
-        UniqueConstraint("company_id", "username", "deleted_at", name="uk_auth_user_company_name"),
+        UniqueConstraint("username", "deleted_at", name="uk_auth_user_company_name"),
     )
 
     username: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -44,10 +43,10 @@ class UserAccount(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
         return check_password_hash(self.password_hash, raw_password)
 
 
-class Role(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+class Role(BaseModel, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "auth_role"
     __table_args__ = (
-        UniqueConstraint("company_id", "role_code", "deleted_at", name="uk_auth_role_code"),
+        UniqueConstraint("role_code", "deleted_at", name="uk_auth_role_code"),
     )
 
     role_code: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -65,27 +64,27 @@ class Permission(BaseModel, CreatedOnlyMixin):
     action: Mapped[str] = mapped_column(String(32), nullable=False)
 
 
-class UserRole(BaseModel, TenantMixin, CreatedOnlyMixin):
+class UserRole(BaseModel, CreatedOnlyMixin):
     __tablename__ = "auth_user_role"
     __table_args__ = (
-        UniqueConstraint("company_id", "user_id", "role_id", name="uk_auth_user_role"),
+        UniqueConstraint("user_id", "role_id", name="uk_auth_user_role"),
     )
 
     user_id: Mapped[int] = mapped_column(UBigInt, nullable=False, index=True)
     role_id: Mapped[int] = mapped_column(UBigInt, nullable=False, index=True)
 
 
-class RolePermission(BaseModel, TenantMixin, CreatedOnlyMixin):
+class RolePermission(BaseModel, CreatedOnlyMixin):
     __tablename__ = "auth_role_permission"
     __table_args__ = (
-        UniqueConstraint("company_id", "role_id", "permission_id", name="uk_auth_role_perm"),
+        UniqueConstraint("role_id", "permission_id", name="uk_auth_role_perm"),
     )
 
     role_id: Mapped[int] = mapped_column(UBigInt, nullable=False, index=True)
     permission_id: Mapped[int] = mapped_column(UBigInt, nullable=False, index=True)
 
 
-class AuditLog(BaseModel, TenantMixin, CreatedOnlyMixin):
+class AuditLog(BaseModel, CreatedOnlyMixin):
     __tablename__ = "auth_audit_log"
 
     operator_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
@@ -96,13 +95,12 @@ class AuditLog(BaseModel, TenantMixin, CreatedOnlyMixin):
     detail_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
-class IdempotencyRecord(BaseModel, TenantMixin, CreatedOnlyMixin):
+class IdempotencyRecord(BaseModel, CreatedOnlyMixin):
     """Transaction-safe idempotency registry preventing duplicate retries on write APIs."""
 
     __tablename__ = "idempotency_record"
     __table_args__ = (
         UniqueConstraint(
-            "company_id",
             "biz_type",
             "idempotency_key",
             name="uk_idem_company_biz_key",

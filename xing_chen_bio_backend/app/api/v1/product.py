@@ -8,10 +8,9 @@ from flask import Blueprint, g, request
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from app.core.constants import DELETED_AT_ZERO, GLOBAL_COMPANY_ID
-from app.core.context import get_company_id, get_context
+from app.core.constants import DELETED_AT_ZERO
 from app.core.decorators import require_auth, require_perm, validate_body, validate_query
-from app.core.exceptions import BusinessError, ConflictError, NotFoundError, PermissionDeniedError
+from app.core.exceptions import BusinessError, ConflictError, NotFoundError
 from app.core.response import ok, paginate
 from app.extensions import db
 from app.models.inventory import InventoryBatch
@@ -35,10 +34,7 @@ bp = Blueprint("product", __name__, url_prefix="/products")
 @validate_body(ProductCreateSchema)
 def create_product():
     body: ProductCreateSchema = g.body
-    if body.is_global and not get_context().is_super_admin:
-        raise PermissionDeniedError("仅管理员可创建全局共享商品")
-    cid = GLOBAL_COMPANY_ID if body.is_global else get_company_id()
-    spu = Product(company_id=cid, status=1, **body.model_dump(exclude={"is_global"}))
+    spu = Product(status=1, **body.model_dump())
     db.session.add(spu)
     db.session.commit()
     return ok(spu.to_dict(), status_code=201)
@@ -49,23 +45,20 @@ def create_product():
 @validate_query(ProductQuerySchema)
 def list_products():
     query: ProductQuerySchema = g.query
-    cid = get_company_id()
     scope_u = (query.scope or "").strip().upper()
     if scope_u == "GLOBAL":
-        allowed_cids = [GLOBAL_COMPANY_ID]
+        pass
     elif scope_u == "PRIVATE":
-        allowed_cids = [cid]
+        pass
     else:
-        allowed_cids = [GLOBAL_COMPANY_ID, cid]
+        pass
 
     stmt = select(Product).where(
-        Product.company_id.in_(allowed_cids),
         Product.deleted_at == DELETED_AT_ZERO,
     )
     if query.keyword:
         like = f"%{query.keyword}%"
         sku_kw_spu_ids = select(ProductSku.product_id).where(
-            ProductSku.company_id.in_([GLOBAL_COMPANY_ID, cid]),
             ProductSku.deleted_at == DELETED_AT_ZERO,
             (
                 ProductSku.sku_code.ilike(like)
@@ -86,14 +79,12 @@ def list_products():
         stmt = stmt.where(Product.category == query.category)
     if query.cas_no:
         sku_cas_exact = select(ProductSku.product_id).where(
-            ProductSku.company_id.in_([GLOBAL_COMPANY_ID, cid]),
             ProductSku.deleted_at == DELETED_AT_ZERO,
             ProductSku.cas_no == query.cas_no,
         )
         stmt = stmt.where(Product.id.in_(sku_cas_exact))
     if query.grade or query.extraction_method or query.test_method:
         sku_attr_stmt = select(ProductSku.product_id).where(
-            ProductSku.company_id.in_([GLOBAL_COMPANY_ID, cid]),
             ProductSku.deleted_at == DELETED_AT_ZERO,
         )
         if query.grade:
@@ -124,7 +115,6 @@ def list_products():
             select(ProductSku)
             .where(
                 ProductSku.product_id.in_(spu_ids),
-                ProductSku.company_id.in_([GLOBAL_COMPANY_ID, cid]),
                 ProductSku.deleted_at == DELETED_AT_ZERO,
             )
             .order_by(ProductSku.id.asc())
@@ -158,11 +148,9 @@ def list_products():
 @bp.get("/spus/<int:spu_id>")
 @require_auth
 def get_product(spu_id: int):
-    cid = get_company_id()
     spu = db.session.scalars(
         select(Product).where(
             Product.id == spu_id,
-            Product.company_id.in_([GLOBAL_COMPANY_ID, cid]),
             Product.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -171,7 +159,6 @@ def get_product(spu_id: int):
     skus = db.session.scalars(
         select(ProductSku).where(
             ProductSku.product_id == spu.id,
-            ProductSku.company_id.in_([GLOBAL_COMPANY_ID, cid]),
             ProductSku.deleted_at == DELETED_AT_ZERO,
         )
     ).all()
@@ -188,7 +175,6 @@ def update_product(spu_id: int):
     spu = db.session.scalars(
         select(Product).where(
             Product.id == spu_id,
-            Product.company_id == get_company_id(),
             Product.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -200,7 +186,7 @@ def update_product(spu_id: int):
     return ok(spu.to_dict())
 
 
-def _sku_ids_have_open_docs(*, company_id: int, sku_ids: list[int]) -> str | None:
+def _sku_ids_have_open_docs(*, sku_ids: list[int]) -> str | None:
     if not sku_ids:
         return None
     from app.core.constants import OrderStatus, PurchaseStatus
@@ -211,10 +197,8 @@ def _sku_ids_have_open_docs(*, company_id: int, sku_ids: list[int]) -> str | Non
         select(func.count(PurchaseOrderItem.id))
         .join(PurchaseOrder, PurchaseOrder.id == PurchaseOrderItem.purchase_id)
         .where(
-            PurchaseOrderItem.company_id == company_id,
             PurchaseOrderItem.sku_id.in_(sku_ids),
             PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
-            PurchaseOrder.company_id == company_id,
             PurchaseOrder.deleted_at == DELETED_AT_ZERO,
             PurchaseOrder.status.in_(
                 (PurchaseStatus.PENDING_INBOUND.value, PurchaseStatus.PARTIAL_INBOUND.value)
@@ -228,10 +212,8 @@ def _sku_ids_have_open_docs(*, company_id: int, sku_ids: list[int]) -> str | Non
         select(func.count(OrderItem.id))
         .join(OrderInfo, OrderInfo.id == OrderItem.order_id)
         .where(
-            OrderItem.company_id == company_id,
             OrderItem.sku_id.in_(sku_ids),
             OrderItem.deleted_at == DELETED_AT_ZERO,
-            OrderInfo.company_id == company_id,
             OrderInfo.deleted_at == DELETED_AT_ZERO,
             OrderInfo.order_status.in_(
                 (OrderStatus.PAID.value, OrderStatus.PARTIAL_DELIVERED.value)
@@ -247,31 +229,27 @@ def _sku_ids_have_open_docs(*, company_id: int, sku_ids: list[int]) -> str | Non
 @require_perm("product:write")
 def delete_product(spu_id: int):
     from app.services.auth_service import AuthService
-
-    company_id = get_company_id()
     spu = db.session.scalars(
         select(Product).where(
             Product.id == spu_id,
-            Product.company_id == company_id,
             Product.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
     if spu is None:
         raise NotFoundError("租户私有商品 SPU 不存在（全局共享商品禁止跨租户删除）")
-    if _spu_has_stock(company_id=company_id, spu_id=spu_id):
+    if _spu_has_stock(spu_id=spu_id):
         raise BusinessError("该商品仍有库存，请先清零或报废后再删除")
 
     child_skus = list(
         db.session.scalars(
             select(ProductSku).where(
-                ProductSku.company_id == company_id,
                 ProductSku.product_id == spu_id,
                 ProductSku.deleted_at == DELETED_AT_ZERO,
             )
         ).all()
     )
     block_reason = _sku_ids_have_open_docs(
-        company_id=company_id, sku_ids=[int(s.id) for s in child_skus]
+        sku_ids=[int(s.id) for s in child_skus]
     )
     if block_reason:
         raise BusinessError(f"该商品下属 SKU {block_reason}")
@@ -282,7 +260,6 @@ def delete_product(spu_id: int):
         s.status = 0
         s.soft_delete()
     AuthService.record_audit(
-        company_id=company_id,
         module="product",
         action="delete_spu",
         biz_id=spu.id,
@@ -292,13 +269,11 @@ def delete_product(spu_id: int):
     return ok(message="商品 SPU 已删除")
 
 
-def _spu_has_stock(*, company_id: int, spu_id: int) -> bool:
+def _spu_has_stock(*, spu_id: int) -> bool:
     stock = db.session.scalar(
         select(func.coalesce(func.sum(InventoryBatch.stock_qty), 0)).where(
-            InventoryBatch.company_id == company_id,
             InventoryBatch.sku_id.in_(
                 select(ProductSku.id).where(
-                    ProductSku.company_id.in_([company_id, GLOBAL_COMPANY_ID]),
                     ProductSku.product_id == spu_id,
                 )
             ),
@@ -315,21 +290,16 @@ def create_sku():
     from app.services.auth_service import AuthService
 
     body: ProductSkuCreateSchema = g.body
-    if body.is_global and not get_context().is_super_admin:
-        raise PermissionDeniedError("仅管理员可创建全局共享 SKU")
     validate_sku_unit_config(body.base_unit, body.aux_unit, body.unit_conversion)
-    cid = GLOBAL_COMPANY_ID if body.is_global else get_company_id()
-    allowed_spu_cids = [GLOBAL_COMPANY_ID] if body.is_global else [GLOBAL_COMPANY_ID, get_company_id()]
     spu = db.session.scalars(
         select(Product).where(
             Product.id == body.product_id,
-            Product.company_id.in_(allowed_spu_cids),
             Product.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
     if spu is None:
         raise NotFoundError("关联商品 SPU 不存在或无权引用")
-    sku = ProductSku(company_id=cid, status=1, **body.model_dump(exclude={"is_global"}))
+    sku = ProductSku(status=1, **body.model_dump())
     db.session.add(sku)
     try:
         db.session.flush()
@@ -337,7 +307,6 @@ def create_sku():
         db.session.rollback()
         raise ConflictError(f"SKU 编码「{body.sku_code}」已存在，请更换编码") from exc
     AuthService.record_audit(
-        company_id=get_company_id(),
         module="product",
         action="create_sku",
         biz_id=sku.id,
@@ -358,7 +327,6 @@ def create_sku():
 def list_skus():
     query: ProductSkuQuerySchema = g.query
     stmt = select(ProductSku).where(
-        ProductSku.company_id.in_([GLOBAL_COMPANY_ID, get_company_id()]),
         ProductSku.deleted_at == DELETED_AT_ZERO,
     )
     if query.product_id is not None:
@@ -393,7 +361,6 @@ def get_sku(sku_id: int):
     sku = db.session.scalars(
         select(ProductSku).where(
             ProductSku.id == sku_id,
-            ProductSku.company_id.in_([GLOBAL_COMPANY_ID, get_company_id()]),
             ProductSku.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -402,13 +369,12 @@ def get_sku(sku_id: int):
     return ok(sku.to_dict())
 
 
-def _sku_has_historical_records(*, company_id: int, sku_id: int) -> bool:
+def _sku_has_historical_records(*, sku_id: int) -> bool:
     from app.models.order import OrderItem
     from app.models.purchase import PurchaseOrderItem
 
     if db.session.scalar(
         select(func.count(InventoryBatch.id)).where(
-            InventoryBatch.company_id == company_id,
             InventoryBatch.sku_id == sku_id,
             InventoryBatch.deleted_at == DELETED_AT_ZERO,
         )
@@ -416,7 +382,6 @@ def _sku_has_historical_records(*, company_id: int, sku_id: int) -> bool:
         return True
     if db.session.scalar(
         select(func.count(OrderItem.id)).where(
-            OrderItem.company_id == company_id,
             OrderItem.sku_id == sku_id,
             OrderItem.deleted_at == DELETED_AT_ZERO,
         )
@@ -424,7 +389,6 @@ def _sku_has_historical_records(*, company_id: int, sku_id: int) -> bool:
         return True
     if db.session.scalar(
         select(func.count(PurchaseOrderItem.id)).where(
-            PurchaseOrderItem.company_id == company_id,
             PurchaseOrderItem.sku_id == sku_id,
             PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
         )
@@ -438,13 +402,10 @@ def _sku_has_historical_records(*, company_id: int, sku_id: int) -> bool:
 @validate_body(ProductSkuUpdateSchema)
 def update_sku(sku_id: int):
     from app.services.auth_service import AuthService
-
-    company_id = get_company_id()
     body: ProductSkuUpdateSchema = g.body
     sku = db.session.scalars(
         select(ProductSku).where(
             ProductSku.id == sku_id,
-            ProductSku.company_id == company_id,
             ProductSku.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -470,7 +431,7 @@ def update_sku(sku_id: int):
         and Decimal(updates["unit_conversion"]) != Decimal(sku.unit_conversion or Decimal("1"))
     )
     if (base_changed or aux_changed or conv_changed) and _sku_has_historical_records(
-        company_id=company_id, sku_id=sku.id
+        sku_id=sku.id
     ):
         if base_changed:
             raise BusinessError("该 SKU 已存在库存批次、采购或销售单据，禁止修改基础单位以免账实与历史成本失真")
@@ -479,7 +440,6 @@ def update_sku(sku_id: int):
     for k, v in updates.items():
         setattr(sku, k, v)
     AuthService.record_audit(
-        company_id=company_id,
         module="product",
         action="update_sku",
         biz_id=sku.id,
@@ -493,12 +453,9 @@ def update_sku(sku_id: int):
 @require_perm("product:write")
 def delete_sku(sku_id: int):
     from app.services.auth_service import AuthService
-
-    company_id = get_company_id()
     sku = db.session.scalars(
         select(ProductSku).where(
             ProductSku.id == sku_id,
-            ProductSku.company_id == company_id,
             ProductSku.deleted_at == DELETED_AT_ZERO,
         )
     ).first()
@@ -506,20 +463,18 @@ def delete_sku(sku_id: int):
         raise NotFoundError("租户私有 SKU 不存在（全局共享 SKU 禁止跨租户删除）")
     stock = db.session.scalar(
         select(func.coalesce(func.sum(InventoryBatch.stock_qty), 0)).where(
-            InventoryBatch.company_id == company_id,
             InventoryBatch.sku_id == sku_id,
             InventoryBatch.deleted_at == DELETED_AT_ZERO,
         )
     )
     if Decimal(stock or 0) > 0:
         raise BusinessError(f"该 SKU 仍有库存（{Decimal(stock):.2f}），请先清零或报废后再删除")
-    block_reason = _sku_ids_have_open_docs(company_id=company_id, sku_ids=[sku_id])
+    block_reason = _sku_ids_have_open_docs(sku_ids=[sku_id])
     if block_reason:
         raise BusinessError(f"该 SKU {block_reason}")
     sku.status = 0
     sku.soft_delete()
     AuthService.record_audit(
-        company_id=company_id,
         module="product",
         action="delete_sku",
         biz_id=sku.id,
@@ -537,7 +492,6 @@ def sku_cost_catalog():
     warehouse_id = request.args.get("warehouse_id", type=int)
     limit = request.args.get("limit", default=200, type=int)
     data = list_sku_cost_catalog(
-        company_id=get_company_id(),
         keyword=keyword,
         warehouse_id=warehouse_id,
         limit=min(max(limit, 1), 500),
@@ -552,7 +506,6 @@ def sku_cost_snapshot(sku_id: int):
     sku_exists = db.session.scalar(
         select(ProductSku.id).where(
             ProductSku.id == sku_id,
-            ProductSku.company_id.in_([GLOBAL_COMPANY_ID, get_company_id()]),
             ProductSku.deleted_at == DELETED_AT_ZERO,
         )
     )
@@ -560,7 +513,6 @@ def sku_cost_snapshot(sku_id: int):
         raise NotFoundError("SKU 不存在")
     warehouse_id = request.args.get("warehouse_id", type=int)
     snap = resolve_sku_current_cost(
-        company_id=get_company_id(),
         sku_id=sku_id,
         warehouse_id=warehouse_id,
     )

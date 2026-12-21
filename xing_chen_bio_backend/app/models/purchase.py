@@ -12,22 +12,21 @@ from app.core.constants import PurchaseStatus
 from app.models.base import (
     BaseModel,
     SoftDeleteMixin,
-    TenantMixin,
     TimestampMixin,
     UBigInt,
     UTinyInt,
 )
 
 
-class PurchaseOrder(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+class PurchaseOrder(BaseModel, TimestampMixin, SoftDeleteMixin):
     """采购订单主表 (`purchase_order`)."""
 
     __tablename__ = "purchase_order"
     __table_args__ = (
-        UniqueConstraint("company_id", "purchase_no", "deleted_at", name="uk_po_company_purchaseno"),
-        Index("idx_po_company_supplier", "company_id", "supplier_id"),
-        Index("idx_po_company_employee", "company_id", "employee_id"),
-        Index("idx_po_company_status_ctime", "company_id", "status", "created_at"),
+        UniqueConstraint("purchase_no", "deleted_at", name="uk_po_company_purchaseno"),
+        Index("idx_po_company_supplier", "supplier_id"),
+        Index("idx_po_company_employee", "employee_id"),
+        Index("idx_po_company_status_ctime", "status", "created_at"),
     )
 
     purchase_no: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -48,13 +47,13 @@ class PurchaseOrder(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     remark: Mapped[str | None] = mapped_column(String(500), nullable=True, default="")
 
 
-class PurchaseOrderItem(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+class PurchaseOrderItem(BaseModel, TimestampMixin, SoftDeleteMixin):
     """采购订单明细表 (`purchase_order_item`)."""
 
     __tablename__ = "purchase_order_item"
     __table_args__ = (
-        Index("idx_poi_company_po", "company_id", "purchase_id"),
-        Index("idx_poi_company_sku", "company_id", "sku_id"),
+        Index("idx_poi_company_po", "purchase_id"),
+        Index("idx_poi_company_sku", "sku_id"),
     )
 
     purchase_id: Mapped[int] = mapped_column(UBigInt, nullable=False)

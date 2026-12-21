@@ -28,9 +28,6 @@ export interface CurrentUser {
   id?: number;
   user_id?: number;
   username: string;
-  company_id: number;
-  company_code?: string;
-  company_name?: string;
   employee_id: number | null;
   roles: string[];
   permissions: string[];
@@ -47,7 +44,6 @@ export interface LoginResponse {
 
 export interface UserAccount {
   id: number;
-  company_id: number;
   username: string;
   employee_id: number | null;
   is_super_admin: number;
@@ -60,7 +56,6 @@ export interface UserAccount {
 
 export interface Role {
   id: number;
-  company_id: number;
   role_code: string;
   role_name: string;
   data_scope: string;
@@ -89,22 +84,8 @@ export interface AuditLog {
 
 // --- Organization ---
 
-export interface Company {
-  id: number;
-  company_code: string | null;
-  company_name: string;
-  short_name: string | null;
-  contact_person: string;
-  contact_phone: string;
-  legal_person: string;
-  address: string;
-  tax_no: string;
-  status: number;
-}
-
 export interface LegalEntity {
   id: number;
-  company_id: number;
   entity_code: string;
   entity_name: string;
   short_name: string;
@@ -124,7 +105,6 @@ export interface LegalEntity {
 
 export interface Shop {
   id: number;
-  company_id: number;
   entity_id?: number | null;
   entity_name?: string;
   entity_short_name?: string;
@@ -138,7 +118,6 @@ export interface Shop {
 
 export interface Warehouse {
   id: number;
-  company_id: number;
   warehouse_code: string;
   warehouse_name: string;
   address: string;
@@ -150,7 +129,6 @@ export interface Warehouse {
 
 export interface Employee {
   id: number;
-  company_id: number;
   name: string;
   gender?: "男" | "女" | "";
   id_card?: string;
@@ -170,7 +148,6 @@ export interface EmployeeShopCharge {
 
 export interface SysDict {
   id: number;
-  company_id: number;
   dict_type: string;
   dict_code: string;
   dict_label: string;
@@ -195,7 +172,6 @@ export interface CompanyContact {
 
 export interface Customer {
   id: number;
-  company_id: number;
   customer_type: number; // 1工厂 2个人 3公海客户
   customer_name: string;
   license_name: string;
@@ -242,7 +218,6 @@ export type CustomerFollowStage =
 
 export interface CustomerFollowUp {
   id: number;
-  company_id: number;
   customer_id: number;
   customer_name?: string;
   customer_is_public_pool?: number;
@@ -396,7 +371,6 @@ export type TaxpayerType = "GENERAL" | "SMALL_SCALE";
 
 export interface Supplier {
   id: number;
-  company_id: number;
   supplier_code: string;
   supplier_name: string;
   contact_person: string;
@@ -413,7 +387,6 @@ export interface Supplier {
 
 export interface SupplierQuote {
   id: number;
-  company_id: number;
   quote_no: string;
   supplier_id: number;
   supplier_name?: string;
@@ -432,7 +405,6 @@ export interface SupplierQuote {
 
 export interface Product {
   id: number;
-  company_id: number;
   product_name: string;
   product_alias: string;
   source: string;
@@ -460,7 +432,6 @@ export interface Product {
 
 export interface ProductSku {
   id: number;
-  company_id: number;
   product_id: number;
   package_size: string;
   sku_code: string;

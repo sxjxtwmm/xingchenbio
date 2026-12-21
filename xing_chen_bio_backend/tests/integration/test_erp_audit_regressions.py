@@ -293,7 +293,6 @@ def test_batch_merge_traceability_and_expired_return_quarantine(client, auth_hea
     db.session.commit()
 
     target = InventoryService().restock_from_return(
-        company_id=batch_obj.company_id,
         batch_id=batch_id,
         qty=Decimal("2.0000"),
         quality_status=QualityStatus.GOOD_RESTOCK,
@@ -580,7 +579,6 @@ def test_sample_reverse_idempotency_po_locks_and_subcent_payment_guard(client, a
 
     # 再次直接调用底层冲销方法验证严格幂等（返回值应为 0，库存保持 10.0000 不变）
     extra_restored = InventoryService().reverse_sample_outbound(
-        company_id=db.session.get(InventoryBatch, batch_id).company_id,
         sample_id=smp_data["id"],
         commit=True,
     )
@@ -646,7 +644,7 @@ def test_sales_cannot_view_suppliers_or_dropship_supplier_name(client, auth_head
 
     login_resp = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "sales_no_sup", "password": "Password123!"},
+        json={ "username": "sales_no_sup", "password": "Password123!"},
     )
     assert login_resp.status_code == 200
     sales_token = login_resp.get_json()["data"]["access_token"]
@@ -980,13 +978,13 @@ def test_shopless_employee_cannot_claim_public_customer(client, auth_headers):
 
     token_a = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "sales_with_shop", "password": "Password123!"},
+        json={ "username": "sales_with_shop", "password": "Password123!"},
     ).get_json()["data"]["access_token"]
     headers_a = {"Authorization": f"Bearer {token_a}"}
 
     token_b = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "sales_no_shop", "password": "Password123!"},
+        json={ "username": "sales_no_shop", "password": "Password123!"},
     ).get_json()["data"]["access_token"]
     headers_b = {"Authorization": f"Bearer {token_b}"}
 

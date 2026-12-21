@@ -9,7 +9,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import (
     BaseModel,
-    SharedTenantMixin,
     SoftDeleteMixin,
     TimestampMixin,
     UBigInt,
@@ -17,14 +16,14 @@ from app.models.base import (
 )
 
 
-class Product(BaseModel, SharedTenantMixin, TimestampMixin, SoftDeleteMixin):
+class Product(BaseModel, TimestampMixin, SoftDeleteMixin):
     """商品SPU主表 (`product`, company_id=0 为全局共享商品)."""
 
     __tablename__ = "product"
     __table_args__ = (
-        Index("idx_product_company_status", "company_id", "status"),
-        Index("idx_product_company_cas", "company_id", "cas_no"),
-        Index("idx_product_company_cat", "company_id", "category", "subcategory"),
+        Index("idx_product_company_status", "status"),
+        Index("idx_product_company_cas", "cas_no"),
+        Index("idx_product_company_cat", "category", "subcategory"),
     )
 
     product_name: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -39,14 +38,14 @@ class Product(BaseModel, SharedTenantMixin, TimestampMixin, SoftDeleteMixin):
     status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)
 
 
-class ProductSku(BaseModel, SharedTenantMixin, TimestampMixin, SoftDeleteMixin):
+class ProductSku(BaseModel, TimestampMixin, SoftDeleteMixin):
     """商品SKU规格表 (`product_sku`, company_id=0 为全局共享SKU)."""
 
     __tablename__ = "product_sku"
     __table_args__ = (
-        UniqueConstraint("company_id", "sku_code", "deleted_at", name="uk_sku_company_code"),
-        Index("idx_sku_company_product", "company_id", "product_id"),
-        Index("idx_sku_company_cas", "company_id", "cas_no"),
+        UniqueConstraint("sku_code", "deleted_at", name="uk_sku_company_code"),
+        Index("idx_sku_company_product", "product_id"),
+        Index("idx_sku_company_cas", "cas_no"),
         CheckConstraint(
             "purity IS NULL OR (purity >= 0 AND purity <= 100)",
             name="chk_sku_purity",

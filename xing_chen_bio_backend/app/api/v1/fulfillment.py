@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from flask import Blueprint, g
 
-from app.core.context import get_company_id, get_context, get_employee_id
+from app.core.context import get_context, get_employee_id
 from app.core.decorators import require_auth, require_perm, validate_body, validate_query
 from app.core.response import ok, paginate
 from app.schemas.order import (
@@ -32,7 +32,6 @@ _service = OrderService()
 @validate_body(DeliveryCreateSchema)
 def ship_order():
     data = _service.ship_order(
-        company_id=get_company_id(),
         payload=g.body,
         operator_id=get_employee_id(),
         ctx=get_context(),
@@ -45,7 +44,6 @@ def ship_order():
 @validate_body(DeliveryBatchCreateSchema)
 def ship_order_batch():
     data = _service.ship_order_batch(
-        company_id=get_company_id(),
         payload=g.body,
         operator_id=get_employee_id(),
         ctx=get_context(),
@@ -59,7 +57,7 @@ def ship_order_batch():
 def list_deliveries():
     query: DeliveryQuerySchema = g.query
     items, total = _service.list_deliveries(
-        company_id=get_company_id(), query=query, ctx=get_context()
+        query=query, ctx=get_context()
     )
     return paginate(items, total=total, page=query.page, page_size=query.page_size)
 
@@ -69,7 +67,6 @@ def list_deliveries():
 def get_delivery(delivery_id: int):
     return ok(
         _service.get_delivery_detail(
-            company_id=get_company_id(),
             delivery_id=delivery_id,
             ctx=get_context(),
         )
@@ -80,7 +77,6 @@ def get_delivery(delivery_id: int):
 @require_perm("fulfillment:ship")
 def sign_delivery(delivery_id: int):
     data = _service.sign_delivery(
-        company_id=get_company_id(),
         delivery_id=delivery_id,
         ctx=get_context(),
     )
@@ -95,7 +91,6 @@ def sign_delivery(delivery_id: int):
 @validate_body(SalesReturnCreateSchema)
 def create_sales_return():
     data = _service.create_sales_return(
-        company_id=get_company_id(),
         payload=g.body,
         operator_id=get_employee_id(),
         ctx=get_context(),
@@ -110,7 +105,7 @@ def create_sales_return():
 def list_returns():
     query: SalesReturnQuerySchema = g.query
     items, total = _service.list_returns(
-        company_id=get_company_id(), query=query, ctx=get_context()
+        query=query, ctx=get_context()
     )
     return paginate(items, total=total, page=query.page, page_size=query.page_size)
 
@@ -120,7 +115,6 @@ def list_returns():
 def get_return(return_id: int):
     return ok(
         _service.get_return_detail(
-            company_id=get_company_id(),
             return_id=return_id,
             ctx=get_context(),
         )
@@ -132,7 +126,6 @@ def get_return(return_id: int):
 @validate_body(SalesReturnStatusUpdateSchema)
 def update_return_status(return_id: int):
     data = _service.update_return_status(
-        company_id=get_company_id(),
         return_id=return_id,
         payload=g.body,
         ctx=get_context(),
@@ -148,7 +141,6 @@ def update_return_status(return_id: int):
 @validate_body(SampleOrderCreateSchema)
 def create_sample():
     data = _service.create_sample_order(
-        company_id=get_company_id(),
         payload=g.body,
         operator_employee_id=get_employee_id(),
         ctx=get_context(),
@@ -162,7 +154,7 @@ def create_sample():
 def list_samples():
     query: SampleQuerySchema = g.query
     items, total = _service.list_samples(
-        company_id=get_company_id(), query=query, ctx=get_context()
+        query=query, ctx=get_context()
     )
     return paginate(items, total=total, page=query.page, page_size=query.page_size)
 
@@ -172,7 +164,6 @@ def list_samples():
 def get_sample(sample_id: int):
     return ok(
         _service.get_sample_detail(
-            company_id=get_company_id(),
             sample_id=sample_id,
             ctx=get_context(),
         )
@@ -184,7 +175,6 @@ def get_sample(sample_id: int):
 @validate_body(SampleStatusUpdateSchema)
 def update_sample_status(sample_id: int):
     data = _service.update_sample_status(
-        company_id=get_company_id(),
         sample_id=sample_id,
         payload=g.body,
         ctx=get_context(),

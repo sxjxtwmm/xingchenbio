@@ -7,7 +7,7 @@ import math
 
 from flask import Blueprint, g, request, send_file
 
-from app.core.context import get_company_id, get_context, get_employee_id
+from app.core.context import get_context, get_employee_id
 from app.core.decorators import (
     require_any_perm,
     require_auth,
@@ -49,7 +49,6 @@ _finance_service = FinanceService()
 @validate_body(OrderCreateSchema)
 def create_order():
     data = _order_service.create_order(
-        company_id=get_company_id(),
         payload=g.body,
         operator_employee_id=get_employee_id(),
         ctx=get_context(),
@@ -63,7 +62,6 @@ def create_order():
 def list_orders():
     query: OrderQuerySchema = g.query
     items, total = _order_service.list_orders(
-        company_id=get_company_id(),
         query=query,
         ctx=get_context(),
     )
@@ -75,7 +73,7 @@ def list_orders():
 def get_order(order_id: int):
     return ok(
         _order_service.get_order_detail(
-            company_id=get_company_id(), order_id=order_id, ctx=get_context()
+            order_id=order_id, ctx=get_context()
         )
     )
 
@@ -85,7 +83,6 @@ def get_order(order_id: int):
 @validate_body(OrderUpdateSchema)
 def update_order(order_id: int):
     data = _order_service.update_order(
-        company_id=get_company_id(),
         order_id=order_id,
         payload=g.body,
         ctx=get_context(),
@@ -99,7 +96,6 @@ def update_order(order_id: int):
 def assign_sales(order_id: int):
     body: SalesAssignSchema = g.body
     data = _order_service.assign_sales(
-        company_id=get_company_id(),
         order_id=order_id,
         employee_id=body.employee_id,
         reason=body.reason,
@@ -113,7 +109,7 @@ def assign_sales(order_id: int):
 def finish_order(order_id: int):
     return ok(
         _order_service.finish_order(
-            company_id=get_company_id(), order_id=order_id, ctx=get_context()
+            order_id=order_id, ctx=get_context()
         ),
         message="订单已完结",
     )
@@ -124,7 +120,7 @@ def finish_order(order_id: int):
 def cancel_order(order_id: int):
     return ok(
         _order_service.cancel_order(
-            company_id=get_company_id(), order_id=order_id, ctx=get_context()
+            order_id=order_id, ctx=get_context()
         ),
         message="订单已取消",
     )
@@ -134,7 +130,7 @@ def cancel_order(order_id: int):
 @require_perm("order:write")
 def delete_order(order_id: int):
     _order_service.delete_order(
-        company_id=get_company_id(), order_id=order_id, ctx=get_context()
+        order_id=order_id, ctx=get_context()
     )
     return ok(message="订单已删除")
 
@@ -149,7 +145,6 @@ def sales_performance():
     entity_id = request.args.get("entity_id", type=int)
     taxpayer_type = request.args.get("taxpayer_type") or None
     data = _order_service.get_sales_performance(
-        company_id=get_company_id(),
         start_date=start_d,
         end_date=end_d,
         shop_id=shop_id,
@@ -167,7 +162,7 @@ def sales_performance():
 @require_perm("finance:write")
 @validate_body(PaymentCreateSchema)
 def create_payment():
-    data = _finance_service.record_payment(company_id=get_company_id(), payload=g.body)
+    data = _finance_service.record_payment(payload=g.body)
     return ok(data, status_code=201)
 
 
@@ -176,7 +171,7 @@ def create_payment():
 @validate_query(PaymentQuerySchema)
 def list_payments():
     query: PaymentQuerySchema = g.query
-    items, total = _finance_service.list_payments(company_id=get_company_id(), query=query)
+    items, total = _finance_service.list_payments(query=query)
     return paginate(items, total=total, page=query.page, page_size=query.page_size)
 
 
@@ -187,7 +182,7 @@ def list_payments():
 @require_perm("finance:write")
 @validate_body(RefundCreateSchema)
 def create_refund():
-    data = _finance_service.record_refund(company_id=get_company_id(), payload=g.body)
+    data = _finance_service.record_refund(payload=g.body)
     return ok(data, status_code=201)
 
 
@@ -196,7 +191,7 @@ def create_refund():
 @validate_query(RefundQuerySchema)
 def list_refunds():
     query: RefundQuerySchema = g.query
-    items, total = _finance_service.list_refunds(company_id=get_company_id(), query=query)
+    items, total = _finance_service.list_refunds(query=query)
     return paginate(items, total=total, page=query.page, page_size=query.page_size)
 
 
@@ -207,7 +202,7 @@ def list_refunds():
 @require_perm("finance:write")
 @validate_body(BrushCostCreateSchema)
 def create_brush_cost():
-    data = _finance_service.record_brush_cost(company_id=get_company_id(), payload=g.body)
+    data = _finance_service.record_brush_cost(payload=g.body)
     return ok(data, status_code=201)
 
 
@@ -216,7 +211,7 @@ def create_brush_cost():
 @validate_query(BrushCostQuerySchema)
 def list_brush_costs():
     query: BrushCostQuerySchema = g.query
-    items, total = _finance_service.list_brush_costs(company_id=get_company_id(), query=query)
+    items, total = _finance_service.list_brush_costs(query=query)
     return paginate(items, total=total, page=query.page, page_size=query.page_size)
 
 
@@ -224,7 +219,7 @@ def list_brush_costs():
 @require_perm("finance:write")
 def settle_brush_cost(cost_id: int):
     return ok(
-        _finance_service.settle_brush_cost(company_id=get_company_id(), cost_id=cost_id),
+        _finance_service.settle_brush_cost(cost_id=cost_id),
         message="刷单费用已结算",
     )
 
@@ -237,7 +232,7 @@ def settle_brush_cost(cost_id: int):
 @validate_body(MonthlyStatementGenerateSchema)
 def generate_monthly_statements():
     data = _finance_service.generate_monthly_statements(
-        company_id=get_company_id(), payload=g.body
+        payload=g.body
     )
     return ok(data, message=f"已生成 {data['count']} 张月结对账单", status_code=201)
 
@@ -248,7 +243,7 @@ def generate_monthly_statements():
 def list_monthly_statements():
     query: MonthlyStatementQuerySchema = g.query
     items, total, summary = _finance_service.list_monthly_statements(
-        company_id=get_company_id(), query=query
+        query=query
     )
     return ok(
         {
@@ -269,7 +264,7 @@ def list_monthly_statements():
 def get_monthly_statement(statement_id: int):
     return ok(
         _finance_service.get_monthly_statement_detail(
-            company_id=get_company_id(), statement_id=statement_id
+            statement_id=statement_id
         )
     )
 
@@ -279,7 +274,7 @@ def get_monthly_statement(statement_id: int):
 def confirm_monthly_statement(statement_id: int):
     return ok(
         _finance_service.confirm_monthly_statement(
-            company_id=get_company_id(), statement_id=statement_id
+            statement_id=statement_id
         ),
         message="月结账单已确认",
     )
@@ -290,7 +285,7 @@ def confirm_monthly_statement(statement_id: int):
 @validate_body(MonthlyStatementSettleSchema)
 def settle_monthly_statement(statement_id: int):
     data = _finance_service.settle_monthly_statement(
-        company_id=get_company_id(), statement_id=statement_id, payload=g.body
+        statement_id=statement_id, payload=g.body
     )
     return ok(data, message="月结收款已核销")
 
@@ -299,7 +294,7 @@ def settle_monthly_statement(statement_id: int):
 @require_any_perm("finance:read", "finance:write", "report:read")
 def export_monthly_statement(statement_id: int):
     detail = _finance_service.get_monthly_statement_detail(
-        company_id=get_company_id(), statement_id=statement_id
+        statement_id=statement_id
     )
     records = [
         {

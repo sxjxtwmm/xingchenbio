@@ -267,29 +267,19 @@
         <div class="page-toolbar">
           <div class="page-toolbar-left" />
           <div class="page-toolbar-actions">
-            <el-button type="primary" icon="Plus" @click="openCreateDict">新增租户字典</el-button>
+            <el-button type="primary" icon="Plus" @click="openCreateDict">新增字典</el-button>
           </div>
         </div>
         <el-table :data="dicts" v-loading="loading" stripe size="small" empty-text="暂无字典项">
-          <el-table-column label="作用域" width="90">
-            <template #default="{ row }">
-              <el-tag :type="row.company_id === 0 ? 'info' : 'primary'" size="small">
-                {{ row.company_id === 0 ? "全局" : "租户" }}
-              </el-tag>
-            </template>
-          </el-table-column>
           <el-table-column prop="dict_type" label="字典类型" width="150" class-name="mono" />
           <el-table-column prop="dict_code" label="字典编码" width="140" class-name="mono" />
           <el-table-column prop="dict_label" label="显示名称" min-width="160" />
           <el-table-column prop="sort" label="排序" width="80" />
           <el-table-column label="操作" width="135" fixed="right">
             <template #default="{ row }">
-              <template v-if="row.company_id !== 0">
-                <el-button link type="info" size="small" @click="openEditDict(row)">编辑</el-button>
-                <span class="action-sep" aria-hidden="true" />
-                <el-button link type="danger" size="small" @click="removeDict(row.id)">删除</el-button>
-              </template>
-              <span v-else style="font-size: 12px; color: var(--xc-text-muted)">系统内置</span>
+              <el-button link type="info" size="small" @click="openEditDict(row)">编辑</el-button>
+              <span class="action-sep" aria-hidden="true" />
+              <el-button link type="danger" size="small" @click="removeDict(row.id)">删除</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -992,7 +982,7 @@ async function submitDict() {
   }
 }
 async function removeDict(id: number) {
-  if (!(await confirmAction("确认删除该租户字典项？", "删除字典项"))) return;
+  if (!(await confirmAction("确认删除该字典项？", "删除字典项"))) return;
   await orgApi.deleteDict(id);
   ElMessage.success("字典项已删除");
   await loadAll();

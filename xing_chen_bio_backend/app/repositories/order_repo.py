@@ -22,7 +22,7 @@ class OrderRepository(BaseRepository[OrderInfo]):
     def __init__(self) -> None:
         super().__init__(OrderInfo)
 
-    def _refund_subquery(self, company_id: int):
+    def _refund_subquery(self, ):
         return (
             select(
                 Refund.order_id.label("order_id"),
@@ -31,14 +31,13 @@ class OrderRepository(BaseRepository[OrderInfo]):
                 ),
             )
             .where(
-                Refund.company_id == company_id,
                 Refund.status == RefundStatus.SUCCESS.value,
             )
             .group_by(Refund.order_id)
             .subquery()
         )
 
-    def _cogs_subquery(self, company_id: int):
+    def _cogs_subquery(self, ):
         return (
             select(
                 OrderItem.order_id.label("order_id"),
@@ -49,8 +48,6 @@ class OrderRepository(BaseRepository[OrderInfo]):
             )
             .join(OrderItem, OrderItem.id == OrderItemBatch.order_item_id)
             .where(
-                OrderItemBatch.company_id == company_id,
-                OrderItem.company_id == company_id,
                 OrderItem.deleted_at == DELETED_AT_ZERO,
             )
             .group_by(OrderItem.order_id)
@@ -60,12 +57,11 @@ class OrderRepository(BaseRepository[OrderInfo]):
     def customer_cross_shop_matrix(
         self,
         *,
-        company_id: int,
         customer_id: int,
         include_brush: bool = False,
     ) -> list[dict[str, Any]]:
         """Aggregate a customer's order count, GMV, refunded, and net amount per shop."""
-        refund_sq = self._refund_subquery(company_id)
+        refund_sq = self._refund_subquery()
 
         stmt = (
             select(
@@ -89,7 +85,6 @@ class OrderRepository(BaseRepository[OrderInfo]):
             .join(Shop, Shop.id == OrderInfo.shop_id)
             .outerjoin(refund_sq, refund_sq.c.order_id == OrderInfo.id)
             .where(
-                OrderInfo.company_id == company_id,
                 OrderInfo.customer_id == customer_id,
                 OrderInfo.deleted_at == DELETED_AT_ZERO,
                 OrderInfo.order_status != OrderStatus.CANCELLED.value,
@@ -100,7 +95,7 @@ class OrderRepository(BaseRepository[OrderInfo]):
             stmt = stmt.where(OrderInfo.is_exclude_stat == 0)
         return [dict(r) for r in db.session.execute(stmt).mappings().all()]
 
-    def _snapshot_cost_subquery(self, company_id: int):
+    def _snapshot_cost_subquery(self, ):
         return (
             select(
                 OrderItem.order_id.label("order_id"),
@@ -110,7 +105,6 @@ class OrderRepository(BaseRepository[OrderInfo]):
                 ).label("snapshot_cost_amount"),
             )
             .where(
-                OrderItem.company_id == company_id,
                 OrderItem.deleted_at == DELETED_AT_ZERO,
             )
             .group_by(OrderItem.order_id)
@@ -120,7 +114,6 @@ class OrderRepository(BaseRepository[OrderInfo]):
     def sales_net_performance(
         self,
         *,
-        company_id: int,
         start_date: date | None = None,
         end_date: date | None = None,
         shop_id: int | None = None,
@@ -142,7 +135,6 @@ class OrderRepository(BaseRepository[OrderInfo]):
             )
             .outerjoin(Employee, Employee.id == OrderInfo.employee_id)
             .where(
-                OrderInfo.company_id == company_id,
                 OrderInfo.deleted_at == DELETED_AT_ZERO,
                 OrderInfo.is_exclude_stat == 0,
                 OrderInfo.order_status != OrderStatus.CANCELLED.value,
@@ -169,14 +161,13 @@ class OrderRepository(BaseRepository[OrderInfo]):
             for oid, amt in db.session.execute(
                 select(Refund.order_id, func.sum(Refund.refund_amount))
                 .where(
-                    Refund.company_id == company_id,
                     Refund.status == RefundStatus.SUCCESS.value,
                     Refund.order_id.in_(order_ids),
                 )
                 .group_by(Refund.order_id)
             ).all()
         }
-        cogs_by_order = compute_order_net_cogs_map(company_id=company_id, order_ids=order_ids)
+        cogs_by_order = compute_order_net_cogs_map(order_ids=order_ids)
 
         emp_acc: dict[tuple[int | None, str | None], dict[str, Any]] = {}
         for oid, emp_id, emp_name, pay_amt, ship_amt in order_rows:

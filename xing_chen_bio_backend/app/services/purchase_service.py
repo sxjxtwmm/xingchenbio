@@ -10,7 +10,6 @@ from sqlalchemy import func, select, update
 
 from app.core.constants import (
     DELETED_AT_ZERO,
-    GLOBAL_COMPANY_ID,
     DocPrefix,
     InboundType,
     InventoryRefType,
@@ -51,7 +50,6 @@ class PurchaseService:
     def _resolve_purchaser_name(
         self,
         *,
-        company_id: int,
         employee_id: int | None,
         username: str = "",
     ) -> str:
@@ -60,15 +58,14 @@ class PurchaseService:
             emp_name = db.session.scalar(
                 select(Employee.name).where(
                     Employee.id == employee_id,
-                    Employee.company_id == company_id,
-                )
+                    )
             )
             if emp_name:
                 return str(emp_name)
         return (username or "").strip()
 
     def _enrich_purchase_orders(
-        self, *, company_id: int, rows: list[PurchaseOrder]
+        self, *, rows: list[PurchaseOrder]
     ) -> list[dict[str, Any]]:
         if not rows:
             return []
@@ -82,7 +79,6 @@ class PurchaseService:
         if missing_emp_ids:
             emp_rows = db.session.execute(
                 select(Employee.id, Employee.name).where(
-                    Employee.company_id == company_id,
                     Employee.id.in_(missing_emp_ids),
                 )
             ).all()
@@ -103,7 +99,6 @@ class PurchaseService:
         if warehouse_ids:
             wh_rows = db.session.execute(
                 select(Warehouse.id, Warehouse.warehouse_name).where(
-                    Warehouse.company_id == company_id,
                     Warehouse.id.in_(warehouse_ids),
                 )
             ).all()
@@ -118,7 +113,6 @@ class PurchaseService:
                     PurchaseOrderItem.quantity,
                     PurchaseOrderItem.inbound_qty,
                 ).where(
-                    PurchaseOrderItem.company_id == company_id,
                     PurchaseOrderItem.purchase_id.in_(po_ids),
                     PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
                 )
@@ -151,13 +145,12 @@ class PurchaseService:
         return result
 
     def _assert_purchase_targets(
-        self, *, company_id: int, payload
+        self, *, payload
     ) -> tuple[dict[int, ProductSku], dict[int, SupplierQuote]]:
         """Reject purchase orders pointing at suppliers / warehouses / SKUs outside the tenant or disabled."""
         supplier = db.session.scalars(
             select(Supplier).where(
                 Supplier.id == payload.supplier_id,
-                Supplier.company_id.in_((company_id, GLOBAL_COMPANY_ID)),
                 Supplier.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -170,7 +163,6 @@ class PurchaseService:
             warehouse = db.session.scalars(
                 select(Warehouse).where(
                     Warehouse.id == payload.warehouse_id,
-                    Warehouse.company_id == company_id,
                     Warehouse.deleted_at == DELETED_AT_ZERO,
                 )
             ).first()
@@ -183,7 +175,6 @@ class PurchaseService:
         sku_rows = db.session.scalars(
             select(ProductSku).where(
                 ProductSku.id.in_(sku_ids),
-                ProductSku.company_id.in_((company_id, GLOBAL_COMPANY_ID)),
                 ProductSku.deleted_at == DELETED_AT_ZERO,
             )
         ).all()
@@ -204,7 +195,6 @@ class PurchaseService:
                 for q in db.session.scalars(
                     select(SupplierQuote).where(
                         SupplierQuote.id.in_(quote_ids),
-                        SupplierQuote.company_id.in_((company_id, GLOBAL_COMPANY_ID)),
                         SupplierQuote.deleted_at == DELETED_AT_ZERO,
                     )
                 ).all()
@@ -227,10 +217,9 @@ class PurchaseService:
                     raise BusinessError(f"报价单 #{item_in.quote_id} 已过期（截止日 {q.valid_end_date}）")
         return sku_map, quote_map
 
-    def _get_po_locked(self, *, company_id: int, po_id: int) -> PurchaseOrder:
+    def _get_po_locked(self, *, po_id: int) -> PurchaseOrder:
         conditions = (
             PurchaseOrder.id == po_id,
-            PurchaseOrder.company_id == company_id,
             PurchaseOrder.deleted_at == DELETED_AT_ZERO,
         )
         stmt = select(PurchaseOrder).where(*conditions)
@@ -251,21 +240,18 @@ class PurchaseService:
     def create_purchase_order(
         self,
         *,
-        company_id: int,
         payload: PurchaseOrderCreateSchema,
         employee_id: int | None = None,
         username: str = "",
     ) -> dict[str, Any]:
         purchaser_name = self._resolve_purchaser_name(
-            company_id=company_id,
             employee_id=employee_id,
             username=username,
         )
-        sku_map, quote_map = self._assert_purchase_targets(company_id=company_id, payload=payload)
+        sku_map, quote_map = self._assert_purchase_targets(payload=payload)
         try:
             po = PurchaseOrder(
-                company_id=company_id,
-                purchase_no=next_doc_no(company_id=company_id, prefix=DocPrefix.PURCHASE.value),
+                purchase_no=next_doc_no(prefix=DocPrefix.PURCHASE.value),
                 supplier_id=payload.supplier_id,
                 warehouse_id=payload.warehouse_id,
                 employee_id=employee_id,
@@ -356,7 +342,6 @@ class PurchaseService:
 
                 total += total_price
                 item = PurchaseOrderItem(
-                    company_id=company_id,
                     purchase_id=po.id,
                     sku_id=item_in.sku_id,
                     quote_id=item_in.quote_id,
@@ -381,7 +366,6 @@ class PurchaseService:
             if unit_conversions_log:
                 audit_detail["unit_conversions"] = unit_conversions_log
             AuthService.record_audit(
-                company_id=company_id,
                 operator_id=employee_id,
                 module="purchase",
                 action="create",
@@ -393,18 +377,16 @@ class PurchaseService:
             db.session.rollback()
             raise
 
-        res = self._enrich_purchase_orders(company_id=company_id, rows=[po])[0]
+        res = self._enrich_purchase_orders(rows=[po])[0]
         res["items"] = [i.to_dict() for i in items]
         return res
 
     def list_purchase_orders(
         self,
         *,
-        company_id: int,
         query: PurchaseOrderQuerySchema,
     ) -> tuple[list[dict[str, Any]], int]:
         stmt = select(PurchaseOrder).where(
-            PurchaseOrder.company_id == company_id,
             PurchaseOrder.deleted_at == DELETED_AT_ZERO,
         )
         if query.supplier_id is not None:
@@ -434,7 +416,6 @@ class PurchaseService:
         if query.keyword:
             like = f"%{query.keyword}%"
             sup_match_ids = select(Supplier.id).where(
-                Supplier.company_id.in_((company_id, GLOBAL_COMPANY_ID)),
                 Supplier.deleted_at == DELETED_AT_ZERO,
                 (Supplier.supplier_name.ilike(like) | Supplier.supplier_code.ilike(like)),
             )
@@ -443,7 +424,6 @@ class PurchaseService:
                 .join(ProductSku, ProductSku.id == PurchaseOrderItem.sku_id)
                 .join(Product, Product.id == ProductSku.product_id)
                 .where(
-                    PurchaseOrderItem.company_id == company_id,
                     PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
                     (
                         ProductSku.sku_code.ilike(like)
@@ -466,13 +446,12 @@ class PurchaseService:
                 stmt.order_by(PurchaseOrder.id.desc()).offset(offset).limit(query.page_size)
             ).all()
         )
-        return self._enrich_purchase_orders(company_id=company_id, rows=rows), total
+        return self._enrich_purchase_orders(rows=rows), total
 
-    def get_purchase_detail(self, *, company_id: int, po_id: int) -> dict[str, Any]:
+    def get_purchase_detail(self, *, po_id: int) -> dict[str, Any]:
         po = db.session.scalars(
             select(PurchaseOrder).where(
                 PurchaseOrder.id == po_id,
-                PurchaseOrder.company_id == company_id,
                 PurchaseOrder.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -480,19 +459,17 @@ class PurchaseService:
             raise NotFoundError("采购单不存在")
         items = db.session.scalars(
             select(PurchaseOrderItem).where(
-                PurchaseOrderItem.company_id == company_id,
                 PurchaseOrderItem.purchase_id == po.id,
                 PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
             )
         ).all()
         batches = db.session.scalars(
             select(InventoryBatch).where(
-                InventoryBatch.company_id == company_id,
                 InventoryBatch.purchase_order_id == po.id,
                 InventoryBatch.deleted_at == DELETED_AT_ZERO,
             )
         ).all()
-        data = self._enrich_purchase_orders(company_id=company_id, rows=[po])[0]
+        data = self._enrich_purchase_orders(rows=[po])[0]
         sku_ids = {i.sku_id for i in items if i.sku_id}
         sku_meta: dict[int, dict[str, str]] = {}
         if sku_ids:
@@ -540,11 +517,10 @@ class PurchaseService:
     def update_purchase_order(
         self,
         *,
-        company_id: int,
         po_id: int,
         payload: PurchaseOrderUpdateSchema,
     ) -> dict[str, Any]:
-        po = self._get_po_locked(company_id=company_id, po_id=po_id)
+        po = self._get_po_locked(po_id=po_id)
         if po.status in {PurchaseStatus.ALL_INBOUND.value, PurchaseStatus.CANCELLED.value}:
             raise BusinessError("已完成入库或已取消的采购单不允许编辑")
         if payload.warehouse_id is not None and payload.warehouse_id != po.warehouse_id:
@@ -554,7 +530,6 @@ class PurchaseService:
                 warehouse = db.session.scalars(
                     select(Warehouse).where(
                         Warehouse.id == payload.warehouse_id,
-                        Warehouse.company_id == company_id,
                         Warehouse.deleted_at == DELETED_AT_ZERO,
                     )
                 ).first()
@@ -566,7 +541,6 @@ class PurchaseService:
         for k, v in updates.items():
             setattr(po, k, v)
         AuthService.record_audit(
-            company_id=company_id,
             module="purchase",
             action="update",
             biz_id=po.id,
@@ -575,13 +549,12 @@ class PurchaseService:
         db.session.commit()
         return po.to_dict()
 
-    def cancel_purchase_order(self, *, company_id: int, po_id: int) -> dict[str, Any]:
-        po = self._get_po_locked(company_id=company_id, po_id=po_id)
+    def cancel_purchase_order(self, *, po_id: int) -> dict[str, Any]:
+        po = self._get_po_locked(po_id=po_id)
         if po.status != PurchaseStatus.PENDING_INBOUND.value:
             raise BusinessError("仅待入库状态的采购单可直接取消")
         po.status = PurchaseStatus.CANCELLED.value
         AuthService.record_audit(
-            company_id=company_id,
             module="purchase",
             action="cancel",
             biz_id=po.id,
@@ -590,14 +563,13 @@ class PurchaseService:
         db.session.commit()
         return po.to_dict()
 
-    def delete_purchase_order(self, *, company_id: int, po_id: int) -> None:
-        po = self._get_po_locked(company_id=company_id, po_id=po_id)
+    def delete_purchase_order(self, *, po_id: int) -> None:
+        po = self._get_po_locked(po_id=po_id)
         if po.status in {PurchaseStatus.PARTIAL_INBOUND.value, PurchaseStatus.ALL_INBOUND.value}:
             raise BusinessError("已有入库记录的采购单不允许删除")
         po.soft_delete()
         po_items = db.session.scalars(
             select(PurchaseOrderItem).where(
-                PurchaseOrderItem.company_id == company_id,
                 PurchaseOrderItem.purchase_id == po.id,
                 PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
             )
@@ -605,7 +577,6 @@ class PurchaseService:
         for item in po_items:
             item.soft_delete()
         AuthService.record_audit(
-            company_id=company_id,
             module="purchase",
             action="delete",
             biz_id=po.id,
@@ -616,12 +587,11 @@ class PurchaseService:
     def receive_purchase_order(
         self,
         *,
-        company_id: int,
         po_id: int,
         payload: PurchaseReceiveSchema,
         operator_id: int | None = None,
     ) -> dict[str, Any]:
-        po = self._get_po_locked(company_id=company_id, po_id=po_id)
+        po = self._get_po_locked(po_id=po_id)
         if po.status == PurchaseStatus.CANCELLED.value:
             raise BusinessError("已取消的采购单不能入库")
         if po.status == PurchaseStatus.ALL_INBOUND.value:
@@ -652,7 +622,6 @@ class PurchaseService:
             ],
         }
         idem_key, dup_idem_id, is_explicit_idem = IdempotencyService.check_key(
-            company_id=company_id,
             biz_type=idem_biz_type,
             explicit_key=explicit_idem_key,
             fingerprint_payload=fingerprint_payload,
@@ -663,7 +632,6 @@ class PurchaseService:
 
         item_stmt = select(PurchaseOrderItem).where(
             PurchaseOrderItem.purchase_id == po.id,
-            PurchaseOrderItem.company_id == company_id,
             PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
         )
         if db.engine.dialect.name != "sqlite":
@@ -685,7 +653,6 @@ class PurchaseService:
         freight_allocated = Decimal("0.0000")
         try:
             IdempotencyService.record_key(
-                company_id=company_id,
                 biz_type=idem_biz_type,
                 effective_key=idem_key,
                 biz_id=po.id,
@@ -694,7 +661,6 @@ class PurchaseService:
             )
 
             inbound_no = self.inventory_service.next_inbound_no(
-                company_id=company_id,
                 inbound_type=InboundType.CG,
                 warehouse_id=po.warehouse_id,
                 biz_date=payload.biz_date,
@@ -732,7 +698,6 @@ class PurchaseService:
                     )
 
                 batch_dict = self.inventory_service.inbound_batch(
-                    company_id=company_id,
                     payload=BatchInboundSchema(
                         warehouse_id=po.warehouse_id,
                         sku_id=po_item.sku_id,
@@ -771,7 +736,6 @@ class PurchaseService:
                 else PurchaseStatus.PARTIAL_INBOUND.value
             )
             AuthService.record_audit(
-                company_id=company_id,
                 operator_id=operator_id,
                 module="purchase",
                 action="receive",

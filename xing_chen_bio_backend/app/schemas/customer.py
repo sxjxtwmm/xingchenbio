@@ -225,7 +225,6 @@ class SupplierCreateSchema(AppSchema):
     credit_code: str = ""
     taxpayer_type: TaxpayerType = TaxpayerType.GENERAL
     registered_capital: str = ""
-    is_global: bool = False
 
     @field_validator("supplier_code")
     @classmethod
@@ -276,7 +275,6 @@ class SupplierQuoteCreateSchema(AppSchema):
     valid_start_date: date | None = None
     valid_end_date: date | None = None
     remark: str = ""
-    is_global: bool = False
 
 
 class SupplierQuoteItemInput(AppSchema):
@@ -294,7 +292,6 @@ class SupplierQuoteBatchCreateSchema(AppSchema):
     valid_start_date: date | None = None
     valid_end_date: date | None = None
     remark: str = ""
-    is_global: bool = False
     items: list[SupplierQuoteItemInput] = Field(..., min_length=1)
 
     @model_validator(mode="after")

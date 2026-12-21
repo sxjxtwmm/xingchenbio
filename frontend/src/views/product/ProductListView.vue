@@ -79,16 +79,6 @@
               >
                 <el-option v-for="tm in TEST_METHOD_OPTIONS" :key="tm" :label="tm" :value="tm" />
               </el-select>
-              <el-select
-                v-model="scopeFilter"
-                placeholder="目录范围"
-                clearable
-                style="width: 110px"
-                @change="searchSpus"
-              >
-                <el-option label="全局共享" value="GLOBAL" />
-                <el-option label="企业私有" value="PRIVATE" />
-              </el-select>
               <el-button @click="searchSpus">查询</el-button>
               <el-button v-if="activeSpuFilterCount > 0" link type="info" @click="resetSpuFilters">
                 重置 ({{ activeSpuFilterCount }})
@@ -126,14 +116,6 @@
                 <div class="spu-name-cell">
                   <div class="spu-name-top">
                     <span class="spu-name-text">{{ row.product_name }}</span>
-                    <el-tag
-                      :type="row.company_id === 0 ? 'info' : 'primary'"
-                      size="small"
-                      effect="plain"
-                      class="scope-badge"
-                    >
-                      {{ row.company_id === 0 ? "全局" : "私有" }}
-                    </el-tag>
                   </div>
                   <div v-if="row.product_alias || row.source" class="spu-name-sub">
                     <span v-if="row.product_alias">别名：{{ row.product_alias }}</span>
@@ -330,9 +312,6 @@
         <el-form-item label="别名"><el-input v-model="spuForm.product_alias" /></el-form-item>
         <el-form-item label="原料来源"><el-input v-model="spuForm.source" /></el-form-item>
         <el-form-item label="一级分类"><el-input v-model="spuForm.category" /></el-form-item>
-        <el-form-item v-if="!editingSpuId && authStore.user?.is_super_admin" label="全局共享">
-          <el-switch v-model="spuForm.is_global" active-text="全局共享目录" />
-        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="spuDialog = false">取消</el-button>
@@ -486,7 +465,6 @@ const categoryFilter = ref("");
 const gradeFilter = ref("");
 const extractionFilter = ref("");
 const testMethodFilter = ref("");
-const scopeFilter = ref("");
 const page = ref(1);
 const total = ref(0);
 const spus = ref<Product[]>([]);
@@ -521,7 +499,6 @@ const activeSpuFilterCount = computed(() => {
   if (gradeFilter.value) n += 1;
   if (extractionFilter.value) n += 1;
   if (testMethodFilter.value) n += 1;
-  if (scopeFilter.value) n += 1;
   return n;
 });
 
@@ -588,7 +565,6 @@ function resetSpuFilters() {
   gradeFilter.value = "";
   extractionFilter.value = "";
   testMethodFilter.value = "";
-  scopeFilter.value = "";
   searchSpus();
 }
 
@@ -617,7 +593,6 @@ const spuForm = reactive({
   product_alias: "",
   source: "",
   category: "",
-  is_global: true,
 });
 
 const skuDrawer = ref(false);
@@ -674,7 +649,6 @@ async function loadSpus() {
       grade: gradeFilter.value || undefined,
       extraction_method: extractionFilter.value || undefined,
       test_method: testMethodFilter.value || undefined,
-      scope: scopeFilter.value || undefined,
     });
     spus.value = res.items;
     total.value = res.pagination.total;
@@ -695,7 +669,6 @@ function openCreateSpu() {
     product_alias: "",
     source: "",
     category: "",
-    is_global: Boolean(authStore.user?.is_super_admin),
   });
   spuDialog.value = true;
 }
@@ -707,7 +680,6 @@ function openEditSpu(row: Product) {
     product_alias: row.product_alias || "",
     source: row.source || "",
     category: row.category || "",
-    is_global: row.company_id === 0,
   });
   spuDialog.value = true;
 }
@@ -729,7 +701,7 @@ async function submitSpu() {
       await productApi.updateSpu(editingSpuId.value, payload);
       ElMessage.success("SPU 已更新");
     } else {
-      await productApi.createSpu({ ...payload, is_global: spuForm.is_global });
+      await productApi.createSpu(payload);
       ElMessage.success("SPU 已创建");
     }
     spuDialog.value = false;
@@ -822,7 +794,6 @@ async function submitSku() {
       await productApi.createSku({
         ...payload,
         product_id: currentSpu.value.id,
-        is_global: currentSpu.value.company_id === 0,
       });
       ElMessage.success("SKU 已添加");
     }

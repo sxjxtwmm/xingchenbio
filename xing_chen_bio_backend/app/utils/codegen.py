@@ -42,7 +42,6 @@ def generate_doc_no(
 
 def allocate_daily_seq(
     *,
-    company_id: int,
     inbound_type: str,
     biz_date_str: str,
     warehouse_code: str,
@@ -52,7 +51,6 @@ def allocate_daily_seq(
     from app.models.inventory import InboundNoSeq
 
     conditions = (
-        InboundNoSeq.company_id == company_id,
         InboundNoSeq.inbound_type == inbound_type,
         InboundNoSeq.biz_date == biz_date_str,
         InboundNoSeq.warehouse_code == warehouse_code,
@@ -71,7 +69,6 @@ def allocate_daily_seq(
         try:
             with db.session.begin_nested():
                 row = InboundNoSeq(
-                    company_id=company_id,
                     inbound_type=inbound_type,
                     biz_date=biz_date_str,
                     warehouse_code=warehouse_code,
@@ -104,7 +101,6 @@ def allocate_daily_seq(
 
 def next_doc_no(
     *,
-    company_id: int,
     prefix: str,
     biz_date: date | None = None,
     seq_width: int = 4,
@@ -124,7 +120,6 @@ def next_doc_no(
     seq_type = f"DOC_{clean_prefix}"[:16]
 
     seq = allocate_daily_seq(
-        company_id=company_id,
         inbound_type=seq_type,
         biz_date_str=date_str,
         warehouse_code="DOC",

@@ -13,13 +13,12 @@ from app.models.base import (
     BaseModel,
     CreatedOnlyMixin,
     SoftDeleteMixin,
-    TenantMixin,
     TimestampMixin,
     UBigInt,
 )
 
 
-class InventoryBatch(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+class InventoryBatch(BaseModel, TimestampMixin, SoftDeleteMixin):
     """库存批次明细表 (`inventory_batch`).
 
     Enforces invariant: stock_qty == available_qty + locked_qty.
@@ -28,18 +27,17 @@ class InventoryBatch(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "inventory_batch"
     __table_args__ = (
         UniqueConstraint(
-            "company_id",
             "warehouse_id",
             "sku_id",
             "batch_no",
             "deleted_at",
             name="uk_batch_unique",
         ),
-        Index("idx_batch_company_sku", "company_id", "sku_id"),
-        Index("idx_batch_company_expire", "company_id", "expire_date"),
-        Index("idx_batch_fefo", "company_id", "warehouse_id", "sku_id", "expire_date"),
-        Index("idx_batch_company_supplier", "company_id", "supplier_id"),
-        Index("idx_batch_company_po", "company_id", "purchase_order_id"),
+        Index("idx_batch_company_sku", "sku_id"),
+        Index("idx_batch_company_expire", "expire_date"),
+        Index("idx_batch_fefo", "warehouse_id", "sku_id", "expire_date"),
+        Index("idx_batch_company_supplier", "supplier_id"),
+        Index("idx_batch_company_po", "purchase_order_id"),
         CheckConstraint(
             "stock_qty >= 0 AND available_qty >= 0 AND locked_qty >= 0 "
             "AND stock_qty = available_qty + locked_qty",
@@ -77,17 +75,16 @@ class InventoryBatch(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
     )
 
 
-class InventoryLog(BaseModel, TenantMixin, CreatedOnlyMixin):
+class InventoryLog(BaseModel, CreatedOnlyMixin):
     """库存变动流水表 (`inventory_log`, 永久留存无 deleted_at)."""
 
     __tablename__ = "inventory_log"
     __table_args__ = (
-        Index("idx_log_company_sku", "company_id", "sku_id"),
-        Index("idx_log_company_ref", "company_id", "ref_type", "ref_id"),
-        Index("idx_log_company_batch", "company_id", "batch_id"),
+        Index("idx_log_company_sku", "sku_id"),
+        Index("idx_log_company_ref", "ref_type", "ref_id"),
+        Index("idx_log_company_batch", "batch_id"),
         Index(
             "idx_log_company_wh_sku_time",
-            "company_id",
             "warehouse_id",
             "sku_id",
             "created_at",
@@ -112,13 +109,12 @@ class InventoryLog(BaseModel, TenantMixin, CreatedOnlyMixin):
     remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
 
 
-class InboundNoSeq(BaseModel, TenantMixin, TimestampMixin):
+class InboundNoSeq(BaseModel, TimestampMixin):
     """入库单号每日分仓分类型流水号计数器 (`inbound_no_seq`)."""
 
     __tablename__ = "inbound_no_seq"
     __table_args__ = (
         UniqueConstraint(
-            "company_id",
             "inbound_type",
             "biz_date",
             "warehouse_code",

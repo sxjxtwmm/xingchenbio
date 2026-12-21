@@ -17,8 +17,6 @@ class BaseConfig:
 
     APP_NAME = "xing_chen_bio_backend"
     SECRET_KEY = os.getenv("SECRET_KEY", "dev-secret-key-change-me")
-    ALLOW_TENANT_BOOTSTRAP = _as_bool(os.getenv("ALLOW_TENANT_BOOTSTRAP"), False)
-    BOOTSTRAP_SECRET = os.getenv("BOOTSTRAP_SECRET", "")
     REQUIRE_IDEMPOTENCY_KEY = _as_bool(os.getenv("REQUIRE_IDEMPOTENCY_KEY"), False)
     IDEMPOTENCY_AUTO_WINDOW_SECONDS = int(os.getenv("IDEMPOTENCY_AUTO_WINDOW_SECONDS", "30"))
     JSON_AS_ASCII = False
@@ -85,7 +83,6 @@ class DevelopmentConfig(BaseConfig):
 
     DEBUG = True
     ENV = "development"
-    ALLOW_TENANT_BOOTSTRAP = _as_bool(os.getenv("ALLOW_TENANT_BOOTSTRAP"), False)
     SQLALCHEMY_DATABASE_URI = os.getenv(
         "DATABASE_URL",
         "sqlite:///xingchen_bio_dev.db",
@@ -98,7 +95,6 @@ class TestingConfig(BaseConfig):
     TESTING = True
     DEBUG = False
     ENV = "testing"
-    ALLOW_TENANT_BOOTSTRAP = True
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
     SQLALCHEMY_ENGINE_OPTIONS = {}
     LOG_TO_FILE = False
@@ -135,8 +131,6 @@ class ProductionConfig(BaseConfig):
             problems.append("JWT_SECRET_KEY 长度不足 32 位")
         if "root:xingchen123@" in str(cls.SQLALCHEMY_DATABASE_URI):
             problems.append("DATABASE_URL 仍是仓库内置的默认账号密码")
-        if cls.ALLOW_TENANT_BOOTSTRAP and not cls.BOOTSTRAP_SECRET:
-            problems.append("开启多租户自助开通时必须配置 BOOTSTRAP_SECRET")
         if problems:
             raise RuntimeError("生产配置校验失败: " + "；".join(problems))
 

@@ -59,7 +59,7 @@ def test_rbac_user_role_permission_flow(client, auth_headers):
     # Login as the new RBAC user and verify claims
     login = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "sales_wang", "password": "Password123!"},
+        json={ "username": "sales_wang", "password": "Password123!"},
     )
     assert login.status_code == 200
     u_data = login.get_json()["data"]["user"]
@@ -391,7 +391,7 @@ def test_purchase_order_purchaser_from_current_user(client, auth_headers):
     )
     token2 = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "buyer_no_emp", "password": "Password123!"},
+        json={ "username": "buyer_no_emp", "password": "Password123!"},
     ).get_json()["data"]["access_token"]
     headers2 = {"Authorization": f"Bearer {token2}"}
 
@@ -675,7 +675,7 @@ def test_employee_profile_fields_restrict_update_and_forbid_delete(client, auth_
     )
     staff_token = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "staff_user", "password": "Password123!"},
+        json={ "username": "staff_user", "password": "Password123!"},
     ).get_json()["data"]["access_token"]
     non_admin_resign = client.patch(
         f"/api/v1/org/employees/{emp['id']}/status",
@@ -2649,7 +2649,7 @@ def test_rbac_preset_roles_live_revocation_scope_and_sensitive_read_protection(c
     # Determine company_code from login or bootstrap fixture (conftest uses TEST01)
     sales_login = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "sales_li", "password": "InitPassword1"},
+        json={ "username": "sales_li", "password": "InitPassword1"},
     )
     assert sales_login.status_code == 200
     sales_token = sales_login.get_json()["data"]["access_token"]
@@ -2657,7 +2657,7 @@ def test_rbac_preset_roles_live_revocation_scope_and_sensitive_read_protection(c
 
     mgr_login = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "mgr_wang", "password": "InitPassword1"},
+        json={ "username": "mgr_wang", "password": "InitPassword1"},
     )
     assert mgr_login.status_code == 200
     mgr_headers = {"Authorization": f"Bearer {mgr_login.get_json()['data']['access_token']}"}
@@ -2757,7 +2757,7 @@ def test_rbac_preset_roles_live_revocation_scope_and_sensitive_read_protection(c
     assert client.get("/api/v1/auth/me", headers=new_sales_headers).status_code == 401
     relogin = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "sales_li", "password": "NewPassword2"},
+        json={ "username": "sales_li", "password": "NewPassword2"},
     )
     assert relogin.status_code == 401
 
@@ -2785,7 +2785,7 @@ def test_rbac_preset_roles_live_revocation_scope_and_sensitive_read_protection(c
     )
     sub_token = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "sub_adm", "password": "SubPassword1"},
+        json={ "username": "sub_adm", "password": "SubPassword1"},
     ).get_json()["data"]["access_token"]
     escalate = client.post(
         "/api/v1/auth/users",
@@ -2887,41 +2887,6 @@ def test_sample_order_per_sku_sample_fee_and_non_negative_validation(client, aut
     }
 
 
-def test_public_tenant_bootstrap_blocked_when_disabled(client, app, auth_headers):
-    """Once a company exists, public bootstrap is blocked unless ALLOW_TENANT_BOOTSTRAP or secret is enabled."""
-    orig_allow = app.config.get("ALLOW_TENANT_BOOTSTRAP")
-    orig_secret = app.config.get("BOOTSTRAP_SECRET")
-    try:
-        app.config["ALLOW_TENANT_BOOTSTRAP"] = False
-        app.config["BOOTSTRAP_SECRET"] = "ops-init-secret"
-
-        blocked = client.post(
-            "/api/v1/auth/bootstrap",
-            json={
-                "company_code": "XC999",
-                "company_name": "非法外部租户",
-                "username": "hacker",
-                "password": "Password123",
-            },
-        )
-        assert blocked.status_code == 403
-
-        allowed_with_secret = client.post(
-            "/api/v1/auth/bootstrap",
-            headers={"X-Bootstrap-Secret": "ops-init-secret"},
-            json={
-                "company_code": "XC998",
-                "company_name": "受控子公司",
-                "username": "subadmin",
-                "password": "Password123",
-            },
-        )
-        assert allowed_with_secret.status_code == 201
-    finally:
-        app.config["ALLOW_TENANT_BOOTSTRAP"] = orig_allow
-        app.config["BOOTSTRAP_SECRET"] = orig_secret
-
-
 def test_security_refresh_revocation_fulfillment_idor_and_finance_guards(client, auth_headers):
     """Verify refresh-token revocation, contact cross-type perm, fulfillment detail IDOR, and finance caps."""
     # Setup basic master data
@@ -3011,7 +2976,7 @@ def test_security_refresh_revocation_fulfillment_idor_and_finance_guards(client,
     )
     login_data = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "sec_rep", "password": "InitPassword1"},
+        json={ "username": "sec_rep", "password": "InitPassword1"},
     ).get_json()["data"]
     rep_headers = {"Authorization": f"Bearer {login_data['access_token']}"}
     old_refresh_headers = {"Authorization": f"Bearer {login_data['refresh_token']}"}
@@ -3171,7 +3136,7 @@ def test_hardening_lockout_state_machines_doc_seq_statement_scope_and_excel(clie
     # 2. Unified login error message + 5-failure temporary lockout
     bad_company = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "NO_SUCH_CO", "username": "admin", "password": "WrongPassword1"},
+        json={ "username": "admin", "password": "WrongPassword1"},
     )
     assert bad_company.status_code == 401
     bad_company_msg = bad_company.get_json()["message"]
@@ -3184,14 +3149,14 @@ def test_hardening_lockout_state_machines_doc_seq_statement_scope_and_excel(clie
     for attempt in range(4):
         r = client.post(
             "/api/v1/auth/login",
-            json={"company_code": "XC001", "username": "lock_test_user", "password": "WrongPassword1"},
+            json={ "username": "lock_test_user", "password": "WrongPassword1"},
         )
         assert r.status_code == 401
         assert r.get_json()["message"] == bad_company_msg
 
     r5 = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "lock_test_user", "password": "WrongPassword1"},
+        json={ "username": "lock_test_user", "password": "WrongPassword1"},
     )
     assert r5.status_code == 401
     assert "锁定" in r5.get_json()["message"]
@@ -3199,7 +3164,7 @@ def test_hardening_lockout_state_machines_doc_seq_statement_scope_and_excel(clie
     # Even with the right password, account stays locked during the lockout window
     r_locked = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "lock_test_user", "password": "GoodPassword1"},
+        json={ "username": "lock_test_user", "password": "GoodPassword1"},
     )
     assert r_locked.status_code == 401
     assert "锁定" in r_locked.get_json()["message"]
@@ -3399,7 +3364,7 @@ def test_hardening_lockout_state_machines_doc_seq_statement_scope_and_excel(clie
     )
     self_token = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "stmt_self", "password": "GoodPassword1"},
+        json={ "username": "stmt_self", "password": "GoodPassword1"},
     ).get_json()["data"]["access_token"]
     stmt_resp = client.get(
         f"/api/v1/reports/customers/{cust['id']}/statement/export",
@@ -3511,7 +3476,6 @@ def test_monthly_settlement_credit_guard_and_fifo_statement_settle(client, app, 
     """End-to-end test for natural-month credit billing, sales rep hard-block on over-limit/overdue, and FIFO settle."""
     from datetime import date, timedelta
 
-
 def _ensure_entity_id(client, auth_headers, name: str = "默认测试主体") -> int:
     rows = client.get("/api/v1/org/entities", headers=auth_headers).get_json()["data"]
     if rows:
@@ -3587,7 +3551,7 @@ def _ensure_entity_id(client, auth_headers, name: str = "默认测试主体") ->
     )
     sales_token = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "mth_sales", "password": "GoodPassword1"},
+        json={ "username": "mth_sales", "password": "GoodPassword1"},
     ).get_json()["data"]["access_token"]
     sales_headers = {"Authorization": f"Bearer {sales_token}"}
 
@@ -3711,6 +3675,7 @@ def _ensure_entity_id(client, auth_headers, name: str = "默认测试主体") ->
     exp = client.get(f"/api/v1/orders/statements/{st['id']}/export", headers=auth_headers)
     assert exp.status_code == 200
     assert len(exp.data) > 500
+
 
 
 def test_update_shop_entity_binding_and_unbinding(client, auth_headers):
@@ -3855,7 +3820,7 @@ def test_customer_shop_isolation_public_pool_and_interested_products(client, aut
         )
         token = client.post(
             "/api/v1/auth/login",
-            json={"company_code": "XC001", "username": username, "password": "Password123!"},
+            json={ "username": username, "password": "Password123!"},
         ).get_json()["data"]["access_token"]
         return {"Authorization": f"Bearer {token}"}
 
@@ -4018,7 +3983,7 @@ def test_customer_follow_up_overdue_timeline_and_manager_supervision(client, aut
         )
         token = client.post(
             "/api/v1/auth/login",
-            json={"company_code": "XC001", "username": username, "password": "Password123!"},
+            json={ "username": username, "password": "Password123!"},
         ).get_json()["data"]["access_token"]
         return emp["id"], {"Authorization": f"Bearer {token}"}
 

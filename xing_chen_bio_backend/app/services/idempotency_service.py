@@ -64,7 +64,6 @@ class IdempotencyService:
     def issue_token(
         cls,
         *,
-        company_id: int,
         user_id: int | None = None,
         biz_type: str = "generic",
     ) -> dict[str, Any]:
@@ -74,7 +73,7 @@ class IdempotencyService:
         body = f"srv-{slug}-{nonce}"
         mac = hmac.new(
             cls._signing_secret(),
-            f"{company_id}:{user_id or 0}:{body}".encode("utf-8"),
+            f"{user_id or 0}:{body}".encode("utf-8"),
             hashlib.sha256,
         ).hexdigest()[:10]
         token = f"{body}-{mac}"[:64]
@@ -98,13 +97,12 @@ class IdempotencyService:
     def build_auto_key(
         cls,
         *,
-        company_id: int,
         biz_type: str,
         fingerprint_payload: Any,
     ) -> str:
         """Build a deterministic server-side dedup key from canonical request payload."""
         canonical = json.dumps(
-            {"c": company_id, "b": biz_type, "p": fingerprint_payload},
+            {"b": biz_type, "p": fingerprint_payload},
             sort_keys=True,
             separators=(",", ":"),
             default=_json_default,
@@ -117,7 +115,6 @@ class IdempotencyService:
     def check_key(
         cls,
         *,
-        company_id: int,
         biz_type: str,
         explicit_key: str,
         fingerprint_payload: Any | None = None,
@@ -136,7 +133,6 @@ class IdempotencyService:
         if key:
             existing_raw = db.session.scalar(
                 select(IdempotencyRecord.biz_id).where(
-                    IdempotencyRecord.company_id == company_id,
                     IdempotencyRecord.biz_type == biz_type,
                     IdempotencyRecord.idempotency_key == key,
                 )
@@ -154,13 +150,11 @@ class IdempotencyService:
             return "", None, False
 
         auto_key = cls.build_auto_key(
-            company_id=company_id,
             biz_type=biz_type,
             fingerprint_payload=fingerprint_payload,
         )
         rec = db.session.scalars(
             select(IdempotencyRecord).where(
-                IdempotencyRecord.company_id == company_id,
                 IdempotencyRecord.biz_type == biz_type,
                 IdempotencyRecord.idempotency_key == auto_key,
             )
@@ -178,7 +172,6 @@ class IdempotencyService:
     def get_record(
         cls,
         *,
-        company_id: int,
         biz_type: str,
         effective_key: str,
     ) -> IdempotencyRecord | None:
@@ -188,7 +181,6 @@ class IdempotencyService:
             return None
         return db.session.scalars(
             select(IdempotencyRecord).where(
-                IdempotencyRecord.company_id == company_id,
                 IdempotencyRecord.biz_type == biz_type,
                 IdempotencyRecord.idempotency_key == key,
             )
@@ -211,7 +203,6 @@ class IdempotencyService:
     def record_key(
         cls,
         *,
-        company_id: int,
         biz_type: str,
         effective_key: str,
         biz_id: int | str,
@@ -236,7 +227,7 @@ class IdempotencyService:
         if not is_explicit:
             # Refresh expired auto-dedup record in place so future identical requests outside window work cleanly
             existing = cls.get_record(
-                company_id=company_id, biz_type=biz_type, effective_key=key
+                biz_type=biz_type, effective_key=key
             )
             if existing is not None:
                 window = cls._auto_window_seconds()
@@ -255,7 +246,6 @@ class IdempotencyService:
             with db.session.begin_nested():
                 db.session.add(
                     IdempotencyRecord(
-                        company_id=company_id,
                         biz_type=biz_type,
                         idempotency_key=key,
                         biz_id=str(biz_id),

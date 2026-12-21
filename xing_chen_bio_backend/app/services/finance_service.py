@@ -67,11 +67,10 @@ class FinanceService:
     def __init__(self) -> None:
         self.order_repo = OrderRepository()
 
-    def _get_order_locked(self, *, company_id: int, order_id: int) -> OrderInfo | None:
+    def _get_order_locked(self, *, order_id: int) -> OrderInfo | None:
         """Fetch an order with a row lock so concurrent payment/refund cannot over-run the cap."""
         conditions = (
             OrderInfo.id == order_id,
-            OrderInfo.company_id == company_id,
             OrderInfo.deleted_at == DELETED_AT_ZERO,
         )
         stmt = select(OrderInfo).where(*conditions)
@@ -88,7 +87,7 @@ class FinanceService:
         return db.session.scalars(stmt).first()
 
     @staticmethod
-    def _return_note_refundable(*, company_id: int, return_id: int) -> Decimal:
+    def _return_note_refundable(*, return_id: int) -> Decimal:
         """Refundable ceiling for a sales return note: per-line rounded sum capped by order.pay_amount."""
         rows = db.session.execute(
             select(
@@ -102,9 +101,7 @@ class FinanceService:
             .join(OrderItem, OrderItem.id == SalesReturnItem.order_item_id)
             .join(OrderInfo, OrderInfo.id == OrderItem.order_id)
             .where(
-                SalesReturnItem.company_id == company_id,
                 SalesReturnItem.return_id == return_id,
-                OrderItem.company_id == company_id,
                 OrderItem.deleted_at == DELETED_AT_ZERO,
             )
             .group_by(
@@ -138,11 +135,10 @@ class FinanceService:
         return total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
     def _get_statement_locked(
-        self, *, company_id: int, statement_id: int
+        self, *, statement_id: int
     ) -> MonthlyStatement | None:
         conditions = (
             MonthlyStatement.id == statement_id,
-            MonthlyStatement.company_id == company_id,
             MonthlyStatement.deleted_at == DELETED_AT_ZERO,
         )
         stmt = select(MonthlyStatement).where(*conditions)
@@ -158,16 +154,15 @@ class FinanceService:
         return db.session.scalars(stmt).first()
 
     def recalculate_monthly_statement(
-        self, *, company_id: int, statement_id: int
+        self, *, statement_id: int
     ) -> MonthlyStatement | None:
         """Keep monthly statement header totals strictly synchronized after order payment/refund/cancel."""
-        st = self._get_statement_locked(company_id=company_id, statement_id=statement_id)
+        st = self._get_statement_locked(statement_id=statement_id)
         if st is None:
             return None
         orders = list(
             db.session.scalars(
                 select(OrderInfo).where(
-                    OrderInfo.company_id == company_id,
                     OrderInfo.statement_id == st.id,
                     OrderInfo.deleted_at == DELETED_AT_ZERO,
                     OrderInfo.order_status != OrderStatus.CANCELLED.value,
@@ -186,7 +181,7 @@ class FinanceService:
             return st
 
         paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
-            company_id=company_id, order_ids=[o.id for o in orders]
+            order_ids=[o.id for o in orders]
         )
         total_amount = sum(
             (Decimal(o.pay_amount or Decimal("0.00")) for o in orders), Decimal("0.00")
@@ -242,7 +237,6 @@ class FinanceService:
     def issue_credit_memo_for_return(
         self,
         *,
-        company_id: int,
         order: OrderInfo,
         sr_note: SalesReturnNote,
         operator_id: int | None = None,
@@ -260,7 +254,7 @@ class FinanceService:
             return None
 
         return_refundable = self._return_note_refundable(
-            company_id=company_id, return_id=sr_note.id
+            return_id=sr_note.id
         )
         if return_refundable <= Decimal("0.00"):
             return None
@@ -268,7 +262,6 @@ class FinanceService:
         return_already = Decimal(
             db.session.scalar(
                 select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
-                    Refund.company_id == company_id,
                     Refund.return_id == sr_note.id,
                     Refund.status == RefundStatus.SUCCESS.value,
                 )
@@ -280,7 +273,7 @@ class FinanceService:
             return None
 
         paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
-            company_id=company_id, order_ids=[order.id]
+            order_ids=[order.id]
         )
         cash_paid = paid_map.get(order.id, Decimal("0.00"))
         cash_refund = cash_refund_map.get(order.id, Decimal("0.00"))
@@ -299,8 +292,7 @@ class FinanceService:
 
         now = _now_naive()
         cm = Refund(
-            company_id=company_id,
-            refund_no=next_doc_no(company_id=company_id, prefix=DocPrefix.CREDIT_MEMO.value),
+            refund_no=next_doc_no(prefix=DocPrefix.CREDIT_MEMO.value),
             order_id=order.id,
             return_id=sr_note.id,
             refund_amount=cm_amt,
@@ -327,11 +319,10 @@ class FinanceService:
 
         if order.statement_id is not None:
             self.recalculate_monthly_statement(
-                company_id=company_id, statement_id=int(order.statement_id)
+                statement_id=int(order.statement_id)
             )
 
         AuthService.record_audit(
-            company_id=company_id,
             operator_id=operator_id,
             module="finance",
             action="credit_memo_auto",
@@ -357,10 +348,9 @@ class FinanceService:
     def record_payment(
         self,
         *,
-        company_id: int,
         payload: PaymentCreateSchema,
     ) -> dict[str, Any]:
-        order = self._get_order_locked(company_id=company_id, order_id=payload.order_id)
+        order = self._get_order_locked(order_id=payload.order_id)
         if order is None:
             raise NotFoundError("销售订单不存在")
         if order.order_status == OrderStatus.CANCELLED.value:
@@ -372,7 +362,6 @@ class FinanceService:
         is_explicit_idem = False
         if explicit_idem_key:
             idem_key, existing_pay_id, is_explicit_idem = IdempotencyService.check_key(
-                company_id=company_id,
                 biz_type="order_payment",
                 explicit_key=explicit_idem_key,
                 conflict_label="订单收款",
@@ -381,7 +370,6 @@ class FinanceService:
                 existing_pay = db.session.get(OrderPayment, existing_pay_id)
                 if (
                     existing_pay is not None
-                    and existing_pay.company_id == company_id
                     and existing_pay.order_id == order.id
                     and Decimal(existing_pay.pay_amount) == Decimal(payload.pay_amount)
                 ):
@@ -391,7 +379,6 @@ class FinanceService:
         if tp_no:
             existing_pay = db.session.scalars(
                 select(OrderPayment).where(
-                    OrderPayment.company_id == company_id,
                     OrderPayment.third_party_no == tp_no,
                     OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
                 )
@@ -411,7 +398,6 @@ class FinanceService:
                 "remark": (payload.remark or "").strip(),
             }
             idem_key, _, is_explicit_idem = IdempotencyService.check_key(
-                company_id=company_id,
                 biz_type="order_payment",
                 explicit_key="",
                 fingerprint_payload=pay_fingerprint,
@@ -419,7 +405,7 @@ class FinanceService:
             )
 
         paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
-            company_id=company_id, order_ids=[order.id]
+            order_ids=[order.id]
         )
         already_paid = paid_map.get(order.id, Decimal("0.00"))
         cash_refunded = cash_refund_map.get(order.id, Decimal("0.00"))
@@ -442,8 +428,7 @@ class FinanceService:
 
         now = _now_naive()
         payment = OrderPayment(
-            company_id=company_id,
-            pay_no=next_doc_no(company_id=company_id, prefix=DocPrefix.PAYMENT.value),
+            pay_no=next_doc_no(prefix=DocPrefix.PAYMENT.value),
             order_id=order.id,
             pay_amount=payload.pay_amount,
             pay_method=payload.pay_method,
@@ -464,7 +449,6 @@ class FinanceService:
                 ) from exc
             raise ConflictError("收款流水号并发冲突或收款请求重复，请刷新后重试") from exc
         IdempotencyService.record_key(
-            company_id=company_id,
             biz_type="order_payment",
             effective_key=idem_key,
             biz_id=payment.id,
@@ -481,7 +465,7 @@ class FinanceService:
 
         if order.statement_id is not None:
             st = self._get_statement_locked(
-                company_id=company_id, statement_id=int(order.statement_id)
+                statement_id=int(order.statement_id)
             )
             if st is not None:
                 is_locked_snapshot = (
@@ -490,14 +474,13 @@ class FinanceService:
                 )
                 if not is_locked_snapshot:
                     self.recalculate_monthly_statement(
-                        company_id=company_id, statement_id=st.id
+                        statement_id=st.id
                     )
                 else:
                     # 已确认账单保留应收/退款快照，仅推进实收金额、实际待收与核销状态
                     st_orders = list(
                         db.session.scalars(
                             select(OrderInfo).where(
-                                OrderInfo.company_id == company_id,
                                 OrderInfo.statement_id == st.id,
                                 OrderInfo.deleted_at == DELETED_AT_ZERO,
                                 OrderInfo.order_status != OrderStatus.CANCELLED.value,
@@ -505,7 +488,7 @@ class FinanceService:
                         ).all()
                     )
                     pm, crm, cmm = self._order_cash_and_credit_maps(
-                        company_id=company_id, order_ids=[o.id for o in st_orders]
+                        order_ids=[o.id for o in st_orders]
                     )
                     actual_unpaid = Decimal("0.00")
                     for so in st_orders:
@@ -527,7 +510,6 @@ class FinanceService:
                         st.status = StatementStatus.PARTIAL.value
 
         AuthService.record_audit(
-            company_id=company_id,
             module="finance",
             action="record_payment",
             biz_id=payment.id,
@@ -543,9 +525,9 @@ class FinanceService:
         return payment.to_dict()
 
     def list_payments(
-        self, *, company_id: int, query: PaymentQuerySchema
+        self, *, query: PaymentQuerySchema
     ) -> tuple[list[dict[str, Any]], int]:
-        stmt = select(OrderPayment).where(OrderPayment.company_id == company_id)
+        stmt = select(OrderPayment).where()
         if query.order_id is not None:
             stmt = stmt.where(OrderPayment.order_id == query.order_id)
         if query.status is not None:
@@ -567,12 +549,11 @@ class FinanceService:
     def record_refund(
         self,
         *,
-        company_id: int,
         payload: RefundCreateSchema,
     ) -> dict[str, Any]:
         if (payload.refund_method or "").strip().lower() == CREDIT_MEMO_METHOD:
             raise BusinessError("月结应收冲减（credit_memo）由退货入库自动生成，请勿手动登记为现金退款")
-        order = self._get_order_locked(company_id=company_id, order_id=payload.order_id)
+        order = self._get_order_locked(order_id=payload.order_id)
         if order is None:
             raise NotFoundError("销售订单不存在")
 
@@ -582,7 +563,6 @@ class FinanceService:
         is_explicit_idem = False
         if explicit_idem_key:
             idem_key, existing_ref_id, is_explicit_idem = IdempotencyService.check_key(
-                company_id=company_id,
                 biz_type="order_refund",
                 explicit_key=explicit_idem_key,
                 conflict_label="订单退款",
@@ -591,7 +571,6 @@ class FinanceService:
                 existing_ref = db.session.get(Refund, existing_ref_id)
                 if (
                     existing_ref is not None
-                    and existing_ref.company_id == company_id
                     and existing_ref.order_id == order.id
                     and Decimal(existing_ref.refund_amount) == Decimal(payload.refund_amount)
                 ):
@@ -601,7 +580,6 @@ class FinanceService:
         if tp_no:
             existing_ref = db.session.scalars(
                 select(Refund).where(
-                    Refund.company_id == company_id,
                     Refund.third_party_no == tp_no,
                     Refund.status == RefundStatus.SUCCESS.value,
                 )
@@ -622,7 +600,6 @@ class FinanceService:
                 "remark": (payload.remark or "").strip(),
             }
             idem_key, _, is_explicit_idem = IdempotencyService.check_key(
-                company_id=company_id,
                 biz_type="order_refund",
                 explicit_key="",
                 fingerprint_payload=ref_fingerprint,
@@ -633,7 +610,6 @@ class FinanceService:
         if payload.return_id is not None:
             sr_conds = (
                 SalesReturnNote.id == payload.return_id,
-                SalesReturnNote.company_id == company_id,
                 SalesReturnNote.deleted_at == DELETED_AT_ZERO,
             )
             sr_stmt = select(SalesReturnNote).where(*sr_conds).execution_options(
@@ -659,7 +635,7 @@ class FinanceService:
                 raise BusinessError("该退货单已全额退款关闭，不能重复登记退款")
 
         paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
-            company_id=company_id, order_ids=[order.id]
+            order_ids=[order.id]
         )
         paid_total = paid_map.get(order.id, Decimal("0.00"))
         cash_refunded = cash_refund_map.get(order.id, Decimal("0.00"))
@@ -689,7 +665,6 @@ class FinanceService:
             return_refunded_before = Decimal(
                 db.session.scalar(
                     select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
-                        Refund.company_id == company_id,
                         Refund.return_id == sr_note.id,
                         Refund.status == RefundStatus.SUCCESS.value,
                     )
@@ -697,7 +672,7 @@ class FinanceService:
                 or Decimal("0.00")
             )
             return_refundable = self._return_note_refundable(
-                company_id=company_id, return_id=sr_note.id
+                return_id=sr_note.id
             )
             if return_refunded_before + payload.refund_amount > return_refundable:
                 raise BusinessError(
@@ -707,8 +682,7 @@ class FinanceService:
 
         now = _now_naive()
         refund = Refund(
-            company_id=company_id,
-            refund_no=next_doc_no(company_id=company_id, prefix=DocPrefix.REFUND.value),
+            refund_no=next_doc_no(prefix=DocPrefix.REFUND.value),
             order_id=order.id,
             return_id=payload.return_id,
             refund_amount=payload.refund_amount,
@@ -730,7 +704,6 @@ class FinanceService:
                 ) from exc
             raise ConflictError("退款流水号并发冲突或退款请求重复，请刷新后重试") from exc
         IdempotencyService.record_key(
-            company_id=company_id,
             biz_type="order_refund",
             effective_key=idem_key,
             biz_id=refund.id,
@@ -762,7 +735,6 @@ class FinanceService:
                 has_physical_return = (
                     db.session.scalar(
                         select(func.count(SalesReturnItem.id)).where(
-                            SalesReturnItem.company_id == company_id,
                             SalesReturnItem.return_id == sr_note.id,
                             SalesReturnItem.return_type == int(ReturnType.RETURN_AND_REFUND),
                         )
@@ -775,7 +747,7 @@ class FinanceService:
         db.session.flush()
         if order.statement_id is not None:
             st = self._get_statement_locked(
-                company_id=company_id, statement_id=int(order.statement_id)
+                statement_id=int(order.statement_id)
             )
             if st is not None:
                 is_locked_snapshot = (
@@ -784,12 +756,11 @@ class FinanceService:
                 )
                 if not is_locked_snapshot:
                     self.recalculate_monthly_statement(
-                        company_id=company_id, statement_id=st.id
+                        statement_id=st.id
                     )
                 else:
                     # 已确认/已结清的对账单保留原快照，不静默覆盖，记录财务审计留痕
                     AuthService.record_audit(
-                        company_id=company_id,
                         module="finance",
                         action="post_statement_refund",
                         biz_id=st.id,
@@ -804,7 +775,6 @@ class FinanceService:
                         },
                     )
         AuthService.record_audit(
-            company_id=company_id,
             module="finance",
             action="record_refund",
             biz_id=refund.id,
@@ -819,9 +789,9 @@ class FinanceService:
         return refund.to_dict()
 
     def list_refunds(
-        self, *, company_id: int, query: RefundQuerySchema
+        self, *, query: RefundQuerySchema
     ) -> tuple[list[dict[str, Any]], int]:
-        stmt = select(Refund).where(Refund.company_id == company_id)
+        stmt = select(Refund).where()
         if query.order_id is not None:
             stmt = stmt.where(Refund.order_id == query.order_id)
         if query.return_id is not None:
@@ -842,10 +812,9 @@ class FinanceService:
     def record_brush_cost(
         self,
         *,
-        company_id: int,
         payload: BrushCostCreateSchema,
     ) -> dict[str, Any]:
-        order = self._get_order_locked(company_id=company_id, order_id=payload.order_id)
+        order = self._get_order_locked(order_id=payload.order_id)
         if order is None:
             raise NotFoundError("销售订单不存在")
         if order.order_status == OrderStatus.CANCELLED.value:
@@ -855,7 +824,6 @@ class FinanceService:
 
         existing = db.session.scalars(
             select(BrushOrderCost).where(
-                BrushOrderCost.company_id == company_id,
                 BrushOrderCost.order_id == order.id,
             )
         ).first()
@@ -872,7 +840,6 @@ class FinanceService:
             customer = db.session.scalars(
                 select(Customer).where(
                     Customer.id == order.customer_id,
-                    Customer.company_id == company_id,
                     Customer.deleted_at == DELETED_AT_ZERO,
                 )
             ).first()
@@ -884,7 +851,6 @@ class FinanceService:
         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         now = _now_naive()
         cost = BrushOrderCost(
-            company_id=company_id,
             shop_id=order.shop_id,
             order_id=order.id,
             principal_amount=payload.principal_amount,
@@ -898,7 +864,6 @@ class FinanceService:
         db.session.add(cost)
         db.session.flush()
         AuthService.record_audit(
-            company_id=company_id,
             module="finance",
             action="record_brush_cost",
             biz_id=cost.id,
@@ -912,9 +877,9 @@ class FinanceService:
         return cost.to_dict()
 
     def list_brush_costs(
-        self, *, company_id: int, query: BrushCostQuerySchema
+        self, *, query: BrushCostQuerySchema
     ) -> tuple[list[dict[str, Any]], int]:
-        stmt = select(BrushOrderCost).where(BrushOrderCost.company_id == company_id)
+        stmt = select(BrushOrderCost).where()
         if query.shop_id is not None:
             stmt = stmt.where(BrushOrderCost.shop_id == query.shop_id)
         if query.pay_status is not None:
@@ -926,10 +891,10 @@ class FinanceService:
         ).all()
         return [r.to_dict() for r in rows], total
 
-    def settle_brush_cost(self, *, company_id: int, cost_id: int) -> dict[str, Any]:
+    def settle_brush_cost(self, *, cost_id: int) -> dict[str, Any]:
         conds = (
             BrushOrderCost.id == cost_id,
-            BrushOrderCost.company_id == company_id,
+            
         )
         stmt = select(BrushOrderCost).where(*conds)
         if db.engine.dialect.name == "sqlite":
@@ -949,7 +914,6 @@ class FinanceService:
         cost.pay_status = 1
         cost.settled_time = _now_naive()
         AuthService.record_audit(
-            company_id=company_id,
             module="finance",
             action="settle_brush_cost",
             biz_id=cost.id,
@@ -962,7 +926,7 @@ class FinanceService:
 
     @staticmethod
     def _order_cash_and_credit_maps(
-        *, company_id: int, order_ids: list[int]
+        *, order_ids: list[int]
     ) -> tuple[dict[int, Decimal], dict[int, Decimal], dict[int, Decimal]]:
         """Return (cash_paid_map, cash_refund_map, credit_memo_map) per order_id."""
         if not order_ids:
@@ -972,7 +936,6 @@ class FinanceService:
             for oid, amt in db.session.execute(
                 select(OrderPayment.order_id, func.sum(OrderPayment.pay_amount))
                 .where(
-                    OrderPayment.company_id == company_id,
                     OrderPayment.order_id.in_(order_ids),
                     OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
                 )
@@ -984,7 +947,6 @@ class FinanceService:
         for oid, method, amt in db.session.execute(
             select(Refund.order_id, Refund.refund_method, func.sum(Refund.refund_amount))
             .where(
-                Refund.company_id == company_id,
                 Refund.order_id.in_(order_ids),
                 Refund.status == RefundStatus.SUCCESS.value,
             )
@@ -1000,10 +962,10 @@ class FinanceService:
 
     @classmethod
     def _order_money_maps(
-        cls, *, company_id: int, order_ids: list[int]
+        cls, *, order_ids: list[int]
     ) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
         paid_map, cash_refund_map, credit_memo_map = cls._order_cash_and_credit_maps(
-            company_id=company_id, order_ids=order_ids
+            order_ids=order_ids
         )
         all_refund_map: dict[int, Decimal] = {}
         for oid in set(cash_refund_map.keys()) | set(credit_memo_map.keys()):
@@ -1013,7 +975,7 @@ class FinanceService:
         return paid_map, all_refund_map
 
     def _enrich_statements(
-        self, *, company_id: int, rows: list[MonthlyStatement]
+        self, *, rows: list[MonthlyStatement]
     ) -> list[dict[str, Any]]:
         if not rows:
             return []
@@ -1026,7 +988,7 @@ class FinanceService:
                     Customer.customer_name,
                     Customer.monthly_due_day,
                     Customer.credit_limit,
-                ).where(Customer.company_id == company_id, Customer.id.in_(cust_ids))
+                ).where(Customer.id.in_(cust_ids))
             ).all()
         }
         today = today_cn()
@@ -1052,7 +1014,6 @@ class FinanceService:
     def generate_monthly_statements(
         self,
         *,
-        company_id: int,
         payload: MonthlyStatementGenerateSchema,
     ) -> dict[str, Any]:
         """Generate natural-month billing statements for unbilled monthly-credit orders."""
@@ -1065,7 +1026,6 @@ class FinanceService:
         end_dt = datetime.combine(end_day, time.max)
 
         ord_conds = [
-            OrderInfo.company_id == company_id,
             OrderInfo.deleted_at == DELETED_AT_ZERO,
             OrderInfo.is_exclude_stat == 0,
             OrderInfo.order_status != OrderStatus.CANCELLED.value,
@@ -1101,14 +1061,13 @@ class FinanceService:
             c.id: c
             for c in db.session.scalars(
                 select(Customer).where(
-                    Customer.company_id == company_id,
                     Customer.id.in_(orders_by_cust.keys()),
                     Customer.deleted_at == DELETED_AT_ZERO,
                 )
             ).all()
         }
         paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
-            company_id=company_id, order_ids=[o.id for o in orders]
+            order_ids=[o.id for o in orders]
         )
 
         created_statements: list[MonthlyStatement] = []
@@ -1155,8 +1114,7 @@ class FinanceService:
                 init_status = StatementStatus.DRAFT.value
 
             st = MonthlyStatement(
-                company_id=company_id,
-                statement_no=next_doc_no(company_id=company_id, prefix=DocPrefix.STATEMENT.value),
+                statement_no=next_doc_no(prefix=DocPrefix.STATEMENT.value),
                 customer_id=cid,
                 period=payload.period,
                 order_count=len(cust_orders),
@@ -1179,7 +1137,6 @@ class FinanceService:
                     o.due_date = due_dt
 
             AuthService.record_audit(
-                company_id=company_id,
                 module="finance",
                 action="generate_monthly_statement",
                 biz_id=st.id,
@@ -1196,15 +1153,14 @@ class FinanceService:
         db.session.commit()
         return {
             "count": len(created_statements),
-            "statements": self._enrich_statements(company_id=company_id, rows=created_statements),
+            "statements": self._enrich_statements(rows=created_statements),
         }
 
     def list_monthly_statements(
-        self, *, company_id: int, query: MonthlyStatementQuerySchema
+        self, *, query: MonthlyStatementQuerySchema
     ) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
         today = today_cn()
         base = select(MonthlyStatement).where(
-            MonthlyStatement.company_id == company_id,
             MonthlyStatement.deleted_at == DELETED_AT_ZERO,
         )
         stmt = base
@@ -1252,15 +1208,14 @@ class FinanceService:
             "open_count": len(all_open),
             "overdue_count": overdue_count,
         }
-        return self._enrich_statements(company_id=company_id, rows=rows), total, summary
+        return self._enrich_statements(rows=rows), total, summary
 
     def get_monthly_statement_detail(
-        self, *, company_id: int, statement_id: int
+        self, *, statement_id: int
     ) -> dict[str, Any]:
         st = db.session.scalars(
             select(MonthlyStatement).where(
                 MonthlyStatement.id == statement_id,
-                MonthlyStatement.company_id == company_id,
                 MonthlyStatement.deleted_at == DELETED_AT_ZERO,
             )
         ).first()
@@ -1271,7 +1226,6 @@ class FinanceService:
             db.session.scalars(
                 select(OrderInfo)
                 .where(
-                    OrderInfo.company_id == company_id,
                     OrderInfo.statement_id == st.id,
                     OrderInfo.deleted_at == DELETED_AT_ZERO,
                     OrderInfo.order_status != OrderStatus.CANCELLED.value,
@@ -1280,7 +1234,7 @@ class FinanceService:
             ).all()
         )
         paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
-            company_id=company_id, order_ids=[o.id for o in orders]
+            order_ids=[o.id for o in orders]
         )
         order_rows = []
         for o in orders:
@@ -1307,14 +1261,14 @@ class FinanceService:
                     "remark": o.remark or "",
                 }
             )
-        data = self._enrich_statements(company_id=company_id, rows=[st])[0]
+        data = self._enrich_statements(rows=[st])[0]
         data["orders"] = order_rows
         return data
 
     def confirm_monthly_statement(
-        self, *, company_id: int, statement_id: int
+        self, *, statement_id: int
     ) -> dict[str, Any]:
-        st = self._get_statement_locked(company_id=company_id, statement_id=statement_id)
+        st = self._get_statement_locked(statement_id=statement_id)
         if st is None:
             raise NotFoundError("月结账单不存在")
         if st.status == StatementStatus.SETTLED.value:
@@ -1326,24 +1280,22 @@ class FinanceService:
                 st.status = StatementStatus.CONFIRMED.value
             st.confirmed_at = _now_naive()
             AuthService.record_audit(
-                company_id=company_id,
                 module="finance",
                 action="confirm_monthly_statement",
                 biz_id=st.id,
                 detail={"statement_no": st.statement_no, "status": st.status},
             )
             db.session.commit()
-        return self._enrich_statements(company_id=company_id, rows=[st])[0]
+        return self._enrich_statements(rows=[st])[0]
 
     def settle_monthly_statement(
         self,
         *,
-        company_id: int,
         statement_id: int,
         payload: MonthlyStatementSettleSchema,
     ) -> dict[str, Any]:
         """Allocate a lump-sum monthly payment across statement orders in FIFO order."""
-        st = self._get_statement_locked(company_id=company_id, statement_id=statement_id)
+        st = self._get_statement_locked(statement_id=statement_id)
         if st is None:
             raise NotFoundError("月结账单不存在")
         explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
@@ -1352,7 +1304,6 @@ class FinanceService:
         is_explicit_idem = False
         if explicit_idem_key:
             idem_key, existing_st_id, is_explicit_idem = IdempotencyService.check_key(
-                company_id=company_id,
                 biz_type="monthly_settle",
                 explicit_key=explicit_idem_key,
                 conflict_label="月结核销",
@@ -1367,7 +1318,6 @@ class FinanceService:
                 "remark": (payload.remark or "").strip(),
             }
             idem_key, _, is_explicit_idem = IdempotencyService.check_key(
-                company_id=company_id,
                 biz_type="monthly_settle",
                 explicit_key="",
                 fingerprint_payload=settle_fingerprint,
@@ -1387,7 +1337,6 @@ class FinanceService:
         ord_stmt = (
             select(OrderInfo)
             .where(
-                OrderInfo.company_id == company_id,
                 OrderInfo.statement_id == st.id,
                 OrderInfo.deleted_at == DELETED_AT_ZERO,
                 OrderInfo.order_status != OrderStatus.CANCELLED.value,
@@ -1401,7 +1350,6 @@ class FinanceService:
         if tp_no:
             dup_settle_pay = db.session.scalar(
                 select(OrderPayment.id).where(
-                    OrderPayment.company_id == company_id,
                     OrderPayment.third_party_no == tp_no,
                     OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
                 )
@@ -1409,7 +1357,7 @@ class FinanceService:
             if dup_settle_pay is not None:
                 raise ConflictError(f"月结核销第三方流水号「{tp_no}」已处理，已拦截防重复核销")
         paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
-            company_id=company_id, order_ids=[o.id for o in orders]
+            order_ids=[o.id for o in orders]
         )
 
         # 校验账单内订单当前实际可核销总额（若存在事后退款或应收冲减，防止多收款无流水承载）
@@ -1453,8 +1401,7 @@ class FinanceService:
 
             take = min(remaining, order_unpaid).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             p = OrderPayment(
-                company_id=company_id,
-                pay_no=next_doc_no(company_id=company_id, prefix=DocPrefix.PAYMENT.value),
+                pay_no=next_doc_no(prefix=DocPrefix.PAYMENT.value),
                 order_id=o.id,
                 pay_amount=take,
                 pay_method=payload.pay_method,
@@ -1482,7 +1429,6 @@ class FinanceService:
             )
 
         IdempotencyService.record_key(
-            company_id=company_id,
             biz_type="monthly_settle",
             effective_key=idem_key,
             biz_id=st.id,
@@ -1511,7 +1457,6 @@ class FinanceService:
         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
         AuthService.record_audit(
-            company_id=company_id,
             module="finance",
             action="settle_monthly_statement",
             biz_id=st.id,
@@ -1527,6 +1472,6 @@ class FinanceService:
         )
         db.session.commit()
 
-        result = self._enrich_statements(company_id=company_id, rows=[st])[0]
+        result = self._enrich_statements(rows=[st])[0]
         result["allocations"] = allocations
         return result

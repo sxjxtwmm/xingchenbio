@@ -88,7 +88,6 @@ def test_order_explicit_idempotency_key_replays_same_order(client, auth_headers,
     assert second.get("idempotent_replay") is True
 
     order_count = db.session.query(OrderInfo).filter(
-        OrderInfo.company_id == 1,
         OrderInfo.id == first["id"],
     ).count()
     assert order_count == 1
@@ -214,7 +213,6 @@ def test_same_third_party_no_cannot_be_used_on_two_orders(
     assert "第三方收款流水号" in conflict_resp.get_json()["message"]
 
     count = db.session.query(OrderPayment).filter(
-        OrderPayment.company_id == 1,
         OrderPayment.third_party_no == "P0-THIRD-UNIQUE-001",
     ).count()
     assert count == 1

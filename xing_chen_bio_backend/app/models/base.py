@@ -79,18 +79,6 @@ class SoftDeleteMixin:
         self.deleted_at = _now_naive()
 
 
-class TenantMixin:
-    """Multi-tenant isolation column."""
-
-    company_id: Mapped[int] = mapped_column(UBigInt, nullable=False, index=True)
-
-
-class SharedTenantMixin:
-    """Multi-tenant column supporting company_id=0 for global shared records."""
-
-    company_id: Mapped[int] = mapped_column(UBigInt, nullable=False, default=0, index=True)
-
-
 class BaseModel(db.Model):
     """Abstract base model with BIGINT UNSIGNED primary key and dict serializer."""
 

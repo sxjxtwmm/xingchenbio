@@ -1,4 +1,4 @@
-"""Unified ORM model exports for all 28 xing_chen_bio tables + auth extension tables."""
+"""Unified ORM model exports."""
 
 from app.models.auth import (
     AuditLog,
@@ -12,9 +12,7 @@ from app.models.auth import (
 from app.models.base import (
     BaseModel,
     CreatedOnlyMixin,
-    SharedTenantMixin,
     SoftDeleteMixin,
-    TenantMixin,
     TimestampMixin,
 )
 from app.models.finance import MonthlyStatement, OrderPayment, Refund
@@ -29,7 +27,6 @@ from app.models.fulfillment import (
 from app.models.inventory import InboundNoSeq, InventoryBatch, InventoryLog
 from app.models.order import BrushOrderCost, OrderInfo, OrderItem, OrderItemBatch
 from app.models.org import (
-    Company,
     Employee,
     EmployeeShopCharge,
     LegalEntity,
@@ -52,7 +49,6 @@ __all__ = [
     "AuditLog",
     "BaseModel",
     "BrushOrderCost",
-    "Company",
     "CompanyContact",
     "CreatedOnlyMixin",
     "Customer",
@@ -84,13 +80,11 @@ __all__ = [
     "SalesReturnNote",
     "SampleItem",
     "SampleOrder",
-    "SharedTenantMixin",
     "Shop",
     "SoftDeleteMixin",
     "Supplier",
     "SupplierQuote",
     "SysDict",
-    "TenantMixin",
     "TimestampMixin",
     "UserAccount",
     "UserRole",

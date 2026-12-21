@@ -241,7 +241,7 @@ def test_sales_order_backend_markup_pricing_and_below_cost_guard(client, auth_he
     ).status_code == 200
     sales_tok = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "sales_pricing_1", "password": "Password123!"},
+        json={ "username": "sales_pricing_1", "password": "Password123!"},
     ).get_json()["data"]["access_token"]
     sales_headers = {"Authorization": f"Bearer {sales_tok}"}
 

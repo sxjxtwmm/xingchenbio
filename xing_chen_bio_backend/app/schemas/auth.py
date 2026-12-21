@@ -19,22 +19,8 @@ def _validate_strong_password(value: str) -> str:
 
 
 class LoginRequest(AppSchema):
-    company_code: str = Field(..., min_length=1, max_length=64)
     username: str = Field(..., min_length=1, max_length=64)
     password: str = Field(..., min_length=1, max_length=128)
-
-
-class RegisterCompanyAdminRequest(AppSchema):
-    company_code: str = Field(..., min_length=2, max_length=64)
-    company_name: str = Field(..., min_length=2, max_length=128)
-    username: str = Field(..., min_length=2, max_length=64)
-    password: str = Field(..., min_length=8, max_length=128)
-    employee_name: str = Field(default="系统管理员", max_length=64)
-
-    @field_validator("password")
-    @classmethod
-    def check_password_strength(cls, v: str) -> str:
-        return _validate_strong_password(v)
 
 
 class UserCreateSchema(AppSchema):

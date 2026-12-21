@@ -49,7 +49,7 @@ def test_end_to_end_b2b_erp_flow(client, auth_headers):
     )
     assert charge_resp.status_code == 201
 
-    # 2. Create global Product SPU & SKU (company_id=0 shared catalog)
+    # 2. Create product SPU and SKU
     spu = client.post(
         "/api/v1/products/spus",
         headers=auth_headers,
@@ -59,10 +59,9 @@ def test_end_to_end_b2b_erp_flow(client, auth_headers):
             "mesh_size": "200目",
             "cas_no": "9067-32-7",
             "category": "保湿剂",
-            "is_global": True,
         },
     ).get_json()["data"]
-    assert spu["company_id"] == 0
+    assert spu["id"] > 0
 
     sku = client.post(
         "/api/v1/products/skus",

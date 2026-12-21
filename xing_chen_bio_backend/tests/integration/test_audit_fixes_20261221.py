@@ -23,7 +23,6 @@ from __future__ import annotations
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
 
 from app.extensions import db
 from app.models.inventory import InventoryBatch
@@ -661,11 +660,11 @@ def test_sales_rbac_sees_cost_hides_supplier_and_warehouse_cannot_see_company_gm
 
     sales_token = client.post(
         "/api/v1/auth/login",
-        json={"username": "aud_sales_1", "password": "Password123!", "company_code": "XC001"},
+        json={"username": "aud_sales_1", "password": "Password123!",},
     ).get_json()["data"]["access_token"]
     wh_token = client.post(
         "/api/v1/auth/login",
-        json={"username": "aud_wh_1", "password": "Password123!", "company_code": "XC001"},
+        json={"username": "aud_wh_1", "password": "Password123!",},
     ).get_json()["data"]["access_token"]
     sales_headers = {"Authorization": f"Bearer {sales_token}"}
     wh_headers = {"Authorization": f"Bearer {wh_token}"}
@@ -852,7 +851,6 @@ def test_customer_merge_migrates_monthly_statements_and_global_quote_po(client, 
 
     # 全局报价 (company_id=0) 允许被采购单引用
     gq = SupplierQuote(
-        company_id=0,
         quote_no="QT-GLOBAL-001",
         supplier_id=m["sup"]["id"],
         sku_id=m["sku"]["id"],

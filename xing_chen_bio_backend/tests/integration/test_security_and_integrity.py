@@ -1,4 +1,4 @@
-"""Regression tests for P0 security (IDOR, global tenant write guard) and data integrity."""
+"""Regression tests for row-level access control and transaction data integrity."""
 
 from __future__ import annotations
 
@@ -6,31 +6,15 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 
-def test_idor_and_global_catalog_write_protection(client, auth_headers):
-    # Create global SPU (super admin allowed)
+def test_catalog_creation_and_self_scope_idor(client, auth_headers):
+    # Single-tenant catalog records are ordinary shared business data.
     global_spu = client.post(
         "/api/v1/products/spus",
         headers=auth_headers,
-        json={"product_name": "全局共享透明质酸钠", "is_global": True},
+        json={"product_name": "透明质酸钠"},
     ).get_json()["data"]
-    assert global_spu["company_id"] == 0
-
-    # Tenant cannot modify or delete global SPU (company_id=0)
-    assert (
-        client.put(
-            f"/api/v1/products/spus/{global_spu['id']}",
-            headers=auth_headers,
-            json={"product_name": "篡改名称"},
-        ).status_code
-        == 404
-    )
-    assert (
-        client.delete(
-            f"/api/v1/products/spus/{global_spu['id']}",
-            headers=auth_headers,
-        ).status_code
-        == 404
-    )
+    assert global_spu["id"] > 0
+    assert "company_id" not in global_spu
 
     # Create two employees + SELF-scoped sales user for emp2
     emp1 = client.post(
@@ -114,7 +98,7 @@ def test_idor_and_global_catalog_write_protection(client, auth_headers):
     )
     tok_b = client.post(
         "/api/v1/auth/login",
-        json={"company_code": "XC001", "username": "sales_b", "password": "Password123!"},
+        json={"username": "sales_b", "password": "Password123!"},
     ).get_json()["data"]["access_token"]
     headers_b = {"Authorization": f"Bearer {tok_b}"}
 
