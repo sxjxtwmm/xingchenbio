@@ -14,6 +14,7 @@ Safety:
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -48,6 +49,36 @@ def _tenant_ids(bind, table_name: str) -> set[int]:
         text(f"SELECT DISTINCT company_id FROM {_quote(table_name)}")
     ).fetchall()
     return {int(row[0]) for row in rows if row[0] is not None}
+
+
+def _mysql_granted_privileges(session, database_name: str) -> set[str]:
+    """Return privileges granted at global or current-database level."""
+    rows = session.execute(text("SHOW GRANTS FOR CURRENT_USER")).scalars().all()
+    privileges: set[str] = set()
+    db_upper = database_name.upper()
+
+    for grant_sql in rows:
+        match = re.search(
+            r"\bON\s+(`[^`]+`|\*)\s*\.\s*(?:`[^`]+`|\*)",
+            grant_sql,
+            flags=re.IGNORECASE,
+        )
+        if not match:
+            continue
+
+        schema = match.group(1).replace("`", "").upper()
+        if schema not in {"*", db_upper}:
+            continue
+
+        privilege_clause = grant_sql[: match.start()].upper()
+        if "ALL PRIVILEGES" in privilege_clause:
+            privileges.update({"SELECT", "UPDATE", "ALTER", "DROP", "INDEX", "CREATE"})
+        else:
+            for privilege in ("SELECT", "UPDATE", "ALTER", "DROP", "INDEX", "CREATE"):
+                if re.search(rf"\b{privilege}\b", privilege_clause):
+                    privileges.add(privilege)
+
+    return privileges
 
 
 def _check_unique_collisions(bind, inspector, table_name: str) -> list[str]:
@@ -138,6 +169,26 @@ def main() -> int:
             for item in collision_problems:
                 print(f"  - {item}", file=sys.stderr)
             return 4
+
+        required_privileges = {"SELECT", "ALTER"}
+        if "sys_dict" in tables:
+            required_privileges.add("UPDATE")
+        if inspector.has_table("company"):
+            required_privileges.add("DROP")
+
+        granted_privileges = _mysql_granted_privileges(session, bind.url.database or "")
+        missing_privileges = required_privileges - granted_privileges
+        if missing_privileges:
+            current_user = session.execute(text("SELECT CURRENT_USER()")).scalar()
+            print("当前数据库账号缺少迁移所需权限：", file=sys.stderr)
+            print(f"  账号：{current_user}", file=sys.stderr)
+            print(f"  缺少：{', '.join(sorted(missing_privileges))}", file=sys.stderr)
+            print(
+                "请使用高权限账号执行迁移，或由 DBA 授权后重试。脚本不会在权限不足时执行写入。",
+                file=sys.stderr,
+            )
+            if args.apply:
+                return 5
 
         print("迁移计划：")
         if "sys_dict" in tables:

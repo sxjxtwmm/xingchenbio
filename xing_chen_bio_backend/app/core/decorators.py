@@ -67,6 +67,22 @@ def require_perm(permission: str) -> Callable[[Callable[..., Any]], Callable[...
     return decorator
 
 
+def require_super_admin(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Require authenticated super admin account (is_super_admin=1)."""
+
+    @wraps(fn)
+    @require_auth
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        ctx = get_context()
+        if not ctx.is_super_admin:
+            raise PermissionDeniedError("仅管理员可执行该操作")
+        return fn(*args, **kwargs)
+
+    wrapper._openapi_auth = True  # type: ignore[attr-defined]
+    wrapper._openapi_perm = "super_admin"  # type: ignore[attr-defined]
+    return wrapper
+
+
 def require_any_perm(*permissions: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Require authenticated user with ANY of the listed permission codes."""
 

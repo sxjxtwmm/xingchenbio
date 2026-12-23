@@ -713,8 +713,12 @@ def test_h1_idempotency_h2_refund_only_ship_cap_h3_statement_settle(client, auth
             }
         ],
     }
-    assert client.post(f"/api/v1/purchases/{po['id']}/receive", headers=auth_headers, json=rec_body).status_code == 200
-    assert client.post(f"/api/v1/purchases/{po['id']}/receive", headers=auth_headers, json=rec_body).status_code == 409
+    rec_r1 = client.post(f"/api/v1/purchases/{po['id']}/receive", headers=auth_headers, json=rec_body)
+    assert rec_r1.status_code == 200
+    rec_r2 = client.post(f"/api/v1/purchases/{po['id']}/receive", headers=auth_headers, json=rec_body)
+    # 显式幂等键重放返回首次入库结果（同一入库单号），而不是 409
+    assert rec_r2.status_code == 200
+    assert rec_r2.get_json()["data"]["inbound_no"] == rec_r1.get_json()["data"]["inbound_no"]
 
 
 def test_round3_p0_p1_p2_fixes(client, auth_headers):

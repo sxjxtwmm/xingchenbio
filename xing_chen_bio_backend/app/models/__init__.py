@@ -19,6 +19,7 @@ from app.models.finance import MonthlyStatement, OrderPayment, Refund
 from app.models.fulfillment import (
     DeliveryItem,
     DeliveryNote,
+    SalesReturnDisposition,
     SalesReturnItem,
     SalesReturnNote,
     SampleItem,
@@ -43,7 +44,14 @@ from app.models.partner import (
     SupplierQuote,
 )
 from app.models.product import Product, ProductSku
-from app.models.purchase import PurchaseOrder, PurchaseOrderItem
+from app.models.purchase import (
+    PurchaseOrder,
+    PurchaseOrderItem,
+    PurchaseReturnItem,
+    PurchaseReturnOrder,
+    SupplierClaim,
+    SupplierClaimSettlement,
+)
 
 __all__ = [
     "AuditLog",
@@ -73,9 +81,12 @@ __all__ = [
     "ProductSku",
     "PurchaseOrder",
     "PurchaseOrderItem",
+    "PurchaseReturnItem",
+    "PurchaseReturnOrder",
     "Refund",
     "Role",
     "RolePermission",
+    "SalesReturnDisposition",
     "SalesReturnItem",
     "SalesReturnNote",
     "SampleItem",
@@ -83,6 +94,8 @@ __all__ = [
     "Shop",
     "SoftDeleteMixin",
     "Supplier",
+    "SupplierClaim",
+    "SupplierClaimSettlement",
     "SupplierQuote",
     "SysDict",
     "TimestampMixin",

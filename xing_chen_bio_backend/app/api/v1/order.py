@@ -162,7 +162,7 @@ def sales_performance():
 @require_perm("finance:write")
 @validate_body(PaymentCreateSchema)
 def create_payment():
-    data = _finance_service.record_payment(payload=g.body)
+    data = _finance_service.record_payment(payload=g.body, ctx=get_context())
     return ok(data, status_code=201)
 
 
@@ -171,7 +171,7 @@ def create_payment():
 @validate_query(PaymentQuerySchema)
 def list_payments():
     query: PaymentQuerySchema = g.query
-    items, total = _finance_service.list_payments(query=query)
+    items, total = _finance_service.list_payments(query=query, ctx=get_context())
     return paginate(items, total=total, page=query.page, page_size=query.page_size)
 
 
@@ -182,7 +182,7 @@ def list_payments():
 @require_perm("finance:write")
 @validate_body(RefundCreateSchema)
 def create_refund():
-    data = _finance_service.record_refund(payload=g.body)
+    data = _finance_service.record_refund(payload=g.body, ctx=get_context())
     return ok(data, status_code=201)
 
 
@@ -191,7 +191,7 @@ def create_refund():
 @validate_query(RefundQuerySchema)
 def list_refunds():
     query: RefundQuerySchema = g.query
-    items, total = _finance_service.list_refunds(query=query)
+    items, total = _finance_service.list_refunds(query=query, ctx=get_context())
     return paginate(items, total=total, page=query.page, page_size=query.page_size)
 
 
@@ -202,7 +202,7 @@ def list_refunds():
 @require_perm("finance:write")
 @validate_body(BrushCostCreateSchema)
 def create_brush_cost():
-    data = _finance_service.record_brush_cost(payload=g.body)
+    data = _finance_service.record_brush_cost(payload=g.body, ctx=get_context())
     return ok(data, status_code=201)
 
 
@@ -211,7 +211,7 @@ def create_brush_cost():
 @validate_query(BrushCostQuerySchema)
 def list_brush_costs():
     query: BrushCostQuerySchema = g.query
-    items, total = _finance_service.list_brush_costs(query=query)
+    items, total = _finance_service.list_brush_costs(query=query, ctx=get_context())
     return paginate(items, total=total, page=query.page, page_size=query.page_size)
 
 
@@ -219,7 +219,7 @@ def list_brush_costs():
 @require_perm("finance:write")
 def settle_brush_cost(cost_id: int):
     return ok(
-        _finance_service.settle_brush_cost(cost_id=cost_id),
+        _finance_service.settle_brush_cost(cost_id=cost_id, ctx=get_context()),
         message="刷单费用已结算",
     )
 
@@ -232,7 +232,7 @@ def settle_brush_cost(cost_id: int):
 @validate_body(MonthlyStatementGenerateSchema)
 def generate_monthly_statements():
     data = _finance_service.generate_monthly_statements(
-        payload=g.body
+        payload=g.body, ctx=get_context()
     )
     return ok(data, message=f"已生成 {data['count']} 张月结对账单", status_code=201)
 
@@ -243,7 +243,7 @@ def generate_monthly_statements():
 def list_monthly_statements():
     query: MonthlyStatementQuerySchema = g.query
     items, total, summary = _finance_service.list_monthly_statements(
-        query=query
+        query=query, ctx=get_context()
     )
     return ok(
         {
@@ -264,7 +264,7 @@ def list_monthly_statements():
 def get_monthly_statement(statement_id: int):
     return ok(
         _finance_service.get_monthly_statement_detail(
-            statement_id=statement_id
+            statement_id=statement_id, ctx=get_context()
         )
     )
 
@@ -274,7 +274,7 @@ def get_monthly_statement(statement_id: int):
 def confirm_monthly_statement(statement_id: int):
     return ok(
         _finance_service.confirm_monthly_statement(
-            statement_id=statement_id
+            statement_id=statement_id, ctx=get_context()
         ),
         message="月结账单已确认",
     )
@@ -285,7 +285,7 @@ def confirm_monthly_statement(statement_id: int):
 @validate_body(MonthlyStatementSettleSchema)
 def settle_monthly_statement(statement_id: int):
     data = _finance_service.settle_monthly_statement(
-        statement_id=statement_id, payload=g.body
+        statement_id=statement_id, payload=g.body, ctx=get_context()
     )
     return ok(data, message="月结收款已核销")
 

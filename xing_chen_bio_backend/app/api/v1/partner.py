@@ -272,7 +272,7 @@ def customer_credit_summary(customer_id: int):
 @require_perm("customer:merge")
 @validate_body(CustomerMergeSchema)
 def merge_customers():
-    data = _service.merge_customers(payload=g.body)
+    data = _service.merge_customers(payload=g.body, ctx=get_context())
     return ok(data, message="客户合并完成")
 
 

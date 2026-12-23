@@ -26,6 +26,13 @@ class OrderType(StrEnum):
     BRUSH = "BRUSH"  # 刷单
 
 
+class OrderItemType(StrEnum):
+    NORMAL = "NORMAL"  # 正常销售行
+    GIFT = "GIFT"  # 随货赠品（成交搭赠，同单同包裹出库，0 元）
+    SAMPLE = "SAMPLE"  # 随单样品（成交时随货寄出的小样，0 元；无成交的独立寄样走样品单模块）
+    COMP = "COMP"  # 客诉赔偿/补发（0 元）
+
+
 class OrderChannel(StrEnum):
     ONLINE = "ONLINE"  # 线上订单（订单号直接使用线上订单号）
     OFFLINE = "OFFLINE"  # 线下订单（系统自动生成订单号）
@@ -65,6 +72,7 @@ class InventoryRefType(StrEnum):
     RETURN = "RETURN"
     SAMPLE = "SAMPLE"
     SCRAP = "SCRAP"
+    PURCHASE_RETURN = "PURCHASE_RETURN"  # 退供应商出库
 
 
 class InboundType(StrEnum):
@@ -81,6 +89,37 @@ class PurchaseStatus(IntEnum):
     PARTIAL_INBOUND = 2  # 部分入库
     ALL_INBOUND = 3  # 全部入库
     CANCELLED = 4  # 已取消
+
+
+class PurchaseReturnStatus(StrEnum):
+    """退供应商单状态机：待审批 -> 已批准 -> 已出库 -> 供应商签收 -> 已结案。"""
+
+    PENDING_APPROVAL = "PENDING_APPROVAL"  # 待审批
+    APPROVED = "APPROVED"  # 已批准，待出库
+    REJECTED = "REJECTED"  # 审批驳回
+    SHIPPED = "SHIPPED"  # 已出库退供，待供应商签收
+    RECEIVED = "RECEIVED"  # 供应商已签收
+    CLOSED = "CLOSED"  # 已结案
+    CANCELLED = "CANCELLED"  # 已取消（仅出库前可取消）
+
+
+class SupplierClaimType(StrEnum):
+    DEDUCT = "DEDUCT"  # 货款抵扣（冲减应付）
+    CASH = "CASH"  # 现金/转账赔偿
+    OTHER = "OTHER"  # 其他（补发、红冲等）
+
+
+class SupplierClaimStatus(StrEnum):
+    OPEN = "OPEN"  # 待核销
+    PARTIAL = "PARTIAL"  # 部分核销
+    SETTLED = "SETTLED"  # 已核销
+    CANCELLED = "CANCELLED"  # 已作废
+
+
+class ClaimSettleMethod(StrEnum):
+    PURCHASE_DEDUCT = "PURCHASE_DEDUCT"  # 抵应付货款（关联采购单/对账单）
+    CASH_RECEIVED = "CASH_RECEIVED"  # 已收到赔偿款
+    CREDIT_OFFSET = "CREDIT_OFFSET"  # 红冲/贷项或其他冲销
 
 
 class ReturnStatus(StrEnum):
@@ -215,3 +254,5 @@ class DocPrefix(StrEnum):
     STATEMENT = "ST"
     QUOTE = "QT"
     BATCH = "BAT"
+    PURCHASE_RETURN = "PR"
+    SUPPLIER_CLAIM = "CLM"

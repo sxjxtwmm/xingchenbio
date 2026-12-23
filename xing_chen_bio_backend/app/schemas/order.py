@@ -11,6 +11,7 @@ from app.core.constants import (
     DeliveryType,
     LogisticsCompany,
     OrderChannel,
+    OrderItemType,
     OrderStatus,
     OrderType,
     QualityStatus,
@@ -45,9 +46,33 @@ class OrderItemInput(AppSchema):
         decimal_places=4,
         description="仅当系统暂无批次/报价/历史采购成本时，允许兜底录入成本快照",
     )
+    line_type: OrderItemType = Field(
+        default=OrderItemType.NORMAL,
+        description="明细类型：NORMAL 正常销售 / GIFT 随货赠品 / SAMPLE 随单样品 / COMP 赔偿补发；非普通行按 0 元处理且必须填写原因",
+    )
+    line_reason: str | None = Field(
+        default=None,
+        max_length=255,
+        description="赠品/样品/赔偿原因，非普通行必填，最长 255 字",
+    )
 
     @model_validator(mode="after")
-    def _validate_price_or_markup(self) -> OrderItemInput:
+    def _validate_price_by_line_type(self) -> OrderItemInput:
+        reason = (self.line_reason or "").strip()
+        self.line_reason = reason or None
+
+        if self.line_type != OrderItemType.NORMAL:
+            if not reason:
+                raise ValueError("赠品/随单样品/赔偿行必须填写原因（line_reason）")
+            if self.unit_price is not None and self.unit_price != Decimal("0"):
+                raise ValueError(
+                    "赠品/样品/赔偿行按 0 元处理，不能填写非 0 成交单价；"
+                    "如需向客户收费，请改用普通销售行（NORMAL）"
+                )
+            if self.markup_amount is not None and self.markup_amount != Decimal("0"):
+                raise ValueError("赠品/样品/赔偿行不支持加价金额（markup_amount）")
+            return self
+
         if self.unit_price is None and self.markup_amount is None:
             raise ValueError("unit_price（成交单价）与 markup_amount（加价金额）至少填写一项")
         return self
@@ -63,9 +88,9 @@ class OrderCreateSchema(AppSchema):
     order_type: OrderType = OrderType.NORMAL
     customer_id: int = Field(..., ge=1, description="客户ID（必填）")
     employee_id: int | None = None
-    consignee: str = ""
-    consignee_phone: str = ""
-    consignee_address: str = ""
+    consignee: str = Field(default="", max_length=50, description="收货人姓名，最长 50 字")
+    consignee_phone: str = Field(default="", max_length=20, description="收货电话，最长 20 字")
+    consignee_address: str = Field(default="", max_length=255, description="收货地址，最长 255 字")
     is_exclude_stat: int = Field(default=0, ge=0, le=1)
     paid: bool = Field(
         default=True,
@@ -76,16 +101,22 @@ class OrderCreateSchema(AppSchema):
         description="结算方式：PREPAID 现结 / MONTHLY 月结（留空时月结客户挂账自动识别为 MONTHLY）",
     )
     idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防止超时重试重复建单")
-    remark: str = ""
-    items: list[OrderItemInput] = Field(..., min_length=1)
+    remark: str = Field(default="", max_length=500, description="订单备注，最长 500 字")
+    source_order_id: int | None = Field(
+        default=None, description="售后补发单关联的原销售订单ID（与 source_return_id 至少一个即视为补发单）"
+    )
+    source_return_id: int | None = Field(
+        default=None, description="售后补发单关联的销售退货单ID"
+    )
+    items: list[OrderItemInput] = Field(..., min_length=1, max_length=500, description="订单明细，单次最多 500 行")
 
 
 class OrderUpdateSchema(AppSchema):
-    platform_order_no: str | None = None
-    consignee: str | None = None
-    consignee_phone: str | None = None
-    consignee_address: str | None = None
-    remark: str | None = None
+    platform_order_no: str | None = Field(default=None, max_length=64)
+    consignee: str | None = Field(default=None, max_length=50)
+    consignee_phone: str | None = Field(default=None, max_length=20)
+    consignee_address: str | None = Field(default=None, max_length=255)
+    remark: str | None = Field(default=None, max_length=500)
 
 
 class SalesAssignSchema(AppSchema):
@@ -231,9 +262,32 @@ class SalesReturnCreateSchema(AppSchema):
     items: list[SalesReturnItemInput] = Field(..., min_length=1)
 
 
+class ReturnDispositionInput(AppSchema):
+    """收货质检时的单条处置分配；同一退货行可提交多条不同结论（按数量拆分）。"""
+
+    return_item_id: int
+    quantity: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
+    quality_status: QualityStatus
+    remark: str = Field(default="", max_length=255)
+
+    @field_validator("quality_status")
+    @classmethod
+    def _reject_system_only_quality(cls, v: QualityStatus) -> QualityStatus:
+        # 过期隔离(4)由库存服务按批次效期自动判定，不允许人工直接指定
+        if v not in (
+            QualityStatus.GOOD_RESTOCK,
+            QualityStatus.DEFECT_QUARANTINE,
+            QualityStatus.SCRAP,
+        ):
+            raise ValueError("质检结论只能是：良品回库 / 次品隔离 / 报废销毁")
+        return v
+
+
 class SalesReturnStatusUpdateSchema(AppSchema):
     status: ReturnStatus
     remark: str | None = None
+    # 仅在 RECEIVED/APPLY -> STORED 质检入库时使用；为空则兼容旧的整行 quality_status 路径
+    dispositions: list[ReturnDispositionInput] | None = None
 
 
 class SalesReturnQuerySchema(PaginationQuery):

@@ -37,6 +37,15 @@ def create_app(
         if callable(validator):
             validator()
 
+    # 仅在明确配置可信代理跳数时还原 X-Forwarded-*，避免客户端伪造来源 IP 绕过限流
+    proxy_hops = int(app.config.get("TRUSTED_PROXY_HOPS", 0) or 0)
+    if proxy_hops > 0:
+        from werkzeug.middleware.proxy_fix import ProxyFix
+
+        app.wsgi_app = ProxyFix(
+            app.wsgi_app, x_for=proxy_hops, x_proto=proxy_hops, x_host=proxy_hops
+        )
+
     # Flask 2.3+/3.x JSONProvider ignores legacy JSON_AS_ASCII / JSON_SORT_KEYS config keys
     app.json.ensure_ascii = bool(app.config.get("JSON_AS_ASCII", False))
     app.json.sort_keys = bool(app.config.get("JSON_SORT_KEYS", False))
@@ -69,7 +78,15 @@ def create_app(
 
     # 5. API Blueprints & OpenAPI / Swagger UI
     register_blueprints(app)
-    register_openapi(app)
+    # 接口文档默认仅在非生产环境注册，避免生产匿名枚举全部接口与权限码；
+    # 生产排障确需临时开放时，显式设置环境变量 OPENAPI_DOCS_ENABLED=true。
+    docs_flag = os.getenv("OPENAPI_DOCS_ENABLED")
+    if docs_flag is not None:
+        docs_enabled = docs_flag.strip().lower() in {"1", "true", "yes", "on"}
+    else:
+        docs_enabled = app.config.get("ENV") != "production"
+    if docs_enabled:
+        register_openapi(app)
 
     # 6. CLI Commands
     _register_cli(app)

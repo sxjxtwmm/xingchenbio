@@ -27,6 +27,7 @@ class OrderPayment(BaseModel, TimestampMixin):
         UniqueConstraint("third_party_no", name="uk_pay_company_third"),
         Index("idx_pay_company_order", "order_id"),
         Index("idx_pay_company_time", "pay_time"),
+        Index("idx_pay_settle_batch", "settle_batch_no"),
     )
 
     pay_no: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -36,10 +37,19 @@ class OrderPayment(BaseModel, TimestampMixin):
     pay_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=0)
     third_party_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    settle_batch_no: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, default=None,
+        comment="核销批次号/原始收款流水号；一次月结核销分摊多行时共享，子流水号存 third_party_no",
+    )
     remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
 
     @validates("third_party_no")
     def _normalize_third_party_no(self, _key: str, value: str | None) -> str | None:
+        value = (value or "").strip()
+        return value or None
+
+    @validates("settle_batch_no")
+    def _normalize_settle_batch_no(self, _key: str, value: str | None) -> str | None:
         value = (value or "").strip()
         return value or None
 

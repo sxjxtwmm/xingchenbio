@@ -50,6 +50,16 @@ class BaseConfig:
     JWT_HEADER_NAME = "Authorization"
     JWT_HEADER_TYPE = "Bearer"
 
+    # 登录防爆破：在“按用户名锁定”之外增加 IP 维度失败计数，
+    # 缓解大量用户名低速撞库与故意锁死他人账号的 DoS。阈值偏宽松，避免内网 NAT 误伤。
+    LOGIN_IP_LIMIT_ENABLED = _as_bool(os.getenv("LOGIN_IP_LIMIT_ENABLED"), True)
+    LOGIN_IP_MAX_FAILURES = int(os.getenv("LOGIN_IP_MAX_FAILURES", "50"))
+    LOGIN_IP_WINDOW_SECONDS = int(os.getenv("LOGIN_IP_WINDOW_SECONDS", "600"))
+    LOGIN_IP_LOCK_SECONDS = int(os.getenv("LOGIN_IP_LOCK_SECONDS", "900"))
+
+    # 反向代理可信跳数（生产经 Nginx 时设为 1，以还原 X-Forwarded-For）；直连部署保持 0
+    TRUSTED_PROXY_HOPS = int(os.getenv("TRUSTED_PROXY_HOPS", "0"))
+
     # Redis & Celery
     REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
     CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://127.0.0.1:6379/1")
@@ -100,6 +110,8 @@ class TestingConfig(BaseConfig):
     LOG_TO_FILE = False
     LOG_LEVEL = "WARNING"
     REDIS_URL = ""
+    # 测试用例大量构造登录失败/账号锁定，关闭 IP 维度限流以免相互污染
+    LOGIN_IP_LIMIT_ENABLED = False
     JWT_SECRET_KEY = "test-jwt-secret-key-at-least-32-bytes-long!"
 
 

@@ -7,6 +7,7 @@ import re
 
 from flask import Blueprint, request, send_file
 
+from app.core.constants import OrderItemType
 from app.core.context import get_context
 from app.core.decorators import require_any_perm, require_auth
 from app.core.exceptions import ValidationError
@@ -162,4 +163,97 @@ def export_customer_statement(customer_id: int):
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         as_attachment=True,
         download_name=f"statement_{customer_id}_{file_suffix}.xlsx",
+    )
+
+
+_GIFT_LINE_TYPES = {
+    OrderItemType.GIFT.value,
+    OrderItemType.SAMPLE.value,
+    OrderItemType.COMP.value,
+}
+
+
+def _parse_gift_filters():
+    start_d = parse_iso_date(request.args.get("start_date"), "start_date")
+    end_d = parse_iso_date(request.args.get("end_date"), "end_date")
+    validate_date_range(start_d, end_d)
+    line_type = (request.args.get("line_type") or "").strip().upper() or None
+    if line_type is not None and line_type not in _GIFT_LINE_TYPES:
+        raise ValidationError("line_type 仅支持 GIFT / SAMPLE / COMP")
+    return {
+        "start_date": start_d,
+        "end_date": end_d,
+        "entity_id": request.args.get("entity_id", type=int),
+        "taxpayer_type": request.args.get("taxpayer_type") or None,
+        "shop_id": request.args.get("shop_id", type=int),
+        "customer_id": request.args.get("customer_id", type=int),
+        "line_type": line_type,
+        "limit": request.args.get("limit", default=10000, type=int),
+    }
+
+
+@bp.get("/gift-summary")
+@require_any_perm("report:read", "finance:read")
+def gift_summary():
+    filters = _parse_gift_filters()
+    data = _report_service.get_gift_summary(ctx=get_context(), **filters)
+    return ok(data)
+
+
+@bp.get("/gift-summary/export")
+@require_any_perm("report:read", "finance:read")
+def export_gift_summary():
+    from decimal import Decimal
+
+    filters = _parse_gift_filters()
+    data = _report_service.get_gift_summary(ctx=get_context(), **filters)
+    items = data["items"]
+
+    headers = [
+        "日期", "订单号", "店铺", "客户", "类型", "原因",
+        "SKU编码", "商品", "规格", "数量", "单位",
+        "基准数量", "基准单位", "单位成本", "成本金额",
+    ]
+    rows = []
+    total_cost = Decimal("0.00")
+    for it in items:
+        cost = Decimal(str(it["cost_amount"]))
+        total_cost += cost
+        rows.append(
+            [
+                (it["order_time"] or "")[:19].replace("T", " "),
+                it["order_no"],
+                it["shop_name"],
+                it["customer_name"],
+                it["line_type_label"],
+                it["line_reason"],
+                it["sku_code"],
+                it["product_name"],
+                it["package_size"],
+                float(it["quantity"]),
+                it["unit"],
+                float(it["base_quantity"]),
+                it["base_unit"],
+                float(it["unit_cost"]),
+                float(cost),
+            ]
+        )
+
+    n = len(items)
+    summary_row = [
+        "合计", f"共 {n} 行", "", "", "", "", "", "", "", "", "", "", "", "",
+        float(total_cost.quantize(Decimal("0.01"))),
+    ]
+    excel_bytes = export_rows_to_excel_bytes(
+        headers,
+        rows,
+        sheet_title="赠品成本汇总",
+        money_cols=(13, 14),
+        summary_row=summary_row,
+    )
+    return send_file(
+        BytesIO(excel_bytes),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name="gift_summary.xlsx",
     )

@@ -30,6 +30,8 @@ class OrderInfo(BaseModel, TimestampMixin, SoftDeleteMixin):
         Index("idx_order_company_customer", "customer_id"),
         Index("idx_order_company_ctime", "created_at"),
         Index("idx_order_company_employee", "employee_id"),
+        Index("idx_order_source_order", "source_order_id"),
+        Index("idx_order_source_return", "source_return_id"),
     )
 
     shop_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
@@ -67,6 +69,9 @@ class OrderInfo(BaseModel, TimestampMixin, SoftDeleteMixin):
     shipping_cost: Mapped[Decimal] = mapped_column(
         Numeric(14, 2), nullable=False, default=Decimal("0.00")
     )
+    # 售后 0 元补发单溯源：关联原销售单 / 销售退货单（普通订单为空）。
+    source_order_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    source_return_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
 
 
 class OrderItem(BaseModel, TimestampMixin, SoftDeleteMixin):
@@ -88,6 +93,19 @@ class OrderItem(BaseModel, TimestampMixin, SoftDeleteMixin):
     )
     cost_source: Mapped[str] = mapped_column(String(20), nullable=False, default="")
     total_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    line_type: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="NORMAL",
+        server_default="NORMAL",
+        comment="明细类型：NORMAL正常销售/GIFT随货赠品/SAMPLE随单样品/COMP赔偿补发",
+    )
+    line_reason: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+        default="",
+        comment="赠品/样品/赔偿原因（非普通行必填，用于审计与费用归集）",
+    )
 
 
 class OrderItemBatch(BaseModel, CreatedOnlyMixin):

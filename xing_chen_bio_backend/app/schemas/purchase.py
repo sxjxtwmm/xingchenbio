@@ -7,6 +7,11 @@ from decimal import Decimal
 
 from pydantic import Field, field_validator, model_validator
 
+from app.core.constants import (
+    ClaimSettleMethod,
+    SupplierClaimStatus,
+    SupplierClaimType,
+)
 from app.core.exceptions import BusinessError
 from app.schemas.base import AppSchema, PaginationQuery
 from app.utils.unit_util import normalize_weight_unit
@@ -100,3 +105,95 @@ class PurchaseReceiveSchema(AppSchema):
     biz_date: date | None = None
     remark: str = ""
     idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防前端超时重试导致重复入库")
+
+
+# ---------------------------------------------------------------------------
+# 退供应商
+# ---------------------------------------------------------------------------
+
+
+class PurchaseReturnItemInput(AppSchema):
+    sku_id: int
+    batch_id: int = Field(..., gt=0, description="退回出库的库存批次（次品隔离/良品批次）")
+    quantity: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
+    unit: str = Field(default="", max_length=20, description="录入单位，留空按批次基准单位")
+    purchase_item_id: int | None = None
+    reason: str = Field(default="", max_length=255)
+
+
+class PurchaseReturnCreateSchema(AppSchema):
+    supplier_id: int
+    warehouse_id: int = Field(..., gt=0)
+    purchase_order_id: int | None = None
+    return_reason: str = Field(default="", max_length=500)
+    remark: str = Field(default="", max_length=500)
+    items: list[PurchaseReturnItemInput] = Field(..., min_length=1)
+
+
+class PurchaseReturnQuerySchema(PaginationQuery):
+    supplier_id: int | None = None
+    warehouse_id: int | None = None
+    status: str | None = None
+    purchase_order_id: int | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    keyword: str = ""
+
+    @model_validator(mode="after")
+    def _validate_date_range(self) -> "PurchaseReturnQuerySchema":
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError("开始日期不能晚于结束日期")
+        return self
+
+
+class PurchaseReturnRejectSchema(AppSchema):
+    reason: str = Field(..., min_length=1, max_length=500, description="驳回原因（必填）")
+
+
+class PurchaseReturnShipSchema(AppSchema):
+    logistics_company: str = Field(default="", max_length=64)
+    tracking_no: str = Field(default="", max_length=64)
+    remark: str = Field(default="", max_length=500)
+
+
+class PurchaseReturnReceiveSchema(AppSchema):
+    receive_remark: str = Field(default="", max_length=255)
+
+
+# ---------------------------------------------------------------------------
+# 供应商索赔 / 扣款
+# ---------------------------------------------------------------------------
+
+
+class SupplierClaimCreateSchema(AppSchema):
+    supplier_id: int
+    claim_type: SupplierClaimType = SupplierClaimType.DEDUCT
+    amount: Decimal = Field(..., gt=0, max_digits=14, decimal_places=2)
+    reason: str = Field(default="", max_length=500)
+    purchase_return_id: int | None = None
+    purchase_order_id: int | None = None
+    remark: str = Field(default="", max_length=500)
+
+
+class SupplierClaimQuerySchema(PaginationQuery):
+    supplier_id: int | None = None
+    status: SupplierClaimStatus | None = None
+    claim_type: SupplierClaimType | None = None
+    purchase_return_id: int | None = None
+    purchase_order_id: int | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    keyword: str = ""
+
+    @model_validator(mode="after")
+    def _validate_date_range(self) -> "SupplierClaimQuerySchema":
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError("开始日期不能晚于结束日期")
+        return self
+
+
+class SupplierClaimSettleSchema(AppSchema):
+    amount: Decimal = Field(..., gt=0, max_digits=14, decimal_places=2)
+    method: ClaimSettleMethod = ClaimSettleMethod.PURCHASE_DEDUCT
+    ref_no: str = Field(default="", max_length=64, description="关联采购单号/对账单号/收款凭证号")
+    remark: str = Field(default="", max_length=255)

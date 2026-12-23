@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timedelta
 from typing import Any
 
-from flask import has_request_context
+from flask import current_app, has_request_context
 from flask_jwt_extended import create_access_token, create_refresh_token
 from sqlalchemy import Select, delete, false, func, select
 
@@ -20,7 +21,7 @@ from app.core.exceptions import (
     PermissionDeniedError,
 )
 from app.core.permissions import BUILTIN_PERMISSIONS, PRESET_ROLE_TEMPLATES, merge_data_scopes
-from app.extensions import db
+from app.extensions import db, redis_client
 from app.models.auth import AuditLog, Permission, Role, RolePermission, UserAccount, UserRole
 from app.models.org import Employee, EmployeeShopCharge
 from app.schemas.auth import (
@@ -130,6 +131,35 @@ class AuthService:
         return [r.to_dict() for r in created_roles]
 
     @staticmethod
+    def _bump_token_versions(user_ids: list[int] | set[int] | tuple[int, ...]) -> int:
+        """批量递增账号 token_version，使已签发的 access/refresh token 立即失效。
+
+        用于角色权限、数据范围、用户角色绑定等 claims 相关信息变更后的权限回收。
+        返回受影响账号数。
+        """
+        ids = [int(uid) for uid in dict.fromkeys(user_ids) if uid is not None]
+        if not ids:
+            return 0
+        return (
+            db.session.query(UserAccount)
+            .filter(
+                UserAccount.id.in_(ids),
+                UserAccount.deleted_at == DELETED_AT_ZERO,
+            )
+            .update(
+                {UserAccount.token_version: UserAccount.token_version + 1},
+                synchronize_session=False,
+            )
+        )
+
+    @staticmethod
+    def _role_member_user_ids(role_id: int) -> list[int]:
+        rows = db.session.scalars(
+            select(UserRole.user_id).where(UserRole.role_id == role_id)
+        ).all()
+        return [int(uid) for uid in rows]
+
+    @staticmethod
     def _build_claims(user: UserAccount) -> dict[str, Any]:
         role_rows = db.session.scalars(
             select(Role)
@@ -220,9 +250,98 @@ class AuthService:
     LOGIN_MAX_ATTEMPTS = 5
     LOGIN_LOCK_MINUTES = 15
 
+    # IP 限流的进程内兜底存储（无 Redis 时使用；多 worker 不共享，仅单进程近似防护）
+    _ip_fail_mem: dict[str, tuple[int, float]] = {}
+    _ip_lock_mem: dict[str, float] = {}
+
     @classmethod
-    def login(cls, *, username: str, password: str) -> dict[str, Any]:
+    def _ip_limit_settings(cls) -> tuple[bool, int, int, int]:
+        """返回 (是否启用, 窗口最大失败数, 窗口秒数, 锁定秒数)。"""
+        try:
+            cfg = current_app.config
+            return (
+                bool(cfg.get("LOGIN_IP_LIMIT_ENABLED", True)),
+                int(cfg.get("LOGIN_IP_MAX_FAILURES", 50)),
+                int(cfg.get("LOGIN_IP_WINDOW_SECONDS", 600)),
+                int(cfg.get("LOGIN_IP_LOCK_SECONDS", 900)),
+            )
+        except RuntimeError:
+            # 无应用上下文（离线脚本）时不启用 IP 限流
+            return False, 50, 600, 900
+
+    @classmethod
+    def _ip_is_locked(cls, ip: str) -> bool:
+        if not ip:
+            return False
+        client = redis_client.client
+        if client is not None:
+            try:
+                return bool(client.exists(f"login:ip:lock:{ip}"))
+            except Exception:
+                pass  # Redis 异常时降级到进程内判断
+        expire_at = cls._ip_lock_mem.get(ip)
+        if expire_at is None:
+            return False
+        if expire_at <= time.time():
+            cls._ip_lock_mem.pop(ip, None)
+            return False
+        return True
+
+    @classmethod
+    def _register_ip_failure(cls, ip: str) -> tuple[int, bool]:
+        """累计一次 IP 登录失败，返回 (当前窗口计数, 本次是否触发锁定)。
+
+        登录成功不清除计数，避免“撞中一次正确密码”就清空暴力尝试记录。
+        未启用或无 IP 时返回 (0, False)。
+        """
+        enabled, max_fail, window, lock_seconds = cls._ip_limit_settings()
+        if not enabled or not ip:
+            return 0, False
+
+        client = redis_client.client
+        if client is not None:
+            try:
+                fail_key = f"login:ip:fail:{ip}"
+                count = int(client.incr(fail_key))
+                if count == 1:
+                    client.expire(fail_key, window)
+                locked = count >= max_fail
+                if locked:
+                    client.set(f"login:ip:lock:{ip}", "1", ex=lock_seconds)
+                    client.delete(fail_key)
+                return count, locked
+            except Exception:
+                pass  # Redis 异常时降级到进程内计数
+
+        now = time.time()
+        count, window_start = cls._ip_fail_mem.get(ip, (0, now))
+        if now - window_start >= window:
+            count, window_start = 0, now
+        count += 1
+        locked = count >= max_fail
+        if locked:
+            cls._ip_lock_mem[ip] = now + lock_seconds
+            cls._ip_fail_mem.pop(ip, None)
+        else:
+            cls._ip_fail_mem[ip] = (count, window_start)
+        return count, locked
+
+    @classmethod
+    def login(
+        cls, *, username: str, password: str, client_ip: str | None = None
+    ) -> dict[str, Any]:
         generic_auth_err = "用户名或密码错误"
+        ip = (client_ip or "").strip()
+        ip_enabled = cls._ip_limit_settings()[0]
+        if ip_enabled and cls._ip_is_locked(ip):
+            cls.record_audit(
+                module="auth",
+                action="login_ip_blocked",
+                detail={"ip": ip, "username": username},
+                commit=True,
+            )
+            raise AuthError("该网络环境连续登录失败次数过多，请稍后再试或联系管理员")
+
         user = db.session.scalars(
             select(UserAccount).where(
                 UserAccount.username == username,
@@ -231,6 +350,14 @@ class AuthService:
             )
         ).first()
         if user is None:
+            _, ip_locked = cls._register_ip_failure(ip)
+            if ip_locked:
+                cls.record_audit(
+                    module="auth",
+                    action="login_ip_locked",
+                    detail={"ip": ip, "username": username},
+                    commit=True,
+                )
             raise AuthError(generic_auth_err)
 
         now = datetime.now().replace(microsecond=0)
@@ -239,6 +366,7 @@ class AuthService:
             raise AuthError(f"连续登录失败次数过多，账号已临时锁定，请约 {remain_min} 分钟后再试")
 
         if not user.check_password(password):
+            _, ip_locked = cls._register_ip_failure(ip)
             fails = int(user.failed_login_count or 0) + 1
             user.failed_login_count = fails
             if fails >= cls.LOGIN_MAX_ATTEMPTS:
@@ -251,11 +379,23 @@ class AuthService:
                     biz_id=user.id,
                     detail={"username": user.username, "lock_minutes": cls.LOGIN_LOCK_MINUTES},
                 )
-                db.session.commit()
+            if ip_locked:
+                cls.record_audit(
+                    operator_id=user.employee_id,
+                    module="auth",
+                    action="login_ip_locked",
+                    biz_id=user.id,
+                    detail={
+                        "ip": ip,
+                        "username": user.username,
+                        "max_failures": cls._ip_limit_settings()[1],
+                    },
+                )
+            db.session.commit()
+            if fails >= cls.LOGIN_MAX_ATTEMPTS:
                 raise AuthError(
                     f"连续登录失败 {cls.LOGIN_MAX_ATTEMPTS} 次，账号已锁定 {cls.LOGIN_LOCK_MINUTES} 分钟"
                 )
-            db.session.commit()
             raise AuthError(generic_auth_err)
 
         if user.employee_id is not None:
@@ -626,6 +766,9 @@ class AuthService:
             role.data_scope = payload.data_scope.value
         if payload.remark is not None:
             role.remark = payload.remark
+        # 数据范围变化会写入 access token claims，需让该角色成员旧 token 立即失效
+        if payload.data_scope is not None:
+            AuthService._bump_token_versions(AuthService._role_member_user_ids(role_id))
         db.session.commit()
         return role.to_dict()
 
@@ -699,6 +842,8 @@ class AuthService:
             biz_id=user.id,
             detail={"username": user.username, "role_ids": unique_ids},
         )
+        # 角色绑定变更后立即作废旧 token，避免被撤销角色的用户在 access token 有效期内仍持旧权限
+        cls._bump_token_versions([user_id])
         db.session.commit()
         return {"user_id": user_id, "role_ids": unique_ids}
 
@@ -738,6 +883,8 @@ class AuthService:
             biz_id=role.id,
             detail={"role_code": role.role_code, "permission_count": len(unique_ids)},
         )
+        # 权限码变更（含降权）后批量作废该角色成员的旧 token
+        cls._bump_token_versions(cls._role_member_user_ids(role_id))
         db.session.commit()
         return {"role_id": role_id, "permission_ids": unique_ids}
 

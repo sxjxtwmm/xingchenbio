@@ -1087,6 +1087,99 @@ class InventoryService:
             db.session.flush()
         return batch.to_dict()
 
+    def return_to_supplier_outbound(
+        self,
+        *,
+        batch_id: int,
+        qty: Decimal,
+        return_no: str = "",
+        ref_id: int | None = None,
+        reason: str = "",
+        operator_id: int | None = None,
+        commit: bool = False,
+    ) -> dict[str, Any]:
+        """退供应商出库：从指定批次扣减实物库存（次品隔离锁定量优先，其次可售量）。
+
+        与报废一致，available+locked 均为实物库存；隔离批次 available=0、locked>0，
+        因此必须允许消耗 locked。行锁 + 总量校验，不足抛 StockShortageError 整事务回滚，
+        不允许负库存。写 OUT 流水，ref_type=PURCHASE_RETURN。
+        """
+        if qty <= 0:
+            raise BusinessError("退供出库数量必须大于 0")
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(
+                update(InventoryBatch)
+                .where(
+                    InventoryBatch.id == batch_id,
+                    InventoryBatch.deleted_at == DELETED_AT_ZERO,
+                )
+                .values(updated_at=InventoryBatch.updated_at)
+                .execution_options(synchronize_session=False)
+            )
+        batch = db.session.scalars(
+            select(InventoryBatch)
+            .where(
+                InventoryBatch.id == batch_id,
+                InventoryBatch.deleted_at == DELETED_AT_ZERO,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).first()
+        if batch is None:
+            raise NotFoundError("库存批次不存在")
+
+        available = Decimal(batch.available_qty)
+        locked = Decimal(batch.locked_qty)
+        if available + locked < qty:
+            raise StockShortageError(
+                f"批次可退库存不足：可用 {self._fmt_qty(available)}，锁定 {self._fmt_qty(locked)}，"
+                f"本次退供 {self._fmt_qty(qty)}"
+            )
+
+        # 退供多为质检问题货（已隔离锁定），优先消耗 locked，不足再动可售量。
+        take_locked = min(locked, qty)
+        take_available = qty - take_locked
+        before_stock = Decimal(batch.stock_qty)
+        batch.locked_qty = locked - take_locked
+        batch.available_qty = available - take_available
+        batch.stock_qty = before_stock - qty
+
+        db.session.add(
+            InventoryLog(
+                warehouse_id=batch.warehouse_id,
+                batch_id=batch.id,
+                sku_id=batch.sku_id,
+                before_qty=before_stock,
+                change_qty=-qty,
+                after_qty=batch.stock_qty,
+                type=InventoryLogType.OUT.value,
+                inbound_no=return_no or "",
+                ref_type=InventoryRefType.PURCHASE_RETURN.value,
+                ref_id=ref_id or batch.id,
+                operator_id=operator_id,
+                remark=(reason or "退供应商出库")[:255],
+            )
+        )
+        AuthService.record_audit(
+            operator_id=operator_id,
+            module="purchase",
+            action="return_ship",
+            biz_id=ref_id or batch.id,
+            detail={
+                "return_no": return_no,
+                "batch_no": batch.batch_no,
+                "qty": str(qty),
+                "from_available": str(take_available),
+                "from_locked": str(take_locked),
+                "reason": reason,
+            },
+        )
+        if commit:
+            db.session.commit()
+        else:
+            db.session.flush()
+        return batch.to_dict()
+
     def reverse_sample_outbound(
         self,
         *,

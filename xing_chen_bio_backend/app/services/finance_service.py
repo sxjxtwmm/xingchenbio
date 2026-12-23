@@ -6,11 +6,12 @@ from datetime import datetime, time
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.core.constants import (
     CREDIT_MEMO_METHOD,
+    DataScope,
     DELETED_AT_ZERO,
     DocPrefix,
     OrderPayStatus,
@@ -23,7 +24,13 @@ from app.core.constants import (
     SettlementType,
     StatementStatus,
 )
-from app.core.exceptions import BusinessError, ConflictError, NotFoundError
+from app.core.context import RequestContext
+from app.core.exceptions import (
+    BusinessError,
+    ConflictError,
+    NotFoundError,
+    PermissionDeniedError,
+)
 from app.extensions import db
 from app.models.base import _now_naive
 from app.models.finance import MonthlyStatement, OrderPayment, Refund
@@ -85,6 +92,49 @@ class FinanceService:
         else:
             stmt = stmt.with_for_update()
         return db.session.scalars(stmt).first()
+
+    # --- 数据权限（P2-1） ---
+
+    @staticmethod
+    def _is_company_scope(ctx: RequestContext | None) -> bool:
+        """超管 / 公司数据范围 / 无上下文的内部系统调用均不做行级限制。"""
+        return (
+            ctx is None
+            or ctx.is_super_admin
+            or ctx.data_scope == DataScope.COMPANY.value
+        )
+
+    def _assert_order_in_scope(self, order: OrderInfo, ctx: RequestContext | None) -> None:
+        """单笔收退款/刷单写操作：校验订单归属，防止 SHOP/SELF 角色操作他人单据。"""
+        if self._is_company_scope(ctx):
+            return
+        AuthService.assert_record_in_scope(
+            ctx=ctx,
+            employee_id=order.employee_id,
+            shop_id=order.shop_id,
+        )
+
+    def _assert_company_finance(self, ctx: RequestContext | None, action: str) -> None:
+        """月结/批量等客户级聚合功能无法按店铺拆分金额，收口为公司数据范围。"""
+        if not self._is_company_scope(ctx):
+            raise PermissionDeniedError(
+                f"{action}属于公司级财务功能，当前店铺/个人数据范围无权操作"
+            )
+
+    def _scoped_order_id_select(self, ctx: RequestContext | None):
+        """返回当前范围可见订单 ID 的查询；公司范围或内部调用返回 None 表示不加过滤。
+
+        收退款/刷单表均通过 order_id 关联订单，因此统一复用订单的店铺/员工归属。
+        """
+        if self._is_company_scope(ctx):
+            return None
+        order_ids = select(OrderInfo.id).where(OrderInfo.deleted_at == DELETED_AT_ZERO)
+        return AuthService.apply_data_scope_filter(
+            order_ids,
+            ctx=ctx,
+            employee_col=OrderInfo.employee_id,
+            shop_col=OrderInfo.shop_id,
+        )
 
     @staticmethod
     def _return_note_refundable(*, return_id: int) -> Decimal:
@@ -349,10 +399,12 @@ class FinanceService:
         self,
         *,
         payload: PaymentCreateSchema,
+        ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         order = self._get_order_locked(order_id=payload.order_id)
         if order is None:
             raise NotFoundError("销售订单不存在")
+        self._assert_order_in_scope(order, ctx)
         if order.order_status == OrderStatus.CANCELLED.value:
             raise BusinessError("已取消的订单不能登记收款")
 
@@ -525,9 +577,12 @@ class FinanceService:
         return payment.to_dict()
 
     def list_payments(
-        self, *, query: PaymentQuerySchema
+        self, *, query: PaymentQuerySchema, ctx: RequestContext | None = None
     ) -> tuple[list[dict[str, Any]], int]:
         stmt = select(OrderPayment).where()
+        visible_order_ids = self._scoped_order_id_select(ctx)
+        if visible_order_ids is not None:
+            stmt = stmt.where(OrderPayment.order_id.in_(visible_order_ids))
         if query.order_id is not None:
             stmt = stmt.where(OrderPayment.order_id == query.order_id)
         if query.status is not None:
@@ -550,12 +605,14 @@ class FinanceService:
         self,
         *,
         payload: RefundCreateSchema,
+        ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         if (payload.refund_method or "").strip().lower() == CREDIT_MEMO_METHOD:
             raise BusinessError("月结应收冲减（credit_memo）由退货入库自动生成，请勿手动登记为现金退款")
         order = self._get_order_locked(order_id=payload.order_id)
         if order is None:
             raise NotFoundError("销售订单不存在")
+        self._assert_order_in_scope(order, ctx)
 
         explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
         tp_no = (payload.third_party_no or "").strip()
@@ -789,9 +846,12 @@ class FinanceService:
         return refund.to_dict()
 
     def list_refunds(
-        self, *, query: RefundQuerySchema
+        self, *, query: RefundQuerySchema, ctx: RequestContext | None = None
     ) -> tuple[list[dict[str, Any]], int]:
         stmt = select(Refund).where()
+        visible_order_ids = self._scoped_order_id_select(ctx)
+        if visible_order_ids is not None:
+            stmt = stmt.where(Refund.order_id.in_(visible_order_ids))
         if query.order_id is not None:
             stmt = stmt.where(Refund.order_id == query.order_id)
         if query.return_id is not None:
@@ -813,10 +873,12 @@ class FinanceService:
         self,
         *,
         payload: BrushCostCreateSchema,
+        ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         order = self._get_order_locked(order_id=payload.order_id)
         if order is None:
             raise NotFoundError("销售订单不存在")
+        self._assert_order_in_scope(order, ctx)
         if order.order_status == OrderStatus.CANCELLED.value:
             raise BusinessError("已取消的订单禁止登记刷单费用")
         if order.statement_id is not None:
@@ -877,9 +939,12 @@ class FinanceService:
         return cost.to_dict()
 
     def list_brush_costs(
-        self, *, query: BrushCostQuerySchema
+        self, *, query: BrushCostQuerySchema, ctx: RequestContext | None = None
     ) -> tuple[list[dict[str, Any]], int]:
         stmt = select(BrushOrderCost).where()
+        visible_order_ids = self._scoped_order_id_select(ctx)
+        if visible_order_ids is not None:
+            stmt = stmt.where(BrushOrderCost.order_id.in_(visible_order_ids))
         if query.shop_id is not None:
             stmt = stmt.where(BrushOrderCost.shop_id == query.shop_id)
         if query.pay_status is not None:
@@ -891,10 +956,12 @@ class FinanceService:
         ).all()
         return [r.to_dict() for r in rows], total
 
-    def settle_brush_cost(self, *, cost_id: int) -> dict[str, Any]:
+    def settle_brush_cost(
+        self, *, cost_id: int, ctx: RequestContext | None = None
+    ) -> dict[str, Any]:
         conds = (
             BrushOrderCost.id == cost_id,
-            
+
         )
         stmt = select(BrushOrderCost).where(*conds)
         if db.engine.dialect.name == "sqlite":
@@ -909,6 +976,11 @@ class FinanceService:
         cost = db.session.scalars(stmt).first()
         if cost is None:
             raise NotFoundError("刷单费用记录不存在")
+        if not self._is_company_scope(ctx):
+            scope_order = db.session.get(OrderInfo, cost.order_id)
+            if scope_order is None:
+                raise PermissionDeniedError("无权操作该刷单费用记录")
+            self._assert_order_in_scope(scope_order, ctx)
         if cost.pay_status == 1:
             return cost.to_dict()
         cost.pay_status = 1
@@ -1015,8 +1087,10 @@ class FinanceService:
         self,
         *,
         payload: MonthlyStatementGenerateSchema,
+        ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         """Generate natural-month billing statements for unbilled monthly-credit orders."""
+        self._assert_company_finance(ctx, "批量生成月结对账单")
         try:
             start_day, end_day = natural_month_bounds(payload.period)
         except ValueError as exc:
@@ -1157,21 +1231,30 @@ class FinanceService:
         }
 
     def list_monthly_statements(
-        self, *, query: MonthlyStatementQuerySchema
+        self, *, query: MonthlyStatementQuerySchema, ctx: RequestContext | None = None
     ) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
+        self._assert_company_finance(ctx, "查看月结对账单")
         today = today_cn()
         base = select(MonthlyStatement).where(
             MonthlyStatement.deleted_at == DELETED_AT_ZERO,
         )
-        stmt = base
+
+        # 维度筛选（账期/客户/账单号关键字）同时作用于列表与顶部 KPI。
+        # 状态类筛选（status / overdue_only）只作用于列表：若叠加到 KPI，
+        # 切到“已结清”或“仅逾期”页签时，顶部应收/逾期汇总卡会被二次过滤成 0。
+        dim_stmt = base
         if query.period:
-            stmt = stmt.where(MonthlyStatement.period == query.period)
+            dim_stmt = dim_stmt.where(MonthlyStatement.period == query.period)
         if query.customer_id is not None:
-            stmt = stmt.where(MonthlyStatement.customer_id == query.customer_id)
+            dim_stmt = dim_stmt.where(MonthlyStatement.customer_id == query.customer_id)
+        if query.keyword:
+            dim_stmt = dim_stmt.where(
+                MonthlyStatement.statement_no.ilike(f"%{query.keyword}%")
+            )
+
+        stmt = dim_stmt
         if query.status is not None:
             stmt = stmt.where(MonthlyStatement.status == query.status.value)
-        if query.keyword:
-            stmt = stmt.where(MonthlyStatement.statement_no.ilike(f"%{query.keyword}%"))
         if query.overdue_only:
             stmt = stmt.where(
                 MonthlyStatement.status != StatementStatus.SETTLED.value,
@@ -1187,10 +1270,11 @@ class FinanceService:
             ).all()
         )
 
-        # Summary KPI across all active statements in company
+        # Summary KPI：跟随账期/客户/关键字维度，但固定按“未结清且有欠款”汇总，
+        # 不跟随列表的 status / overdue_only 页签条件。
         all_open = list(
             db.session.scalars(
-                base.where(
+                dim_stmt.where(
                     MonthlyStatement.status != StatementStatus.SETTLED.value,
                     MonthlyStatement.unpaid_amount > Decimal("0.00"),
                 )
@@ -1211,8 +1295,9 @@ class FinanceService:
         return self._enrich_statements(rows=rows), total, summary
 
     def get_monthly_statement_detail(
-        self, *, statement_id: int
+        self, *, statement_id: int, ctx: RequestContext | None = None
     ) -> dict[str, Any]:
+        self._assert_company_finance(ctx, "查看月结账单详情")
         st = db.session.scalars(
             select(MonthlyStatement).where(
                 MonthlyStatement.id == statement_id,
@@ -1266,8 +1351,9 @@ class FinanceService:
         return data
 
     def confirm_monthly_statement(
-        self, *, statement_id: int
+        self, *, statement_id: int, ctx: RequestContext | None = None
     ) -> dict[str, Any]:
+        self._assert_company_finance(ctx, "确认月结对账单")
         st = self._get_statement_locked(statement_id=statement_id)
         if st is None:
             raise NotFoundError("月结账单不存在")
@@ -1293,13 +1379,27 @@ class FinanceService:
         *,
         statement_id: int,
         payload: MonthlyStatementSettleSchema,
+        ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         """Allocate a lump-sum monthly payment across statement orders in FIFO order."""
+        self._assert_company_finance(ctx, "月结核销收款")
         st = self._get_statement_locked(statement_id=statement_id)
         if st is None:
             raise NotFoundError("月结账单不存在")
         explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
         tp_no = (payload.third_party_no or "").strip()
+        # 同键不同体识别 + 自动指纹去重共用的请求摘要
+        settle_fingerprint = {
+            "statement_id": st.id,
+            "pay_amount": payload.pay_amount,
+            "pay_method": (payload.pay_method or "").strip(),
+            "third_party_no": tp_no,
+            "remark": (payload.remark or "").strip(),
+        }
+        request_fingerprint = IdempotencyService.build_auto_key(
+            biz_type="monthly_settle",
+            fingerprint_payload=settle_fingerprint,
+        )
         idem_key = ""
         is_explicit_idem = False
         if explicit_idem_key:
@@ -1309,14 +1409,17 @@ class FinanceService:
                 conflict_label="月结核销",
             )
             if existing_st_id is not None:
+                # 显式键重放：同请求体返回首次核销结果（含分摊明细），而不是仅抛 409；
+                # 同键不同体（指纹不一致）时 replay 返回 None，继续按冲突 409 处理。
+                cached = IdempotencyService.replay_response(
+                    biz_type="monthly_settle",
+                    effective_key=idem_key,
+                    expected_fingerprint=request_fingerprint,
+                )
+                if cached is not None:
+                    return cached
                 raise ConflictError(f"月结核销幂等键「{idem_key}」已处理，已拦截防重复核销")
         elif not tp_no:
-            settle_fingerprint = {
-                "statement_id": st.id,
-                "pay_amount": payload.pay_amount,
-                "pay_method": (payload.pay_method or "").strip(),
-                "remark": (payload.remark or "").strip(),
-            }
             idem_key, _, is_explicit_idem = IdempotencyService.check_key(
                 biz_type="monthly_settle",
                 explicit_key="",
@@ -1348,14 +1451,19 @@ class FinanceService:
         orders = list(db.session.scalars(ord_stmt).all())
         tp_no = (payload.third_party_no or "").strip()
         if tp_no:
+            # 一次月结核销会分摊为多条收款：原始流水号共享存 settle_batch_no，
+            # third_party_no 存唯一子流水号；同时拦截该号已被单笔收款占用的情况。
             dup_settle_pay = db.session.scalar(
                 select(OrderPayment.id).where(
-                    OrderPayment.third_party_no == tp_no,
                     OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
+                    or_(
+                        OrderPayment.settle_batch_no == tp_no,
+                        OrderPayment.third_party_no == tp_no,
+                    ),
                 )
             )
             if dup_settle_pay is not None:
-                raise ConflictError(f"月结核销第三方流水号「{tp_no}」已处理，已拦截防重复核销")
+                raise ConflictError(f"月结核销流水号「{tp_no}」已处理，已拦截防重复核销")
         paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
             order_ids=[o.id for o in orders]
         )
@@ -1382,6 +1490,9 @@ class FinanceService:
         now = _now_naive()
         remaining = pay_amt
         allocations: list[dict[str, Any]] = []
+        # 无外部流水号时生成内部核销批次号，便于账单与多条分摊收款勾稽
+        settle_batch_no = tp_no or f"STL{st.id}-{now.strftime('%Y%m%d%H%M%S')}"
+        alloc_index = 0
 
         for o in orders:
             if remaining <= Decimal("0.00"):
@@ -1400,6 +1511,9 @@ class FinanceService:
                 continue
 
             take = min(remaining, order_unpaid).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            alloc_index += 1
+            # 同一外部流水号分摊到多张订单时必须子号唯一，避免撞 third_party_no 唯一约束
+            child_third_no = f"{tp_no}-{alloc_index:03d}" if tp_no else None
             p = OrderPayment(
                 pay_no=next_doc_no(prefix=DocPrefix.PAYMENT.value),
                 order_id=o.id,
@@ -1407,7 +1521,8 @@ class FinanceService:
                 pay_method=payload.pay_method,
                 pay_time=now,
                 status=PaymentRecordStatus.SUCCESS.value,
-                third_party_no=tp_no,
+                third_party_no=child_third_no,
+                settle_batch_no=settle_batch_no,
                 remark=f"月结账单 {st.statement_no} 核销"
                 + (f"；{payload.remark.strip()}" if payload.remark.strip() else ""),
             )
@@ -1424,6 +1539,7 @@ class FinanceService:
                     "order_no": o.order_no,
                     "allocated_amount": str(take),
                     "pay_no": p.pay_no,
+                    "third_party_no": child_third_no,
                     "fully_paid": (already + take >= receivable),
                 }
             )
@@ -1466,12 +1582,18 @@ class FinanceService:
                 "post_refund_offset": str(post_refund_offset),
                 "pay_method": payload.pay_method,
                 "third_party_no": payload.third_party_no,
+                "settle_batch_no": settle_batch_no,
                 "allocated_orders": len(allocations),
                 "status": st.status,
             },
         )
-        db.session.commit()
-
         result = self._enrich_statements(rows=[st])[0]
         result["allocations"] = allocations
+        IdempotencyService.save_response(
+            biz_type="monthly_settle",
+            effective_key=idem_key,
+            response_data=result,
+            request_fingerprint=request_fingerprint,
+        )
+        db.session.commit()
         return result

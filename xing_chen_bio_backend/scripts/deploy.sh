@@ -90,13 +90,32 @@ docker compose --env-file "$ENV_FILE" "${PROFILE_ARGS[@]}" up -d --build
 log "4/5 检查并执行 Alembic 数据库迁移..."
 MIGRATION_URL="mysql+pymysql://root:${MYSQL_ROOT_PASSWORD}@mysql:3306/${MYSQL_DATABASE}?charset=utf8mb4"
 
+# 等待 MySQL 就绪，避免容器刚启动时查询失败被误判为“首次部署”
+for _ in $(seq 1 30); do
+  if docker exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" xingchen-mysql \
+    mysqladmin ping -u root --silent >/dev/null 2>&1; then
+    break
+  fi
+  sleep 2
+done
+
+# 单租户基线与旧 company_id 结构不兼容，检测到旧库时明确阻断，避免错误 stamp 后写入大面积失败
+HAS_LEGACY_COMPANY="$(docker exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" xingchen-mysql \
+  mysql -u root -N -B -e "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='${MYSQL_DATABASE}' AND column_name='company_id';" 2>/dev/null || echo 0)"
+if [[ "$HAS_LEGACY_COMPANY" != "0" ]]; then
+  echo "[ERROR] 检测到旧多租户结构（库中仍存在 company_id 列），当前版本为单租户基线，不能直接迁移。" >&2
+  echo "        可重建时：先备份，再执行 docker compose down -v 删除旧数据卷后重新部署（会清空数据）。" >&2
+  echo "        需保留数据时：先在旧版本代码运行 python scripts/migrate_single_tenant.py --apply，再部署本版本。" >&2
+  exit 1
+fi
+
 HAS_ALEMBIC="$(docker exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" xingchen-mysql \
-  mysql -u root -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${MYSQL_DATABASE}' AND table_name='alembic_version';")"
+  mysql -u root -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${MYSQL_DATABASE}' AND table_name='alembic_version';" 2>/dev/null || echo 0)"
 
 if [[ "$HAS_ALEMBIC" == "0" ]]; then
-  log "    首次纳入版本管理，先标记基线版本 0001_initial_schema..."
+  log "    首次纳入版本管理，标记到最新基线版本 (flask db stamp head)..."
   docker exec -e FLASK_APP=wsgi.py -e MIGRATION_DATABASE_URL="$MIGRATION_URL" \
-    xingchen-api flask db stamp 0001_initial_schema
+    xingchen-api flask db stamp head
 fi
 
 docker exec -e FLASK_APP=wsgi.py -e MIGRATION_DATABASE_URL="$MIGRATION_URL" \

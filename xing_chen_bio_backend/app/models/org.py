@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from sqlalchemy import Date, Index, Integer, SmallInteger, String, UniqueConstraint
+from sqlalchemy import Computed, Date, Index, Integer, SmallInteger, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.constants import TaxpayerType
@@ -102,11 +102,20 @@ class Employee(BaseModel, TimestampMixin, SoftDeleteMixin):
 class EmployeeShopCharge(BaseModel, TimestampMixin, SoftDeleteMixin):
     """员工店铺负责关联表 (`employee_shop_charge`).
 
-    Note: `active_uk` is a MySQL VIRTUAL generated column managed at the DDL layer.
+    `active_uk` 为数据库虚拟生成列：仅“有效且未删除”的记录为 1，其余为 NULL；
+    配合唯一索引 `uk_esc_..._active` 实现同一员工+店铺至多一条生效配置
+    （MySQL 唯一索引允许多个 NULL，因此失效/删除历史可保留多行）。
+    使用标准 CASE 表达式以同时兼容 MySQL 与 SQLite(测试)。
     """
 
     __tablename__ = "employee_shop_charge"
     __table_args__ = (
+        UniqueConstraint(
+            "employee_id",
+            "shop_id",
+            "active_uk",
+            name="uk_esc_company_emp_shop_active",
+        ),
         Index("idx_company_emp", "employee_id", "is_valid"),
         Index("idx_company_shop", "shop_id", "is_valid"),
     )
@@ -116,6 +125,15 @@ class EmployeeShopCharge(BaseModel, TimestampMixin, SoftDeleteMixin):
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
     end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     is_valid: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=1)
+    active_uk: Mapped[int | None] = mapped_column(
+        UTinyInt,
+        Computed(
+            "CASE WHEN is_valid = 1 AND deleted_at = '1970-01-01 00:00:00' "
+            "THEN 1 ELSE NULL END",
+            persisted=False,
+        ),
+        nullable=True,
+    )
 
 
 class SysDict(BaseModel, TimestampMixin, SoftDeleteMixin):

@@ -451,7 +451,7 @@ def test_server_idempotency_token_header_auto_dedup_and_strict_mode(app, client,
     assert srv_token.startswith("srv-purchase_recei")
     assert len(srv_token) <= 64
 
-    # 4b. 采购入库使用服务端令牌（通过 X-Idempotency-Key 头传入），首次成功，重放拦截 409
+    # 4b. 采购入库使用服务端令牌（通过 X-Idempotency-Key 头传入），首次成功；同键重放返回首次结果 200
     po = client.post(
         "/api/v1/purchases",
         headers=auth_headers,
@@ -476,8 +476,12 @@ def test_server_idempotency_token_header_auto_dedup_and_strict_mode(app, client,
         ],
     }
     h_with_key = {**auth_headers, "X-Idempotency-Key": srv_token}
-    assert client.post(f"/api/v1/purchases/{po['id']}/receive", headers=h_with_key, json=recv_body).status_code == 200
-    assert client.post(f"/api/v1/purchases/{po['id']}/receive", headers=h_with_key, json=recv_body).status_code == 409
+    first_recv = client.post(f"/api/v1/purchases/{po['id']}/receive", headers=h_with_key, json=recv_body)
+    assert first_recv.status_code == 200
+    replay_recv = client.post(f"/api/v1/purchases/{po['id']}/receive", headers=h_with_key, json=recv_body)
+    assert replay_recv.status_code == 200
+    # 幂等重放返回同一张入库单，不重复入库
+    assert replay_recv.get_json()["data"]["inbound_no"] == first_recv.get_json()["data"]["inbound_no"]
 
     # 4c. 销售收款通过 X-Idempotency-Key 头幂等返回同一笔流水（不重复扣账）
     order = client.post(

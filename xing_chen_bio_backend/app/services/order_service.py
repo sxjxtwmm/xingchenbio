@@ -20,6 +20,7 @@ from app.core.constants import (
     InboundType,
     InventoryRefType,
     OrderChannel,
+    OrderItemType,
     OrderPayStatus,
     OrderStatus,
     OrderType,
@@ -41,12 +42,14 @@ from app.core.exceptions import (
     PermissionDeniedError,
     ValidationError,
 )
+from app.core.permissions import SUPPLIER_SOURCE_VIEW_PERMS
 from app.extensions import db
 from app.models.base import _now_naive
 from app.models.finance import MonthlyStatement, OrderPayment, Refund
 from app.models.fulfillment import (
     DeliveryItem,
     DeliveryNote,
+    SalesReturnDisposition,
     SalesReturnItem,
     SalesReturnNote,
     SampleItem,
@@ -351,13 +354,24 @@ class OrderService:
             ).all()
         )
         order_item_ids = {it.order_item_id for it in dn_items}
-        order_item_info_map: dict[int, tuple[int, Decimal, str]] = (
+        order_item_info_map: dict[int, tuple[int, Decimal, str, str, str]] = (
             {
-                int(oi_id): (int(sku_id), Decimal(qty or Decimal("0")), str(u or ""))
-                for oi_id, sku_id, qty, u in db.session.execute(
-                    select(OrderItem.id, OrderItem.sku_id, OrderItem.quantity, OrderItem.unit).where(
-                        OrderItem.id.in_(order_item_ids),
-                    )
+                int(oi_id): (
+                    int(sku_id),
+                    Decimal(qty or Decimal("0")),
+                    str(u or ""),
+                    str(line_type or "NORMAL"),
+                    str(line_reason or ""),
+                )
+                for oi_id, sku_id, qty, u, line_type, line_reason in db.session.execute(
+                    select(
+                        OrderItem.id,
+                        OrderItem.sku_id,
+                        OrderItem.quantity,
+                        OrderItem.unit,
+                        OrderItem.line_type,
+                        OrderItem.line_reason,
+                    ).where(OrderItem.id.in_(order_item_ids))
                 ).all()
             }
             if order_item_ids
@@ -421,6 +435,10 @@ class OrderService:
             item_dict["order_package_size"] = order_meta.get("package_size", "")
             item_dict["order_item_quantity"] = str(oi_info[1]) if oi_info else None
             item_dict["order_item_unit"] = (oi_info[2] if oi_info else "") or order_meta.get("base_unit", "")
+            # 随货赠品/样品/赔偿标识：发货拣货与快递核对时可直接展示
+            item_dict["line_type"] = oi_info[3] if oi_info else "NORMAL"
+            item_dict["line_reason"] = oi_info[4] if oi_info else ""
+            item_dict["is_gift_line"] = bool(oi_info and oi_info[3] != OrderItemType.NORMAL.value)
             item_dict["is_substituted"] = bool(
                 actual_sku_id is not None and order_sku_id is not None and actual_sku_id != order_sku_id
             )
@@ -440,15 +458,9 @@ class OrderService:
             if has_request_context():
                 req_ctx = get_context()
                 if req_ctx.user_id is not None and not req_ctx.is_super_admin:
-                    supplier_perms = {
-                        "supplier:read",
-                        "supplier:write",
-                        "purchase:read",
-                        "purchase:write",
-                        "inventory:write",
-                        "fulfillment:ship",
-                    }
-                    can_view_supplier = bool(req_ctx.permissions & supplier_perms)
+                    can_view_supplier = any(
+                        req_ctx.has_permission(p) for p in SUPPLIER_SOURCE_VIEW_PERMS
+                    )
         except Exception:
             can_view_supplier = True
 
@@ -474,11 +486,20 @@ class OrderService:
             d["items"] = enriched_items
             d["item_count"] = len(enriched_items)
             summary_parts: list[str] = []
+            line_tag_map = {
+                OrderItemType.GIFT.value: "赠",
+                OrderItemType.SAMPLE.value: "样",
+                OrderItemType.COMP.value: "赔",
+            }
             for item_d in enriched_items:
                 label = item_d["product_name"] or item_d["sku_code"] or f"SKU#{item_d['sku_id']}"
                 spec = f"({item_d['package_size']})" if item_d["package_size"] else ""
                 unit = item_d["unit"] or item_d["base_unit"] or ""
-                summary_parts.append(f"{label}{spec} × {self._fmt_qty(item_d['quantity'])}{unit}")
+                tag = line_tag_map.get(item_d.get("line_type"))
+                tag_prefix = f"【{tag}】" if tag else ""
+                summary_parts.append(
+                    f"{tag_prefix}{label}{spec} × {self._fmt_qty(item_d['quantity'])}{unit}"
+                )
             d["items_summary"] = "、".join(summary_parts)
             result.append(d)
         return result
@@ -659,6 +680,82 @@ class OrderService:
         if int(customer.status if customer.status is not None else 1) != 1:
             raise BusinessError("该客户已停用，禁止创建销售订单")
 
+        # 售后 0 元补发单：必须关联原单/退货单，且整单只能是 COMP 行，防止借补发夹带
+        # 免费正常商品。补发属售后履约、不新增应收，故豁免月结授信/逾期下单拦截。
+        is_after_sale_reissue = (
+            payload.source_order_id is not None or payload.source_return_id is not None
+        )
+        resolved_source_order_id = payload.source_order_id
+        reissue_meta: dict[str, Any] = {}
+        if is_after_sale_reissue:
+            if any(it.line_type != OrderItemType.COMP for it in payload.items):
+                raise BusinessError(
+                    "售后补发单明细必须全部为赔偿/补发行(COMP)；"
+                    "如需向客户收费，请另开普通销售订单"
+                )
+
+            source_return = None
+            if payload.source_return_id is not None:
+                source_return = db.session.scalars(
+                    select(SalesReturnNote).where(
+                        SalesReturnNote.id == payload.source_return_id,
+                        SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+                    )
+                ).first()
+                if source_return is None:
+                    raise NotFoundError(f"关联退货单 #{payload.source_return_id} 不存在")
+                if int(source_return.customer_id) != int(customer.id):
+                    raise BusinessError("退货单客户与补发单客户不一致")
+                if source_return.status == ReturnStatus.REJECTED.value:
+                    raise BusinessError("已驳回的退货单不能作为补发依据")
+                if resolved_source_order_id is None:
+                    resolved_source_order_id = int(source_return.order_id)
+                elif int(source_return.order_id) != int(resolved_source_order_id):
+                    raise BusinessError("退货单与关联原订单不匹配")
+
+            if resolved_source_order_id is not None:
+                source_order = db.session.scalars(
+                    select(OrderInfo).where(
+                        OrderInfo.id == resolved_source_order_id,
+                        OrderInfo.deleted_at == DELETED_AT_ZERO,
+                    )
+                ).first()
+                if source_order is None:
+                    raise NotFoundError(f"关联原订单 #{resolved_source_order_id} 不存在")
+                if (
+                    source_order.customer_id is not None
+                    and int(source_order.customer_id) != int(customer.id)
+                ):
+                    raise BusinessError("原订单客户与补发单客户不一致")
+
+            # 同退货单历史补发情况仅作审计留痕与软预警：赔偿可能多于原退货量，
+            # 本期不设硬上限，跑一段后再定阈值（与赠品/赔偿行口径一致）。
+            existing_count = 0
+            existing_qty = Decimal("0")
+            if payload.source_return_id is not None:
+                existing_count, existing_qty = db.session.execute(
+                    select(
+                        func.count(func.distinct(OrderInfo.id)),
+                        func.coalesce(func.sum(OrderItem.quantity), 0),
+                    )
+                    .join(OrderItem, OrderItem.order_id == OrderInfo.id)
+                    .where(
+                        OrderInfo.source_return_id == payload.source_return_id,
+                        OrderInfo.deleted_at == DELETED_AT_ZERO,
+                        OrderItem.deleted_at == DELETED_AT_ZERO,
+                        OrderItem.line_type == OrderItemType.COMP.value,
+                    )
+                ).one()
+            reissue_meta = {
+                "source_order_id": resolved_source_order_id,
+                "source_return_id": payload.source_return_id,
+                "existing_reissue_order_count": int(existing_count or 0),
+                "existing_reissue_qty": str(Decimal(existing_qty or 0)),
+                "request_qty": str(
+                    sum((Decimal(it.quantity) for it in payload.items), Decimal("0"))
+                ),
+            }
+
         if payload.employee_id is not None:
             target_emp = db.session.scalars(
                 select(Employee).where(
@@ -742,6 +839,8 @@ class OrderService:
                 is_exclude_stat=1 if is_brush else 0,
                 remark=payload.remark,
                 shipping_cost=Decimal("0.00"),
+                source_order_id=resolved_source_order_id if is_after_sale_reissue else None,
+                source_return_id=payload.source_return_id if is_after_sale_reissue else None,
             )
             db.session.add(order)
             try:
@@ -752,6 +851,8 @@ class OrderService:
             total = Decimal("0.00")
             items: list[OrderItem] = []
             below_cost_items: list[dict[str, Any]] = []
+            # 赠品/随单样品/赔偿等 0 元行：本期不设金额阈值、不阻断，全部随单写审计
+            free_line_items: list[dict[str, Any]] = []
             can_override_pricing = (
                 ctx is None
                 or ctx.is_super_admin
@@ -779,7 +880,35 @@ class OrderService:
                 base_unit = str(s_meta.get("base_unit", "")).strip()
                 item_unit = (item_in.unit or "").strip()[:20] or base_unit[:20]
                 scaled_cost: Decimal | None = None
-                if item_in.unit_price is not None:
+                line_type_enum = item_in.line_type
+                line_type_value = (
+                    line_type_enum.value
+                    if isinstance(line_type_enum, OrderItemType)
+                    else str(line_type_enum or OrderItemType.NORMAL.value)
+                )
+                line_reason = getattr(item_in, "line_reason", None) or None
+                is_free_line = line_type_value != OrderItemType.NORMAL.value
+                sku_label = (
+                    s_meta.get("product_name")
+                    or s_meta.get("sku_code")
+                    or f"SKU#{item_in.sku_id}"
+                )
+
+                if is_free_line:
+                    # 赠品/随单样品/赔偿：0 元成交、不计应收；仍严格校验单位换算以便正确扣减库存，成本照快照归集
+                    unit_scale = sku_unit_scale_factor(
+                        item_unit,
+                        base_unit,
+                        base_unit=base_unit,
+                        aux_unit=s_meta.get("aux_unit", ""),
+                        unit_conversion=s_meta.get("unit_conversion"),
+                        strict=True,
+                    )
+                    scaled_cost = (cost_snapshot * unit_scale).quantize(
+                        Decimal("0.0001"), rounding=ROUND_HALF_UP
+                    )
+                    unit_price = Decimal("0.0000")
+                elif item_in.unit_price is not None:
                     unit_price = Decimal(item_in.unit_price).quantize(
                         Decimal("0.0001"), rounding=ROUND_HALF_UP
                     )
@@ -823,8 +952,10 @@ class OrderService:
                         raise BusinessError("加价后的成交单价不能为负数")
 
                 # 后端权威低价风控：普通业务员禁止低于当前成本底价下单，仅管理员或财务可放行并写入审计日志
+                # 赠品/样品/赔偿行本身即 0 元，属于预期让利，不走低价拦截，统一在下方 free_line_items 留痕
                 if (
                     not is_brush
+                    and not is_free_line
                     and cost_snapshot > Decimal("0.0000")
                     and scaled_cost is not None
                     and unit_price < scaled_cost
@@ -854,6 +985,32 @@ class OrderService:
                     Decimal("0.01"), rounding=ROUND_HALF_UP
                 )
                 total += total_price
+
+                if is_free_line:
+                    free_line_items.append(
+                        {
+                            "sku_id": item_in.sku_id,
+                            "sku_label": sku_label,
+                            "line_type": line_type_value,
+                            "reason": line_reason,
+                            "quantity": str(item_in.quantity),
+                            "unit": item_unit,
+                            "unit_price": "0.0000",
+                            "cost_snapshot": str(cost_snapshot),
+                            "unit_cost": str(scaled_cost) if scaled_cost is not None else None,
+                            "cost_amount": (
+                                str(
+                                    (scaled_cost * item_in.quantity).quantize(
+                                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                                    )
+                                )
+                                if scaled_cost is not None
+                                else None
+                            ),
+                            "cost_source": cost_source,
+                        }
+                    )
+
                 item = OrderItem(
                     order_id=order.id,
                     sku_id=item_in.sku_id,
@@ -863,6 +1020,8 @@ class OrderService:
                     cost_price_snapshot=cost_snapshot,
                     cost_source=cost_source,
                     total_price=total_price,
+                    line_type=line_type_value,
+                    line_reason=line_reason,
                 )
                 db.session.add(item)
                 items.append(item)
@@ -872,6 +1031,7 @@ class OrderService:
             # 月结/挂账风控强拦截：先锁定客户行防并发超授信额度；超额或逾期时普通业务员禁止挂账下单（含试图切 PREPAID+paid=False 绕过）
             needs_credit_check = (
                 not is_brush
+                and not is_after_sale_reissue
                 and not effective_paid
                 and (
                     resolved_settlement == SettlementType.MONTHLY.value
@@ -931,7 +1091,8 @@ class OrderService:
                 )
 
             if customer is not None:
-                if not is_brush:
+                # 售后补发单不是新的成交下单，不计客户下单次数。
+                if not is_brush and not is_after_sale_reissue:
                     customer.order_count = int(customer.order_count or 0) + 1
                 existing_rel = db.session.scalars(
                     select(CustomerShopRel).where(
@@ -962,6 +1123,14 @@ class OrderService:
             }
             if below_cost_items:
                 order_audit_detail["below_cost_items"] = below_cost_items
+            if free_line_items:
+                # 本期赠品/样品/赔偿不设金额阈值、不阻断，全部随创建审计留痕，跑一段后再定放行阈值
+                order_audit_detail["free_line_items"] = free_line_items
+            if is_after_sale_reissue:
+                order_audit_detail["after_sale_reissue"] = {
+                    **reissue_meta,
+                    "credit_check_exempt": True,
+                }
             AuthService.record_audit(
                 operator_id=operator_employee_id,
                 module="order",
@@ -3175,6 +3344,7 @@ class OrderService:
         target_status = payload.status.value
         credit_memo = None
         status_already_updated = False
+        inspection_dispositions = None
         if target_status != note.status:
             allowed = self._RETURN_TRANSITIONS.get(note.status, set())
             if target_status not in allowed:
@@ -3271,6 +3441,20 @@ class OrderService:
                     for k, (raw_sum, eq_sum) in alloc_ratio_acc.items()
                     if eq_sum > Decimal("0")
                 }
+
+                # 收货质检按数量拆分处置（良品/隔离/报废）。处理后各实物行
+                # actual_qty>0，下方旧的整行回库循环会自动跳过，避免重复入库。
+                inspection_dispositions = getattr(payload, "dispositions", None)
+                if inspection_dispositions:
+                    self._apply_return_dispositions(
+                        note=note,
+                        sr_items=sr_items,
+                        order_items=order_items,
+                        dispositions=inspection_dispositions,
+                        batch_sku_map=batch_sku_map,
+                        alloc_ratio_map=alloc_ratio_map,
+                        operator_id=ctx.employee_id if ctx else None,
+                    )
 
                 for sr_it in sr_items:
                     if (
@@ -3390,7 +3574,160 @@ class OrderService:
         data = note.to_dict()
         if credit_memo is not None:
             data["credit_memo"] = credit_memo.to_dict()
+        if inspection_dispositions:
+            data["dispositions"] = [
+                d.to_dict()
+                for d in db.session.scalars(
+                    select(SalesReturnDisposition).where(
+                        SalesReturnDisposition.return_id == note.id
+                    )
+                ).all()
+            ]
         return data
+
+    @staticmethod
+    def _return_qty_to_stock_qty(
+        *,
+        o_item: OrderItem | None,
+        batch_id: int,
+        order_qty: Decimal,
+        batch_sku_map: dict[int, dict[str, Any]],
+        alloc_ratio_map: dict[tuple[int, int], Decimal],
+    ) -> Decimal:
+        """把退货行数量（订单单位）换算为库存基准单位；无法直接换算时用发货分配比例。"""
+        b_meta = batch_sku_map.get(int(batch_id), {})
+        qty_dec = Decimal(order_qty or Decimal("0"))
+        converted: Decimal | None = None
+        if o_item is not None:
+            try:
+                converted = try_sku_unit_convert(
+                    qty_dec,
+                    o_item.unit,
+                    b_meta.get("base_unit", ""),
+                    base_unit=b_meta.get("base_unit", ""),
+                    aux_unit=b_meta.get("aux_unit", ""),
+                    unit_conversion=b_meta.get("unit_conversion"),
+                )
+            except BusinessError:
+                converted = None
+        if converted is None:
+            ratio = alloc_ratio_map.get(
+                (int(o_item.id) if o_item is not None else 0, int(batch_id)),
+                Decimal("1"),
+            )
+            converted = qty_dec * ratio
+        return Decimal(converted).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+
+    def _apply_return_dispositions(
+        self,
+        *,
+        note: SalesReturnNote,
+        sr_items: list[SalesReturnItem],
+        order_items: dict[int, OrderItem],
+        dispositions: list[Any],
+        batch_sku_map: dict[int, dict[str, Any]],
+        alloc_ratio_map: dict[tuple[int, int], Decimal],
+        operator_id: int | None,
+    ) -> None:
+        """收货质检按数量拆分处置：校验合计后逐段良品回库/次品隔离/报废并写台账。"""
+        physical_items = [
+            it
+            for it in sr_items
+            if int(it.return_type or 0) == int(ReturnType.RETURN_AND_REFUND)
+            and it.batch_id is not None
+        ]
+        physical_by_id = {int(it.id): it for it in physical_items}
+
+        grouped: dict[int, list[Any]] = defaultdict(list)
+        grouped_qty: dict[int, Decimal] = defaultdict(lambda: Decimal("0.0000"))
+        for disp in dispositions:
+            sr_it = physical_by_id.get(int(disp.return_item_id))
+            if sr_it is None:
+                raise BusinessError(
+                    f"质检明细对应的退货行 {disp.return_item_id} 不存在、非实物退货或未关联出库批次"
+                )
+            qty = Decimal(disp.quantity).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP
+            )
+            if qty <= 0:
+                raise BusinessError("质检处置数量必须大于 0")
+            grouped[int(sr_it.id)].append(disp)
+            grouped_qty[int(sr_it.id)] += qty
+
+        # 必须逐行覆盖且数量一致；少退/运输损耗需先调整退货数量或走仅退款，
+        # 避免退款按申请量、入库按实收量造成口径不一致。
+        for it in physical_items:
+            expected = Decimal(it.return_qty).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP
+            )
+            actual = grouped_qty.get(int(it.id), Decimal("0.0000"))
+            if actual != expected:
+                raise BusinessError(
+                    f"退货明细 {it.id} 质检处置数量合计 {actual} 与退货数量 {expected} 不一致；"
+                    "如有少退或运输损耗，请先调整退货数量，或对差异部分走仅退款"
+                )
+
+        quality_rank = {
+            int(QualityStatus.GOOD_RESTOCK): 1,
+            int(QualityStatus.DEFECT_QUARANTINE): 2,
+            int(QualityStatus.EXPIRED_QUARANTINE): 2,
+            int(QualityStatus.SCRAP): 3,
+        }
+
+        for it in physical_items:
+            o_item = order_items.get(int(it.order_item_id))
+            stock_total = Decimal("0.0000")
+            worst = int(QualityStatus.GOOD_RESTOCK)
+            for disp in grouped[int(it.id)]:
+                order_qty = Decimal(disp.quantity).quantize(
+                    Decimal("0.0001"), rounding=ROUND_HALF_UP
+                )
+                stock_qty = self._return_qty_to_stock_qty(
+                    o_item=o_item,
+                    batch_id=int(it.batch_id),
+                    order_qty=order_qty,
+                    batch_sku_map=batch_sku_map,
+                    alloc_ratio_map=alloc_ratio_map,
+                )
+                target_batch = self.inventory_service.restock_from_return(
+                    batch_id=int(it.batch_id),
+                    qty=stock_qty,
+                    quality_status=QualityStatus(int(disp.quality_status)),
+                    return_id=note.id,
+                    inbound_no=note.return_no,
+                    operator_id=operator_id,
+                    commit=False,
+                )
+                effective_quality = int(disp.quality_status)
+                if target_batch is not None and str(target_batch.batch_no or "").endswith(
+                    "-EXPIRED"
+                ):
+                    effective_quality = int(QualityStatus.EXPIRED_QUARANTINE)
+
+                stock_total += stock_qty
+                if quality_rank.get(effective_quality, 1) > quality_rank.get(worst, 1):
+                    worst = effective_quality
+
+                db.session.add(
+                    SalesReturnDisposition(
+                        return_id=note.id,
+                        return_item_id=int(it.id),
+                        order_item_id=int(it.order_item_id),
+                        warehouse_id=int(it.warehouse_id or note.warehouse_id or 0),
+                        batch_id=int(it.batch_id),
+                        quality_status=effective_quality,
+                        order_qty=order_qty,
+                        stock_qty=stock_qty,
+                        target_batch_id=getattr(target_batch, "id", None),
+                        remark=str(disp.remark or "")[:255],
+                        operator_id=operator_id,
+                    )
+                )
+
+            it.actual_qty = stock_total.quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP
+            )
+            it.quality_status = worst
 
     # --- Sample Orders (`sample_order`, `sample_item`) ---
 

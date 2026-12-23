@@ -15,6 +15,11 @@ BUILTIN_PERMISSIONS: list[tuple[str, str, str, str]] = [
     ("purchase:read", "采购单与采购进价查看", "purchase", "read"),
     ("purchase:write", "采购单新建/编辑/取消/删除", "purchase", "write"),
     ("purchase:receive", "采购收货入库", "purchase", "receive"),
+    ("purchase:return", "退供应商单新建/出库/签收登记", "purchase", "return"),
+    ("purchase:return_approve", "退供应商单审批/驳回/结案", "purchase", "return_approve"),
+    ("claim:read", "供应商索赔扣款台账查看", "claim", "read"),
+    ("claim:manage", "供应商索赔登记与作废", "claim", "manage"),
+    ("claim:settle", "供应商索赔核销/货款扣款确认", "claim", "settle"),
     ("customer:write", "客户档案与多联系人维护", "customer", "write"),
     ("customer:merge", "客户合并（不可逆）", "customer", "merge"),
     ("supplier:read", "供应商与报价台账查看", "supplier", "read"),
@@ -29,6 +34,27 @@ BUILTIN_PERMISSIONS: list[tuple[str, str, str, str]] = [
     ("auth:audit", "安全审计日志查看", "auth", "audit"),
 ]
 
+# 可在库存批次、发货单等业务单据中查看“供应商身份/采购来源关联”的权限集合。
+# 口径（2026-12-23 老板确认）：销售可查看采购底价/成本，但不应知道货从哪个供应商采购；
+# 因此纯销售(sales)不在此集合内。采购/供应商/收货/仓库/代发发货/财务对账为履职必需，予以放行。
+SUPPLIER_SOURCE_VIEW_PERMS: tuple[str, ...] = (
+    "supplier:read",
+    "supplier:write",
+    "purchase:read",
+    "purchase:write",
+    "purchase:receive",
+    "purchase:return",
+    "purchase:return_approve",
+    "claim:read",
+    "claim:manage",
+    "claim:settle",
+    "inventory:write",
+    "fulfillment:ship",
+    "finance:read",
+    "finance:write",
+)
+
+
 # Preset role templates for trading companies (seeded automatically on tenant bootstrap)
 PRESET_ROLE_TEMPLATES: list[dict[str, object]] = [
     {
@@ -42,11 +68,10 @@ PRESET_ROLE_TEMPLATES: list[dict[str, object]] = [
         "role_code": "shop_manager",
         "role_name": "店长",
         "data_scope": DataScope.SHOP.value,
-        "remark": "管理所负责店铺的全部订单、发货退货、客户及本店经营报表",
+        "remark": "管理所负责店铺的订单、退货、客户及本店经营报表；订单发货/签收与供应商代发由仓管负责",
         "perms": [
             "order:write",
             "order:assign",
-            "fulfillment:ship",
             "fulfillment:return",
             "fulfillment:sample",
             "customer:write",
@@ -57,11 +82,10 @@ PRESET_ROLE_TEMPLATES: list[dict[str, object]] = [
         "role_code": "sales_manager",
         "role_name": "经理",
         "data_scope": DataScope.COMPANY.value,
-        "remark": "查看和管理全公司全部店铺客户、订单、发货退货及经营报表",
+        "remark": "查看和管理全公司全部店铺客户、订单、退货及经营报表；订单发货/签收与供应商代发由仓管负责",
         "perms": [
             "order:write",
             "order:assign",
-            "fulfillment:ship",
             "fulfillment:return",
             "fulfillment:sample",
             "customer:write",
@@ -74,10 +98,13 @@ PRESET_ROLE_TEMPLATES: list[dict[str, object]] = [
         "role_code": "purchaser",
         "role_name": "采购员",
         "data_scope": DataScope.COMPANY.value,
-        "remark": "负责供应商开发、报价维护、原料建档及采购下单",
+        "remark": "负责供应商开发、报价维护、原料建档、采购下单及退货发起；退货审批与索赔核销由财务/管理员负责",
         "perms": [
             "purchase:read",
             "purchase:write",
+            "purchase:return",
+            "claim:read",
+            "claim:manage",
             "supplier:read",
             "supplier:write",
             "product:write",
@@ -88,11 +115,12 @@ PRESET_ROLE_TEMPLATES: list[dict[str, object]] = [
         "role_code": "warehouse",
         "role_name": "仓管员",
         "data_scope": DataScope.COMPANY.value,
-        "remark": "负责采购收货入库、批次效期锁库解锁、订单发货及退货质检回库",
+        "remark": "负责采购收货入库、批次效期锁库解锁、订单发货、退货质检回库及退供应商出库签收",
         "perms": [
             "inventory:write",
             "purchase:read",
             "purchase:receive",
+            "purchase:return",
             "fulfillment:ship",
             "fulfillment:return",
             "fulfillment:sample",
@@ -102,12 +130,16 @@ PRESET_ROLE_TEMPLATES: list[dict[str, object]] = [
         "role_code": "finance",
         "role_name": "财务",
         "data_scope": DataScope.COMPANY.value,
-        "remark": "负责收退款登记、刷单费用结算、采购成本核对与全公司经营报表导出",
+        "remark": "负责收退款登记、刷单费用结算、采购成本核对、采购退货审批、供应商索赔核销与全公司经营报表导出",
         "perms": [
             "finance:read",
             "finance:write",
             "report:read",
             "purchase:read",
+            "purchase:return_approve",
+            "claim:read",
+            "claim:manage",
+            "claim:settle",
             "supplier:read",
             "org:read",
         ],

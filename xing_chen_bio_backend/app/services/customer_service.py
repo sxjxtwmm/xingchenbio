@@ -1738,6 +1738,7 @@ class CustomerService:
         self,
         *,
         payload: CustomerMergeSchema,
+        ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         target = self.customer_repo.get_by_id(payload.target_customer_id, )
         if target is None:
@@ -1756,6 +1757,13 @@ class CustomerService:
         )
         if len(sources) != len(source_ids):
             raise BusinessError("部分源客户不存在或已删除")
+
+        # 数据范围收口：合并会把源客户的订单、联系人、跟进等全部迁移到目标，
+        # 必须对目标和每一个源客户都具备写权限，防止 SHOP/SELF 角色跨店合并（IDOR）。
+        merge_ctx = self._resolve_ctx(ctx)
+        self._assert_customer_owned(customer=target, ctx=merge_ctx, action_label="合并")
+        for src in sources:
+            self._assert_customer_owned(customer=src, ctx=merge_ctx, action_label="合并")
 
         try:
             migrated = self.customer_repo.reassign_customer_references(

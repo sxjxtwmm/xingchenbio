@@ -2783,16 +2783,32 @@ def test_rbac_preset_roles_live_revocation_scope_and_sensitive_read_protection(c
             "role_ids": [sub_admin_role["id"]],
         },
     )
+    sub_users = client.get("/api/v1/auth/users", headers=auth_headers).get_json()["data"]
+    sub_adm_id = next(u["id"] for u in sub_users if u["username"] == "sub_adm")
     sub_token = client.post(
         "/api/v1/auth/login",
         json={ "username": "sub_adm", "password": "SubPassword1"},
     ).get_json()["data"]["access_token"]
+    sub_headers = {"Authorization": f"Bearer {sub_token}"}
     escalate = client.post(
         "/api/v1/auth/users",
-        headers={"Authorization": f"Bearer {sub_token}"},
+        headers=sub_headers,
         json={"username": "evil_super", "password": "EvilPassword1", "is_super_admin": 1},
     )
     assert escalate.status_code == 403
+    # Even a non-super account holding auth:manage cannot create accounts or assign roles.
+    create_normal = client.post(
+        "/api/v1/auth/users",
+        headers=sub_headers,
+        json={"username": "evil_normal", "password": "EvilPassword1"},
+    )
+    assert create_normal.status_code == 403
+    assign_roles = client.post(
+        f"/api/v1/auth/users/{sub_adm_id}/roles",
+        headers=sub_headers,
+        json={"ids": [sub_admin_role["id"]]},
+    )
+    assert assign_roles.status_code == 403
 
 
 def test_sample_order_per_sku_sample_fee_and_non_negative_validation(client, auth_headers):

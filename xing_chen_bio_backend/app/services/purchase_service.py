@@ -621,6 +621,10 @@ class PurchaseService:
                 for rec, w_kg in zip(payload.items, normalized_weights)
             ],
         }
+        request_fingerprint = IdempotencyService.build_auto_key(
+            biz_type=idem_biz_type,
+            fingerprint_payload=fingerprint_payload,
+        )
         idem_key, dup_idem_id, is_explicit_idem = IdempotencyService.check_key(
             biz_type=idem_biz_type,
             explicit_key=explicit_idem_key,
@@ -628,6 +632,15 @@ class PurchaseService:
             conflict_label="采购入库",
         )
         if dup_idem_id is not None:
+            # 显式键重放：同请求体重试优先返回首次入库结果，避免超时重试只收到 409 而无法回显；
+            # 同键不同体（指纹不一致）时 replay 返回 None，继续按冲突 409 处理。
+            cached = IdempotencyService.replay_response(
+                biz_type=idem_biz_type,
+                effective_key=idem_key,
+                expected_fingerprint=request_fingerprint,
+            )
+            if cached is not None:
+                return cached
             raise ConflictError(f"采购入库幂等键「{idem_key}」已处理，已拦截防重复入库")
 
         item_stmt = select(PurchaseOrderItem).where(
@@ -749,13 +762,20 @@ class PurchaseService:
                     "freight_allocated": str(freight_allocated),
                 },
             )
+            result = {
+                "inbound_no": inbound_no,
+                "purchase_order": po.to_dict(),
+                "received_batches": created_batches,
+            }
+            IdempotencyService.save_response(
+                biz_type=idem_biz_type,
+                effective_key=idem_key,
+                response_data=result,
+                request_fingerprint=request_fingerprint,
+            )
             db.session.commit()
         except Exception:
             db.session.rollback()
             raise
 
-        return {
-            "inbound_no": inbound_no,
-            "purchase_order": po.to_dict(),
-            "received_batches": created_batches,
-        }
+        return result

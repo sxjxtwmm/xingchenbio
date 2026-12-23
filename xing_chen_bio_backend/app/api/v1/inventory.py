@@ -11,6 +11,7 @@ from app.core.constants import DELETED_AT_ZERO
 from app.core.context import RequestContext, get_context, get_employee_id
 from app.core.decorators import require_auth, require_perm, validate_body, validate_query
 from app.core.exceptions import NotFoundError
+from app.core.permissions import SUPPLIER_SOURCE_VIEW_PERMS
 from app.core.response import ok
 from app.extensions import db
 from app.models.inventory import InventoryBatch, InventoryLog
@@ -31,21 +32,11 @@ bp = Blueprint("inventory", __name__, url_prefix="/inventory")
 _service = InventoryService()
 _repo = InventoryRepository()
 
-_SUPPLIER_SOURCE_PERMS = (
-    "supplier:read",
-    "supplier:write",
-    "purchase:read",
-    "purchase:write",
-    "purchase:receive",
-    "inventory:write",
-    "finance:read",
-    "finance:write",
-)
-
-
 def _mask_supplier_source(row: dict[str, Any], ctx: RequestContext) -> dict[str, Any]:
-    """销售人员可查看底价(purchase_price)，但对无供应商/采购权限角色隐藏供应商及采购来源 ID。"""
-    if ctx.is_super_admin or any(ctx.has_permission(p) for p in _SUPPLIER_SOURCE_PERMS):
+    """销售可查看底价(purchase_price)，但对无供应商来源权限的角色隐藏供应商及采购关联 ID。"""
+    if ctx.is_super_admin or any(
+        ctx.has_permission(p) for p in SUPPLIER_SOURCE_VIEW_PERMS
+    ):
         return row
     masked = dict(row)
     masked["supplier_id"] = None

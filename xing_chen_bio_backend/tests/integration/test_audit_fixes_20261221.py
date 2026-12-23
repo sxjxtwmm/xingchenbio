@@ -239,12 +239,16 @@ def test_monthly_return_auto_credit_memo_unpaid_and_confirmed_statement(client, 
     )
     assert settle_ok.status_code == 200
     assert settle_ok.get_json()["data"]["status"] == "SETTLED"
-    # 同幂等键重放月结核销被 409 拦截
-    assert client.post(
+    # 同幂等键重放月结核销：返回首次核销结果（含相同分摊明细），不重复生成收款
+    replay_settle = client.post(
         f"/api/v1/orders/statements/{stmt['id']}/settle",
         headers=auth_headers,
         json={"pay_amount": "600.00", "pay_method": "bank_transfer", "idempotency_key": "st-cm1-ok"},
-    ).status_code == 409
+    )
+    assert replay_settle.status_code == 200
+    replay_data = replay_settle.get_json()["data"]
+    assert replay_data["status"] == "SETTLED"
+    assert replay_data["allocations"] == settle_ok.get_json()["data"]["allocations"]
 
 
 def test_monthly_partially_paid_credit_memo_no_double_deduct(client, auth_headers):
@@ -903,7 +907,9 @@ def test_customer_merge_migrates_monthly_statements_and_global_quote_po(client, 
         headers=auth_headers,
         json=rec_payload,
     )
-    assert rec2.status_code == 409
+    # 同幂等键重放返回首次入库结果（同一入库单号），不重复入库
+    assert rec2.status_code == 200
+    assert rec2.get_json()["data"]["inbound_no"] == rec1.get_json()["data"]["inbound_no"]
 
     # 手动入库禁止 warehouse_id=0
     bad_inb = client.post(

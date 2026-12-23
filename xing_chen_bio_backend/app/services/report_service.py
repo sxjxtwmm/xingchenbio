@@ -13,6 +13,7 @@ from app.core.constants import (
     DELETED_AT_ZERO,
     InventoryLogType,
     InventoryRefType,
+    OrderItemType,
     OrderStatus,
     PaymentRecordStatus,
     QualityStatus,
@@ -345,6 +346,243 @@ class ReportService:
             )
             stmt = stmt.where(Shop.entity_id.in_(ent_sq))
         return [int(sid) for sid in db.session.scalars(stmt).all()]
+
+    # 赠品/样品/赔偿类型中文标签（报表与导出共用）
+    GIFT_LINE_TYPE_LABELS = {
+        OrderItemType.GIFT.value: "随货赠品",
+        OrderItemType.SAMPLE.value: "随单样品",
+        OrderItemType.COMP.value: "赔偿补发",
+    }
+
+    def get_gift_summary(
+        self,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        entity_id: int | None = None,
+        taxpayer_type: str | None = None,
+        shop_id: int | None = None,
+        customer_id: int | None = None,
+        line_type: str | None = None,
+        limit: int = 10000,
+        ctx: RequestContext | None = None,
+    ) -> dict[str, Any]:
+        """随货赠品/样品/赔偿明细与赠品成本汇总（order_item.line_type != NORMAL）。
+
+        成本口径与订单详情一致：成交数量 × 成交单位→基准单位换算系数 × 基准单位成本快照。
+        仅统计未删除、非刷单、未取消订单；数据范围沿用报表 SHOP/SELF 收口。
+        """
+        limit = min(max(int(limit or 10000), 1), 10000)
+
+        shop_ids = self._resolve_filtered_shop_ids(
+            entity_id=entity_id, taxpayer_type=taxpayer_type
+        )
+        if shop_id is not None:
+            if shop_ids is not None and int(shop_id) not in shop_ids:
+                return self._empty_gift_summary()
+            shop_ids = [int(shop_id)]
+
+        eff_scope = self._effective_report_scope(ctx)
+        if ctx is not None and eff_scope == "SHOP":
+            allowed = set(ctx.shop_ids or [])
+            if not allowed:
+                return self._empty_gift_summary()
+            shop_ids = (
+                list(allowed)
+                if shop_ids is None
+                else [sid for sid in shop_ids if sid in allowed]
+            )
+            if not shop_ids:
+                return self._empty_gift_summary()
+        self_employee_id: int | None = None
+        if ctx is not None and eff_scope == "SELF":
+            if ctx.employee_id is None:
+                return self._empty_gift_summary()
+            self_employee_id = ctx.employee_id
+
+        filters = [
+            OrderItem.deleted_at == DELETED_AT_ZERO,
+            OrderInfo.deleted_at == DELETED_AT_ZERO,
+            OrderInfo.is_exclude_stat == 0,
+            OrderInfo.order_status != OrderStatus.CANCELLED.value,
+            OrderItem.line_type != OrderItemType.NORMAL.value,
+        ]
+        if start_date:
+            filters.append(OrderInfo.created_at >= datetime.combine(start_date, time.min))
+        if end_date:
+            filters.append(OrderInfo.created_at <= datetime.combine(end_date, time.max))
+        if shop_ids is not None:
+            filters.append(
+                OrderInfo.shop_id.in_(shop_ids) if shop_ids else OrderInfo.id == -1
+            )
+        if customer_id is not None:
+            filters.append(OrderInfo.customer_id == int(customer_id))
+        if line_type:
+            filters.append(OrderItem.line_type == line_type)
+        if self_employee_id is not None:
+            filters.append(OrderInfo.employee_id == self_employee_id)
+
+        stmt = (
+            select(
+                OrderItem.id.label("order_item_id"),
+                OrderItem.order_id,
+                OrderItem.sku_id,
+                OrderItem.quantity,
+                OrderItem.unit,
+                OrderItem.line_type,
+                OrderItem.line_reason,
+                OrderItem.cost_price_snapshot,
+                OrderInfo.order_no,
+                OrderInfo.created_at.label("order_time"),
+                OrderInfo.shop_id,
+                OrderInfo.customer_id,
+                OrderInfo.employee_id,
+                Shop.shop_name,
+                Customer.customer_name,
+                ProductSku.sku_code,
+                ProductSku.package_size,
+                ProductSku.base_unit,
+                ProductSku.aux_unit,
+                ProductSku.unit_conversion,
+                Product.product_name,
+            )
+            .join(OrderInfo, OrderInfo.id == OrderItem.order_id)
+            .join(ProductSku, ProductSku.id == OrderItem.sku_id)
+            .join(Product, Product.id == ProductSku.product_id)
+            .outerjoin(Shop, Shop.id == OrderInfo.shop_id)
+            .outerjoin(Customer, Customer.id == OrderInfo.customer_id)
+            .where(*filters)
+            .order_by(OrderInfo.created_at.desc(), OrderItem.id.desc())
+            .limit(limit + 1)
+        )
+        rows = db.session.execute(stmt).mappings().all()
+        truncated = len(rows) > limit
+        rows = rows[:limit]
+
+        type_totals: dict[str, dict[str, Any]] = {
+            t.value: {"line_type": t.value, "line_count": 0, "cost_amount": Decimal("0.00")}
+            for t in (OrderItemType.GIFT, OrderItemType.SAMPLE, OrderItemType.COMP)
+        }
+        sku_groups: dict[tuple[str, int], dict[str, Any]] = {}
+        items: list[dict[str, Any]] = []
+        total_cost = Decimal("0.00")
+
+        for r in rows:
+            qty = Decimal(r["quantity"] or Decimal("0"))
+            cost_snapshot = Decimal(r["cost_price_snapshot"] or Decimal("0"))
+            base_unit = r["base_unit"] or ""
+            scale = unit_scale_factor(
+                r["unit"],
+                base_unit,
+                base_unit=base_unit,
+                aux_unit=r["aux_unit"],
+                unit_conversion=r["unit_conversion"],
+            )
+            base_qty = (qty * scale).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            unit_cost = (cost_snapshot * scale).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP
+            )
+            cost_amount = (base_qty * cost_snapshot).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            lt = str(r["line_type"] or OrderItemType.GIFT.value)
+
+            total_cost += cost_amount
+            if lt in type_totals:
+                type_totals[lt]["line_count"] += 1
+                type_totals[lt]["cost_amount"] += cost_amount
+
+            sku_key = (lt, int(r["sku_id"]))
+            grp = sku_groups.get(sku_key)
+            if grp is None:
+                grp = {
+                    "line_type": lt,
+                    "sku_id": int(r["sku_id"]),
+                    "sku_code": r["sku_code"] or "",
+                    "product_name": r["product_name"] or "",
+                    "package_size": r["package_size"] or "",
+                    "base_unit": base_unit,
+                    "line_count": 0,
+                    "base_quantity": Decimal("0.0000"),
+                    "cost_amount": Decimal("0.00"),
+                }
+                sku_groups[sku_key] = grp
+            grp["line_count"] += 1
+            grp["base_quantity"] += base_qty
+            grp["cost_amount"] += cost_amount
+
+            items.append(
+                {
+                    "order_item_id": int(r["order_item_id"]),
+                    "order_id": int(r["order_id"]),
+                    "order_no": r["order_no"] or "",
+                    "order_time": r["order_time"].isoformat() if r["order_time"] else None,
+                    "shop_id": r["shop_id"],
+                    "shop_name": r["shop_name"] or "",
+                    "customer_id": r["customer_id"],
+                    "customer_name": r["customer_name"] or "",
+                    "line_type": lt,
+                    "line_type_label": self.GIFT_LINE_TYPE_LABELS.get(lt, lt),
+                    "line_reason": r["line_reason"] or "",
+                    "sku_id": int(r["sku_id"]),
+                    "sku_code": r["sku_code"] or "",
+                    "product_name": r["product_name"] or "",
+                    "package_size": r["package_size"] or "",
+                    "quantity": str(qty),
+                    "unit": r["unit"] or base_unit,
+                    "base_quantity": str(base_qty),
+                    "base_unit": base_unit,
+                    "unit_cost": str(unit_cost),
+                    "cost_amount": str(cost_amount),
+                }
+            )
+
+        by_type = [
+            {
+                "line_type": v["line_type"],
+                "line_type_label": self.GIFT_LINE_TYPE_LABELS.get(v["line_type"], v["line_type"]),
+                "line_count": v["line_count"],
+                "cost_amount": str(v["cost_amount"].quantize(Decimal("0.01"))),
+            }
+            for v in type_totals.values()
+            if v["line_count"] > 0
+        ]
+        by_sku = [
+            {
+                **g,
+                "base_quantity": str(g["base_quantity"].quantize(Decimal("0.0001"))),
+                "cost_amount": str(g["cost_amount"].quantize(Decimal("0.01"))),
+            }
+            for g in sorted(
+                sku_groups.values(), key=lambda x: x["cost_amount"], reverse=True
+            )
+        ]
+
+        return {
+            "summary": {
+                "line_count": len(items),
+                "total_cost": str(total_cost.quantize(Decimal("0.01"))),
+                "truncated": truncated,
+                "limit": limit,
+                "by_type": by_type,
+            },
+            "by_sku": by_sku,
+            "items": items,
+        }
+
+    @staticmethod
+    def _empty_gift_summary() -> dict[str, Any]:
+        return {
+            "summary": {
+                "line_count": 0,
+                "total_cost": "0.00",
+                "truncated": False,
+                "limit": 10000,
+                "by_type": [],
+            },
+            "by_sku": [],
+            "items": [],
+        }
 
     def get_dashboard_summary(
         self,

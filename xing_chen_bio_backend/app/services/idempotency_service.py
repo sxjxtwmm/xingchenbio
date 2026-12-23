@@ -200,6 +200,65 @@ class IdempotencyService:
         return envelope
 
     @classmethod
+    def replay_response(
+        cls,
+        *,
+        biz_type: str,
+        effective_key: str,
+        expected_fingerprint: str | None = None,
+    ) -> Any | None:
+        """显式幂等键重放时返回首次成功响应快照。
+
+        - 无记录/无响应快照返回 None（调用方按冲突或继续执行处理）；
+        - 若保存时记录了请求指纹，而本次请求指纹不一致（同键不同体的误用），返回 None，
+          由调用方按 409 冲突处理，避免把 A 请求的结果当作 B 请求的成功响应。
+        """
+        key = (effective_key or "").strip()
+        if not key:
+            return None
+        rec = cls.get_record(biz_type=biz_type, effective_key=key)
+        if rec is None or not rec.response_json:
+            return None
+        try:
+            envelope = json.loads(rec.response_json)
+        except (TypeError, ValueError):
+            return None
+        if expected_fingerprint is not None and isinstance(envelope, dict):
+            stored_fp = envelope.get("fp")
+            if stored_fp and stored_fp != expected_fingerprint:
+                return None
+        if isinstance(envelope, dict) and "data" in envelope:
+            return envelope.get("data")
+        return envelope
+
+    @classmethod
+    def save_response(
+        cls,
+        *,
+        biz_type: str,
+        effective_key: str,
+        response_data: Any,
+        request_fingerprint: str | None = None,
+    ) -> None:
+        """业务成功后把响应快照写回此前占位的幂等记录（与业务变更在同一事务提交）。"""
+        key = (effective_key or "").strip()
+        if not key or response_data is None:
+            return
+        rec = cls.get_record(biz_type=biz_type, effective_key=key)
+        if rec is None:
+            return
+        envelope: dict[str, Any] = {"data": response_data}
+        if request_fingerprint is not None:
+            envelope["fp"] = request_fingerprint
+        rec.response_json = json.dumps(
+            envelope,
+            default=_json_default,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        db.session.flush()
+
+    @classmethod
     def record_key(
         cls,
         *,

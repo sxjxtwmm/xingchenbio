@@ -122,6 +122,34 @@ class SalesReturnItem(BaseModel, TimestampMixin):
     quality_status: Mapped[int] = mapped_column(UTinyInt, nullable=False, default=1)
 
 
+class SalesReturnDisposition(BaseModel, CreatedOnlyMixin):
+    """退货质检处置明细 (`sales_return_disposition`，只增不改的质检台账)。
+
+    收货质检(RECEIVED -> STORED)时，同一退货行可按数量拆分为多条处置：
+    良品回库 / 次品隔离 / 报废销毁；过期由库存服务自动判定为过期隔离。
+    order_qty 以退货单单位计量，stock_qty 为换算到库存基准单位后的数量。
+    """
+
+    __tablename__ = "sales_return_disposition"
+    __table_args__ = (
+        Index("idx_srd_return", "return_id"),
+        Index("idx_srd_return_item", "return_item_id"),
+        Index("idx_srd_batch", "batch_id"),
+    )
+
+    return_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    return_item_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    order_item_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    warehouse_id: Mapped[int] = mapped_column(UBigInt, nullable=False, default=0)
+    batch_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    quality_status: Mapped[int] = mapped_column(UTinyInt, nullable=False)
+    order_qty: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    stock_qty: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    target_batch_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
+    operator_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+
+
 class SampleOrder(BaseModel, TimestampMixin, SoftDeleteMixin):
     """客户打样申请表 (`sample_order`)."""
 
