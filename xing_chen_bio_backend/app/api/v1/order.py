@@ -27,8 +27,10 @@ from app.schemas.order import (
     OrderUpdateSchema,
     PaymentCreateSchema,
     PaymentQuerySchema,
+    ReceivableAdjustmentSchema,
     RefundCreateSchema,
     RefundQuerySchema,
+    RefundRejectSchema,
     SalesAssignSchema,
 )
 from app.services.finance_service import FinanceService
@@ -187,12 +189,43 @@ def create_refund():
 
 
 @bp.get("/refunds")
-@require_any_perm("finance:read", "finance:write")
+@require_any_perm("finance:read", "finance:write", "finance:approve")
 @validate_query(RefundQuerySchema)
 def list_refunds():
     query: RefundQuerySchema = g.query
     items, total = _finance_service.list_refunds(query=query, ctx=get_context())
     return paginate(items, total=total, page=query.page, page_size=query.page_size)
+
+
+@bp.post("/refunds/<int:refund_id>/approve")
+@require_perm("finance:approve")
+def approve_refund(refund_id: int):
+    payload = request.get_json(silent=True) or {}
+    remark = str(payload.get("remark") or "")[:255]
+    data = _finance_service.approve_refund(
+        refund_id=refund_id, ctx=get_context(), remark=remark
+    )
+    return ok(data)
+
+
+@bp.post("/refunds/<int:refund_id>/reject")
+@require_perm("finance:approve")
+@validate_body(RefundRejectSchema)
+def reject_refund(refund_id: int):
+    data = _finance_service.reject_refund(
+        refund_id=refund_id, ctx=get_context(), reason=g.body.reason
+    )
+    return ok(data)
+
+
+@bp.post("/adjustments")
+@require_perm("finance:write")
+@validate_body(ReceivableAdjustmentSchema)
+def create_receivable_adjustment():
+    data = _finance_service.record_receivable_adjustment(
+        payload=g.body, ctx=get_context()
+    )
+    return ok(data, status_code=201)
 
 
 # --- Brush Costs ---

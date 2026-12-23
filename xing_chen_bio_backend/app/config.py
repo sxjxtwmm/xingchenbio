@@ -4,12 +4,35 @@ from __future__ import annotations
 
 import os
 from datetime import timedelta
+from decimal import Decimal, InvalidOperation
 
 
 def _as_bool(value: str | None, default: bool = False) -> bool:
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _as_positive_decimal(value: str | None) -> Decimal | None:
+    if value is None or not value.strip():
+        return None
+    try:
+        parsed = Decimal(value.strip())
+    except InvalidOperation:
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _as_id_set(value: str | None) -> frozenset[int]:
+    """逗号分隔的整数 ID 白名单，非法片段忽略。"""
+    if not value:
+        return frozenset()
+    ids: set[int] = set()
+    for part in value.split(","):
+        part = part.strip()
+        if part.isdigit():
+            ids.add(int(part))
+    return frozenset(ids)
 
 
 class BaseConfig:
@@ -34,6 +57,22 @@ class BaseConfig:
         "pool_recycle": 1800,
     }
     SLOW_QUERY_THRESHOLD_MS = int(os.getenv("SLOW_QUERY_THRESHOLD_MS", "500"))
+
+    # 退款审核阈值（P2-5 / #31-B）：单笔人工现金退款金额 >= 该值时进入 PENDING 待管理员审批，
+    # 审批通过后才真正入账（回写付款状态/关闭退货单/冲减账单）。
+    # 留空或 <=0 表示不启用强制审批，所有退款维持“财务登记即入账”的既有流程（默认不卡日常）。
+    # 月结退货自动贷项冲减(credit_memo)由退货入库生成，不走此人工审核。
+    REFUND_APPROVAL_THRESHOLD = _as_positive_decimal(os.getenv("REFUND_APPROVAL_THRESHOLD"))
+
+    # 发货收款风控（P2-4/L7，2026-12-23）：针对“先款后货(PREPAID)却仍有未收余额”的订单。
+    # off   = 完全不评估（旧行为）；
+    # audit = 评估但不阻断，写入发货审计 payment_risk 并在发货响应回传 payment_warning（默认，先跑数据）；
+    # block = 仓管发货时硬拦截，仅超级管理员或持 finance:write 的财务/管理员可放行（放行记 override）。
+    # 月结(MONTHLY)/已挂月结账单的订单走下单授信与账单核销，不在发货环节重复卡。
+    SHIP_PAYMENT_CHECK_MODE = (os.getenv("SHIP_PAYMENT_CHECK_MODE") or "audit").strip().lower()
+    SHIP_PAYMENT_WHITELIST_CUSTOMER_IDS = _as_id_set(
+        os.getenv("SHIP_PAYMENT_WHITELIST_CUSTOMER_IDS")
+    )
 
     # JWT
     JWT_SECRET_KEY = os.getenv(

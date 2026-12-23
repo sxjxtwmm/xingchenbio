@@ -175,8 +175,35 @@ class PaymentRecordStatus(IntEnum):
 
 class RefundStatus(StrEnum):
     PROCESSING = "PROCESSING"
+    PENDING = "PENDING"      # 大额退款待审批（P2-5 审核状态机），尚未入账
     SUCCESS = "SUCCESS"
     FAIL = "FAIL"
+    REJECTED = "REJECTED"    # 审核驳回（退款审核流，P2-5）
+
+
+class RefundKind(StrEnum):
+    """退款性质（P3-7）：区分退数量类与差价/赔偿类，便于财务分类与可发量口径核对。
+
+    本期可发数量仍由退货/仅退款单明细数量驱动；差价、赔偿类退款不关联退数量退货行，
+    因而不会占用订单可发数量。后续若把数量落到退款单，再按本枚举切换占用聚合口径。
+    """
+
+    RETURN_GOODS = "RETURN_GOODS"        # 退货退款（实物退回）
+    REFUND_ONLY_QTY = "REFUND_ONLY_QTY"  # 仅退款且对应数量不再发货（货不退回）
+    PRICE_DIFF = "PRICE_DIFF"            # 差价/折让/降价补偿（不涉及数量）
+    COMPENSATION = "COMPENSATION"        # 赔偿/违约金/客诉补偿（不涉及数量）
+    BAD_DEBT = "BAD_DEBT"                # 坏账/无法收回核销（不涉及数量、不退现金）
+    OTHER = "OTHER"                      # 其他/历史无法判定
+
+
+# 允许人工登记为“应收贷项调整”（不退现金、直接冲减未收应收）的退款性质。
+# 退货数量类必须走退货/质检流程，不在此列。
+RECEIVABLE_ADJUSTMENT_KINDS: tuple["RefundKind", ...] = (
+    RefundKind.PRICE_DIFF,
+    RefundKind.COMPENSATION,
+    RefundKind.BAD_DEBT,
+    RefundKind.OTHER,
+)
 
 
 CREDIT_MEMO_METHOD = "credit_memo"  # 月结挂账退货自动应收冲减（贷项调整）

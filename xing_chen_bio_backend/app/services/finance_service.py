@@ -6,6 +6,7 @@ from datetime import datetime, time
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from flask import current_app
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
@@ -18,6 +19,7 @@ from app.core.constants import (
     OrderStatus,
     OrderType,
     PaymentRecordStatus,
+    RefundKind,
     RefundStatus,
     ReturnStatus,
     ReturnType,
@@ -46,6 +48,7 @@ from app.schemas.order import (
     MonthlyStatementSettleSchema,
     PaymentCreateSchema,
     PaymentQuerySchema,
+    ReceivableAdjustmentSchema,
     RefundCreateSchema,
     RefundQuerySchema,
 )
@@ -113,6 +116,217 @@ class FinanceService:
             employee_id=order.employee_id,
             shop_id=order.shop_id,
         )
+
+    def _infer_refund_kind(self, *, return_id: int | None) -> str:
+        """未显式指定退款性质时，按关联退货单明细类型推断；无退货单记为 OTHER。"""
+        if return_id is None:
+            return RefundKind.OTHER.value
+        physical_count = db.session.scalar(
+            select(func.count())
+            .select_from(SalesReturnItem)
+            .where(
+                SalesReturnItem.return_id == return_id,
+                SalesReturnItem.return_type == int(ReturnType.RETURN_AND_REFUND),
+            )
+        )
+        if physical_count:
+            return RefundKind.RETURN_GOODS.value
+        qty_only_count = db.session.scalar(
+            select(func.count())
+            .select_from(SalesReturnItem)
+            .where(
+                SalesReturnItem.return_id == return_id,
+                SalesReturnItem.return_type == int(ReturnType.REFUND_ONLY),
+            )
+        )
+        if qty_only_count:
+            return RefundKind.REFUND_ONLY_QTY.value
+        return RefundKind.OTHER.value
+
+    def _refund_needs_approval(self, amount: Decimal) -> bool:
+        """是否触发大额退款复核（P2-5 / #31-B）。
+
+        阈值 REFUND_APPROVAL_THRESHOLD 为空或 <=0 时关闭，财务登记即入账（默认不卡日常）。
+        """
+        try:
+            threshold = current_app.config.get("REFUND_APPROVAL_THRESHOLD")
+        except RuntimeError:
+            threshold = None
+        if threshold is None:
+            return False
+        return Decimal(amount) >= Decimal(threshold)
+
+    def _load_refund_return_note(
+        self, *, return_id: int | None, order_id: int
+    ) -> SalesReturnNote | None:
+        """加锁加载退款关联退货单并校验归属/状态；无 return_id 返回 None。"""
+        if return_id is None:
+            return None
+        sr_conds = (
+            SalesReturnNote.id == return_id,
+            SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+        )
+        sr_stmt = select(SalesReturnNote).where(*sr_conds).execution_options(
+            populate_existing=True
+        )
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(
+                update(SalesReturnNote)
+                .where(*sr_conds)
+                .values(updated_at=SalesReturnNote.updated_at)
+                .execution_options(synchronize_session=False)
+            )
+        else:
+            sr_stmt = sr_stmt.with_for_update()
+        sr_note = db.session.scalars(sr_stmt).first()
+        if sr_note is None:
+            raise NotFoundError("关联退货单不存在")
+        if sr_note.order_id != order_id:
+            raise BusinessError("关联退货单不属于当前销售订单")
+        if sr_note.status == ReturnStatus.REJECTED.value:
+            raise BusinessError("该退货单已驳回，不能据此登记退款；如属补偿退款请使用无退货单的直接退款")
+        if sr_note.status == ReturnStatus.REFUNDED.value:
+            raise BusinessError("该退货单已全额退款关闭，不能重复登记退款")
+        return sr_note
+
+    def _check_refund_limits(
+        self, *, order: OrderInfo, amount: Decimal, sr_note: SalesReturnNote | None
+    ) -> dict[str, Decimal]:
+        """退款金额上限终校：现金可退、订单应付总额、退货单可退金额。
+
+        只统计 SUCCESS 退款；PENDING 待审退款不占用额度，因此审批通过时必须在订单行锁内
+        重新调用本方法做终校，防止待审期间其他退款已把可退额度占满。
+        """
+        paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
+            order_ids=[order.id]
+        )
+        paid_total = paid_map.get(order.id, Decimal("0.00"))
+        cash_refunded = cash_refund_map.get(order.id, Decimal("0.00"))
+        credit_memo_total = credit_memo_map.get(order.id, Decimal("0.00"))
+        order_payable = Decimal(order.pay_amount or Decimal("0.00"))
+
+        cash_refundable = paid_total - cash_refunded
+        if amount > cash_refundable:
+            raise BusinessError(
+                f"累计现金退款金额 ({cash_refunded + amount:.2f}) 不能超过订单实收金额 "
+                f"({paid_total:.2f})，当前剩余可退 {max(cash_refundable, Decimal('0.00')):.2f}"
+            )
+        if order_payable > Decimal("0.00") and (
+            cash_refunded + credit_memo_total + amount > order_payable
+        ):
+            rem_total = max(order_payable - cash_refunded - credit_memo_total, Decimal("0.00"))
+            raise BusinessError(
+                f"累计退款与应收冲减总额 ({cash_refunded + credit_memo_total + amount:.2f}) "
+                f"不能超过订单应付总额 ({order_payable:.2f})，当前剩余可退 {rem_total:.2f}"
+            )
+
+        return_refunded_before = Decimal("0.00")
+        return_refundable = Decimal("0.00")
+        if sr_note is not None:
+            return_refunded_before = Decimal(
+                db.session.scalar(
+                    select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
+                        Refund.return_id == sr_note.id,
+                        Refund.status == RefundStatus.SUCCESS.value,
+                    )
+                )
+                or Decimal("0.00")
+            )
+            return_refundable = self._return_note_refundable(return_id=sr_note.id)
+            if return_refunded_before + amount > return_refundable:
+                raise BusinessError(
+                    f"本次退款金额 ({amount:.2f}) 超过退货单可退金额，"
+                    f"已退/已冲减 {return_refunded_before:.2f}，可退上限 {return_refundable:.2f}"
+                )
+
+        return {
+            "paid_total": paid_total,
+            "cash_refunded": cash_refunded,
+            "credit_memo_total": credit_memo_total,
+            "order_payable": order_payable,
+            "return_refunded_before": return_refunded_before,
+            "return_refundable": return_refundable,
+        }
+
+    def _apply_refund_posting(
+        self,
+        *,
+        order: OrderInfo,
+        sr_note: SalesReturnNote | None,
+        refund: Refund,
+        limits: dict[str, Decimal],
+        reduces_cash: bool = True,
+    ) -> None:
+        """退款/贷项成功入账后的付款状态、退货单关闭与月结对账单联动（仅 SUCCESS 调用）。
+
+        reduces_cash=True 表示现金退款（同时减少净收款）；False 表示应收贷项调整
+        （credit_memo，只冲应收、不退现金，净收款不变）。
+        """
+        amount = Decimal(refund.refund_amount)
+        paid_total = limits["paid_total"]
+        cash_refunded = limits["cash_refunded"]
+        credit_memo_total = limits["credit_memo_total"]
+        order_payable = limits["order_payable"]
+        return_refunded_before = limits["return_refunded_before"]
+        return_refundable = limits["return_refundable"]
+
+        cash_out = amount if reduces_cash else Decimal("0.00")
+        net_paid = paid_total - (cash_refunded + cash_out)
+        receivable_after = max(
+            order_payable - (cash_refunded + credit_memo_total + amount),
+            Decimal("0.00"),
+        )
+        if net_paid <= Decimal("0.00"):
+            order.pay_status = OrderPayStatus.UNPAID.value
+        elif receivable_after > Decimal("0.00") and net_paid >= receivable_after:
+            order.pay_status = OrderPayStatus.PAID.value
+
+        if sr_note is not None:
+            fully_refunded = (
+                return_refundable > Decimal("0.00")
+                and return_refunded_before + amount >= return_refundable
+            )
+            if fully_refunded:
+                # 仅当退货单已完成质检入库(STORED)，或全为无需退货的仅退款(REFUND_ONLY)时才自动关闭，
+                # 防止跳过质检入库导致库存永不回补
+                has_physical_return = (
+                    db.session.scalar(
+                        select(func.count(SalesReturnItem.id)).where(
+                            SalesReturnItem.return_id == sr_note.id,
+                            SalesReturnItem.return_type == int(ReturnType.RETURN_AND_REFUND),
+                        )
+                    )
+                    or 0
+                ) > 0
+                if sr_note.status == ReturnStatus.STORED.value or not has_physical_return:
+                    sr_note.status = ReturnStatus.REFUNDED.value
+
+        db.session.flush()
+        if order.statement_id is not None:
+            st = self._get_statement_locked(statement_id=int(order.statement_id))
+            if st is not None:
+                is_locked_snapshot = (
+                    st.confirmed_at is not None
+                    or st.status in (StatementStatus.CONFIRMED.value, StatementStatus.SETTLED.value)
+                )
+                if not is_locked_snapshot:
+                    self.recalculate_monthly_statement(statement_id=st.id)
+                else:
+                    # 已确认/已结清账单保留原快照，不静默覆盖，记录财务审计留痕
+                    AuthService.record_audit(
+                        module="finance",
+                        action="post_statement_refund",
+                        biz_id=st.id,
+                        detail={
+                            "statement_no": st.statement_no,
+                            "statement_status": st.status,
+                            "order_id": order.id,
+                            "refund_id": refund.id,
+                            "refund_no": refund.refund_no,
+                            "refund_amount": str(refund.refund_amount),
+                            "note": "已确认/已结算账单保留原快照，事后退款单独留痕，建议红冲或下期抵扣",
+                        },
+                    )
 
     def _assert_company_finance(self, ctx: RequestContext | None, action: str) -> None:
         """月结/批量等客户级聚合功能无法按店铺拆分金额，收口为公司数据范围。"""
@@ -349,6 +563,7 @@ class FinanceService:
             refund_method=CREDIT_MEMO_METHOD,
             refund_time=now,
             status=RefundStatus.SUCCESS.value,
+            refund_kind=self._infer_refund_kind(return_id=sr_note.id),
             third_party_no="",
             remark=f"退货单 {sr_note.return_no} 月结挂账自动应收冲减（贷项调整）",
         )
@@ -638,7 +853,9 @@ class FinanceService:
             existing_ref = db.session.scalars(
                 select(Refund).where(
                     Refund.third_party_no == tp_no,
-                    Refund.status == RefundStatus.SUCCESS.value,
+                    Refund.status.in_(
+                        [RefundStatus.SUCCESS.value, RefundStatus.PENDING.value]
+                    ),
                 )
             ).first()
             if existing_ref is not None:
@@ -663,79 +880,25 @@ class FinanceService:
                 conflict_label="订单退款",
             )
 
-        sr_note: SalesReturnNote | None = None
-        if payload.return_id is not None:
-            sr_conds = (
-                SalesReturnNote.id == payload.return_id,
-                SalesReturnNote.deleted_at == DELETED_AT_ZERO,
-            )
-            sr_stmt = select(SalesReturnNote).where(*sr_conds).execution_options(
-                populate_existing=True
-            )
-            if db.engine.dialect.name == "sqlite":
-                db.session.execute(
-                    update(SalesReturnNote)
-                    .where(*sr_conds)
-                    .values(updated_at=SalesReturnNote.updated_at)
-                    .execution_options(synchronize_session=False)
-                )
-            else:
-                sr_stmt = sr_stmt.with_for_update()
-            sr_note = db.session.scalars(sr_stmt).first()
-            if sr_note is None:
-                raise NotFoundError("关联退货单不存在")
-            if sr_note.order_id != order.id:
-                raise BusinessError("关联退货单不属于当前销售订单")
-            if sr_note.status == ReturnStatus.REJECTED.value:
-                raise BusinessError("该退货单已驳回，不能据此登记退款；如属补偿退款请使用无退货单的直接退款")
-            if sr_note.status == ReturnStatus.REFUNDED.value:
-                raise BusinessError("该退货单已全额退款关闭，不能重复登记退款")
-
-        paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
-            order_ids=[order.id]
+        sr_note = self._load_refund_return_note(
+            return_id=payload.return_id, order_id=order.id
         )
-        paid_total = paid_map.get(order.id, Decimal("0.00"))
-        cash_refunded = cash_refund_map.get(order.id, Decimal("0.00"))
-        credit_memo_total = credit_memo_map.get(order.id, Decimal("0.00"))
-        order_payable = Decimal(order.pay_amount or Decimal("0.00"))
-        # 现金退款只能退"实际收到的现金（扣除已退现金）"，不能把应收贷项冲减当现金退
-        cash_refundable = paid_total - cash_refunded
-        if payload.refund_amount > cash_refundable:
-            raise BusinessError(
-                f"累计现金退款金额 ({cash_refunded + payload.refund_amount:.2f}) 不能超过订单实收金额 "
-                f"({paid_total:.2f})，当前剩余可退 {max(cash_refundable, Decimal('0.00')):.2f}"
-            )
-        if order_payable > Decimal("0.00") and (
-            cash_refunded + credit_memo_total + payload.refund_amount > order_payable
-        ):
-            rem_total = max(order_payable - cash_refunded - credit_memo_total, Decimal("0.00"))
-            raise BusinessError(
-                f"累计退款与应收冲减总额 ({cash_refunded + credit_memo_total + payload.refund_amount:.2f}) "
-                f"不能超过订单应付总额 ({order_payable:.2f})，当前剩余可退 {rem_total:.2f}"
-            )
+        # 申请时即做一次金额上限预检（仅统计已入账 SUCCESS 退款）；
+        # 若进入待审，审批通过时还会在订单行锁内重新终校，防止待审期间额度被占用。
+        limits = self._check_refund_limits(
+            order=order, amount=payload.refund_amount, sr_note=sr_note
+        )
 
-        # Refunds linked to a return note must not exceed that note's refundable value (including credit memos),
-        # and the note is only closed (REFUNDED) once it has been fully refunded.
-        return_refunded_before = Decimal("0.00")
-        return_refundable = Decimal("0.00")
-        if sr_note is not None:
-            return_refunded_before = Decimal(
-                db.session.scalar(
-                    select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
-                        Refund.return_id == sr_note.id,
-                        Refund.status == RefundStatus.SUCCESS.value,
-                    )
-                )
-                or Decimal("0.00")
-            )
-            return_refundable = self._return_note_refundable(
-                return_id=sr_note.id
-            )
-            if return_refunded_before + payload.refund_amount > return_refundable:
-                raise BusinessError(
-                    f"本次退款金额 ({payload.refund_amount:.2f}) 超过退货单可退金额，"
-                    f"已退/已冲减 {return_refunded_before:.2f}，可退上限 {return_refundable:.2f}"
-                )
+        needs_approval = self._refund_needs_approval(payload.refund_amount)
+        initial_status = (
+            RefundStatus.PENDING.value if needs_approval else RefundStatus.SUCCESS.value
+        )
+
+        refund_kind = (
+            payload.refund_kind.value
+            if payload.refund_kind is not None
+            else self._infer_refund_kind(return_id=payload.return_id)
+        )
 
         now = _now_naive()
         refund = Refund(
@@ -744,8 +907,10 @@ class FinanceService:
             return_id=payload.return_id,
             refund_amount=payload.refund_amount,
             refund_method=payload.refund_method,
-            refund_time=now,
-            status=RefundStatus.SUCCESS.value,
+            # 待审退款尚未实际出钱，refund_time 留到审批通过时写入
+            refund_time=now if not needs_approval else None,
+            status=initial_status,
+            refund_kind=refund_kind,
             third_party_no=tp_no,
             remark=payload.remark,
         )
@@ -768,82 +933,278 @@ class FinanceService:
             conflict_label="退款幂等键",
         )
 
-        # 退款后按"净收款 vs 净应收"回写订单付款状态
-        net_paid = paid_total - (cash_refunded + payload.refund_amount)
-        receivable_after = max(
-            order_payable - (cash_refunded + credit_memo_total + payload.refund_amount),
-            Decimal("0.00"),
+        if needs_approval:
+            # 待管理员复核：不回写付款状态、不关闭退货单、不冲减账单，仅记录申请审计；
+            # 审批通过时在 approve_refund 内重新终校并执行 _apply_refund_posting。
+            AuthService.record_audit(
+                module="finance",
+                action="apply_refund_pending",
+                biz_id=refund.id,
+                detail={
+                    "refund_no": refund.refund_no,
+                    "order_id": order.id,
+                    "return_id": payload.return_id,
+                    "refund_amount": str(refund.refund_amount),
+                    "refund_kind": refund_kind,
+                    "note": "达到大额退款审核阈值，等待 finance:approve 审批",
+                },
+            )
+        else:
+            self._apply_refund_posting(
+                order=order, sr_note=sr_note, refund=refund, limits=limits
+            )
+            AuthService.record_audit(
+                module="finance",
+                action="record_refund",
+                biz_id=refund.id,
+                detail={
+                    "refund_no": refund.refund_no,
+                    "order_id": order.id,
+                    "return_id": payload.return_id,
+                    "refund_amount": str(refund.refund_amount),
+                    "refund_kind": refund_kind,
+                },
+            )
+        db.session.commit()
+        return refund.to_dict()
+
+    def approve_refund(
+        self,
+        *,
+        refund_id: int,
+        ctx: RequestContext | None = None,
+        remark: str = "",
+    ) -> dict[str, Any]:
+        """审批通过一笔 PENDING 退款：行锁内重新终校金额后正式入账。"""
+        refund = db.session.get(Refund, refund_id)
+        if refund is None:
+            raise NotFoundError("退款单不存在")
+        order = self._get_order_locked(order_id=int(refund.order_id))
+        if order is None:
+            raise NotFoundError("销售订单不存在")
+        self._assert_order_in_scope(order, ctx)
+
+        if refund.status == RefundStatus.SUCCESS.value:
+            # 幂等：重复审批通过直接返回首次结果
+            return refund.to_dict()
+        if refund.status != RefundStatus.PENDING.value:
+            raise BusinessError(f"退款单当前状态为 {refund.status}，不能审批通过")
+
+        sr_note = self._load_refund_return_note(
+            return_id=refund.return_id, order_id=order.id
         )
-        if net_paid <= Decimal("0.00"):
-            order.pay_status = OrderPayStatus.UNPAID.value
-        elif receivable_after > Decimal("0.00") and net_paid >= receivable_after:
-            order.pay_status = OrderPayStatus.PAID.value
+        # 审批时终校：待审期间可能已有其他退款/贷项冲减占用额度，超额则抛错回滚，退款仍为 PENDING
+        limits = self._check_refund_limits(
+            order=order, amount=Decimal(refund.refund_amount), sr_note=sr_note
+        )
 
-        if sr_note is not None:
-            if sr_note.status == ReturnStatus.REJECTED.value:
-                raise BusinessError("已驳回的退货单不能关联退款")
-            fully_refunded = (
-                return_refundable > Decimal("0.00")
-                and return_refunded_before + payload.refund_amount >= return_refundable
-            )
-            if fully_refunded:
-                # 仅当退货单已完成质检入库(STORED)，或全为无需退货的仅退款(REFUND_ONLY)时才自动关闭为 REFUNDED，
-                # 防止跳过质检入库导致库存永不回补
-                has_physical_return = (
-                    db.session.scalar(
-                        select(func.count(SalesReturnItem.id)).where(
-                            SalesReturnItem.return_id == sr_note.id,
-                            SalesReturnItem.return_type == int(ReturnType.RETURN_AND_REFUND),
-                        )
-                    )
-                    or 0
-                ) > 0
-                if sr_note.status == ReturnStatus.STORED.value or not has_physical_return:
-                    sr_note.status = ReturnStatus.REFUNDED.value
-
+        now = _now_naive()
+        refund.status = RefundStatus.SUCCESS.value
+        refund.refund_time = now
+        refund.reviewed_by = ctx.employee_id if ctx is not None else None
+        refund.reviewed_at = now
+        refund.review_remark = (remark or "").strip()[:255]
         db.session.flush()
-        if order.statement_id is not None:
-            st = self._get_statement_locked(
-                statement_id=int(order.statement_id)
-            )
-            if st is not None:
-                is_locked_snapshot = (
-                    st.confirmed_at is not None
-                    or st.status in (StatementStatus.CONFIRMED.value, StatementStatus.SETTLED.value)
-                )
-                if not is_locked_snapshot:
-                    self.recalculate_monthly_statement(
-                        statement_id=st.id
-                    )
-                else:
-                    # 已确认/已结清的对账单保留原快照，不静默覆盖，记录财务审计留痕
-                    AuthService.record_audit(
-                        module="finance",
-                        action="post_statement_refund",
-                        biz_id=st.id,
-                        detail={
-                            "statement_no": st.statement_no,
-                            "statement_status": st.status,
-                            "order_id": order.id,
-                            "refund_id": refund.id,
-                            "refund_no": refund.refund_no,
-                            "refund_amount": str(refund.refund_amount),
-                            "note": "已确认/已结算账单保留原快照，事后退款单独留痕，建议红冲或下期抵扣",
-                        },
-                    )
+
+        self._apply_refund_posting(
+            order=order, sr_note=sr_note, refund=refund, limits=limits
+        )
         AuthService.record_audit(
             module="finance",
-            action="record_refund",
+            action="approve_refund",
             biz_id=refund.id,
             detail={
                 "refund_no": refund.refund_no,
                 "order_id": order.id,
-                "return_id": payload.return_id,
                 "refund_amount": str(refund.refund_amount),
+                "review_remark": refund.review_remark,
             },
         )
         db.session.commit()
         return refund.to_dict()
+
+    def reject_refund(
+        self,
+        *,
+        refund_id: int,
+        ctx: RequestContext | None = None,
+        reason: str,
+    ) -> dict[str, Any]:
+        """驳回一笔 PENDING 退款；不产生任何资金/库存/账单副作用，退货单仍可重新发起退款。"""
+        refund = db.session.get(Refund, refund_id)
+        if refund is None:
+            raise NotFoundError("退款单不存在")
+        order = self._get_order_locked(order_id=int(refund.order_id))
+        if order is None:
+            raise NotFoundError("销售订单不存在")
+        self._assert_order_in_scope(order, ctx)
+
+        if refund.status == RefundStatus.REJECTED.value:
+            return refund.to_dict()
+        if refund.status != RefundStatus.PENDING.value:
+            raise BusinessError(f"退款单当前状态为 {refund.status}，不能驳回")
+
+        now = _now_naive()
+        refund.status = RefundStatus.REJECTED.value
+        refund.reviewed_by = ctx.employee_id if ctx is not None else None
+        refund.reviewed_at = now
+        refund.review_remark = (reason or "").strip()[:255]
+        AuthService.record_audit(
+            module="finance",
+            action="reject_refund",
+            biz_id=refund.id,
+            detail={
+                "refund_no": refund.refund_no,
+                "order_id": order.id,
+                "refund_amount": str(refund.refund_amount),
+                "reason": refund.review_remark,
+            },
+        )
+        db.session.commit()
+        return refund.to_dict()
+
+    _ADJUST_KIND_LABELS = {
+        RefundKind.PRICE_DIFF.value: "差价/折让",
+        RefundKind.COMPENSATION.value: "赔偿/补偿",
+        RefundKind.BAD_DEBT.value: "坏账核销",
+        RefundKind.OTHER.value: "应收调整",
+    }
+
+    def record_receivable_adjustment(
+        self,
+        *,
+        payload: ReceivableAdjustmentSchema,
+        ctx: RequestContext | None = None,
+    ) -> dict[str, Any]:
+        """非退货类应收贷项调整（P1-3 红冲/折让/坏账）。
+
+        与现金退款的区别：不实际退钱，只冲减客户尚未支付的赊销应收，因此金额上限是
+        “未收应收”而非“已收现金”；已收现部分的减免必须走现金退款。落为一条
+        method=credit_memo 的 SUCCESS 退款，复用客户信用、账单重算与报表贷项聚合，
+        不另建账单调整表，避免与订单实时应收口径双算。
+        """
+        order = self._get_order_locked(order_id=payload.order_id)
+        if order is None:
+            raise NotFoundError("销售订单不存在")
+        self._assert_order_in_scope(order, ctx)
+        if order.order_status == OrderStatus.CANCELLED.value:
+            raise BusinessError("已取消的订单不能登记应收调整")
+
+        explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
+        idem_key = ""
+        is_explicit_idem = False
+        if explicit_idem_key:
+            idem_key, existing_id, is_explicit_idem = IdempotencyService.check_key(
+                biz_type="order_adjustment",
+                explicit_key=explicit_idem_key,
+                conflict_label="应收调整",
+            )
+            if existing_id is not None:
+                existing = db.session.get(Refund, existing_id)
+                if (
+                    existing is not None
+                    and existing.order_id == order.id
+                    and Decimal(existing.refund_amount) == Decimal(payload.amount)
+                ):
+                    return existing.to_dict()
+                raise ConflictError(f"应收调整幂等键「{idem_key}」已用于其他记录或金额不一致")
+        else:
+            fingerprint = {
+                "order_id": order.id,
+                "amount": str(payload.amount),
+                "adjust_kind": payload.adjust_kind.value,
+                "reason": payload.reason.strip(),
+            }
+            idem_key, _, is_explicit_idem = IdempotencyService.check_key(
+                biz_type="order_adjustment",
+                explicit_key="",
+                fingerprint_payload=fingerprint,
+                conflict_label="应收调整",
+            )
+
+        paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
+            order_ids=[order.id]
+        )
+        cash_paid = paid_map.get(order.id, Decimal("0.00"))
+        cash_refunded = cash_refund_map.get(order.id, Decimal("0.00"))
+        credit_memo_prev = credit_memo_map.get(order.id, Decimal("0.00"))
+        order_payable = Decimal(order.pay_amount or Decimal("0.00"))
+
+        receivable_before = max(
+            order_payable - cash_refunded - credit_memo_prev, Decimal("0.00")
+        )
+        net_cash_paid = max(cash_paid - cash_refunded, Decimal("0.00"))
+        unpaid_before = max(receivable_before - net_cash_paid, Decimal("0.00"))
+
+        amount = payload.amount
+        if amount > unpaid_before:
+            cash_part = amount - unpaid_before
+            raise BusinessError(
+                f"应收贷项调整只能冲减尚未收回的赊销余额 {unpaid_before:.2f}；"
+                f"本次超出的 {cash_part:.2f} 对应已收款项，如需减免应走现金退款，"
+                f"不能挂应收冲减。"
+            )
+
+        kind_value = payload.adjust_kind.value
+        label = self._ADJUST_KIND_LABELS.get(kind_value, "应收调整")
+        now = _now_naive()
+        adjustment = Refund(
+            refund_no=next_doc_no(prefix=DocPrefix.CREDIT_MEMO.value),
+            order_id=order.id,
+            return_id=None,
+            refund_amount=amount,
+            refund_method=CREDIT_MEMO_METHOD,
+            refund_time=now,
+            status=RefundStatus.SUCCESS.value,
+            refund_kind=kind_value,
+            third_party_no="",
+            remark=f"【{label}】{payload.reason.strip()}",
+        )
+        try:
+            with db.session.begin_nested():
+                db.session.add(adjustment)
+                db.session.flush()
+        except IntegrityError as exc:
+            db.session.rollback()
+            raise ConflictError("应收调整单号并发冲突或请求重复，请刷新后重试") from exc
+
+        IdempotencyService.record_key(
+            biz_type="order_adjustment",
+            effective_key=idem_key,
+            biz_id=adjustment.id,
+            is_explicit=is_explicit_idem,
+            conflict_label="应收调整幂等键",
+        )
+
+        limits = {
+            "paid_total": cash_paid,
+            "cash_refunded": cash_refunded,
+            "credit_memo_total": credit_memo_prev,
+            "order_payable": order_payable,
+            "return_refunded_before": Decimal("0.00"),
+            "return_refundable": Decimal("0.00"),
+        }
+        self._apply_refund_posting(
+            order=order,
+            sr_note=None,
+            refund=adjustment,
+            limits=limits,
+            reduces_cash=False,
+        )
+        AuthService.record_audit(
+            module="finance",
+            action="receivable_adjustment",
+            biz_id=adjustment.id,
+            detail={
+                "adjustment_no": adjustment.refund_no,
+                "order_id": order.id,
+                "amount": str(amount),
+                "adjust_kind": kind_value,
+                "reason": payload.reason.strip(),
+            },
+        )
+        db.session.commit()
+        return adjustment.to_dict()
 
     def list_refunds(
         self, *, query: RefundQuerySchema, ctx: RequestContext | None = None
@@ -858,6 +1219,8 @@ class FinanceService:
             stmt = stmt.where(Refund.return_id == query.return_id)
         if query.status:
             stmt = stmt.where(Refund.status == query.status)
+        if getattr(query, "refund_kind", None):
+            stmt = stmt.where(Refund.refund_kind == query.refund_kind.value)
         if query.keyword:
             stmt = stmt.where(Refund.refund_no.ilike(f"%{query.keyword}%"))
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)

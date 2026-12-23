@@ -15,6 +15,8 @@ from app.core.constants import (
     OrderStatus,
     OrderType,
     QualityStatus,
+    RECEIVABLE_ADJUSTMENT_KINDS,
+    RefundKind,
     ReturnStatus,
     ReturnType,
     SampleStatus,
@@ -37,7 +39,10 @@ class OrderItemInput(AppSchema):
         default=None,
         max_digits=14,
         decimal_places=4,
-        description="加价金额（当未直接传 unit_price 时，系统自动按 实时成本快照 + 加价金额 计算成交单价）",
+        description=(
+            "加价金额（当未直接传 unit_price 时，系统按 成本快照+加价金额 计算单价）；"
+            "允许为负表示降价，低于成本时由后端低价风控拦截或经财务/管理员放行并审计"
+        ),
     )
     manual_cost_price: Decimal | None = Field(
         default=None,
@@ -382,6 +387,10 @@ class RefundCreateSchema(AppSchema):
     return_id: int | None = None
     refund_amount: Decimal = Field(..., ge=Decimal("0.01"), le=Decimal("999999999999.99"))
     refund_method: str = "bank_transfer"
+    refund_kind: RefundKind | None = Field(
+        default=None,
+        description="退款性质；不传时按关联退货单类型推断，无退货单记为 OTHER",
+    )
     third_party_no: str = Field(default="", max_length=64)
     idempotency_key: str = Field(default="", max_length=64)
     remark: str = ""
@@ -399,6 +408,57 @@ class RefundQuerySchema(PaginationQuery):
     order_id: int | None = None
     return_id: int | None = None
     status: str | None = None
+    refund_kind: RefundKind | None = None
+
+
+class RefundApproveSchema(AppSchema):
+    remark: str = Field(default="", max_length=255)
+
+
+class RefundRejectSchema(AppSchema):
+    reason: str = Field(..., min_length=1, max_length=255)
+
+    @field_validator("reason")
+    @classmethod
+    def _strip_reason(cls, value: str) -> str:
+        text = (value or "").strip()
+        if not text:
+            raise ValueError("驳回原因不能为空")
+        return text
+
+
+class ReceivableAdjustmentSchema(AppSchema):
+    """非退货类应收贷项调整（红冲/折让/赔偿/坏账），不退还现金，只冲减未收应收。"""
+
+    order_id: int
+    amount: Decimal = Field(..., ge=Decimal("0.01"), le=Decimal("999999999999.99"))
+    adjust_kind: RefundKind = Field(
+        ..., description="PRICE_DIFF/COMPENSATION/BAD_DEBT/OTHER，不能是退货数量类"
+    )
+    reason: str = Field(..., min_length=1, max_length=255)
+    idempotency_key: str = Field(default="", max_length=64)
+
+    @field_validator("amount")
+    @classmethod
+    def _validate_amount_scale(cls, value: Decimal) -> Decimal:
+        dec = Decimal(str(value))
+        if dec != dec.quantize(Decimal("0.01")):
+            raise ValueError("调整金额最多保留 2 位小数")
+        return dec.quantize(Decimal("0.01"))
+
+    @field_validator("reason")
+    @classmethod
+    def _strip_reason(cls, value: str) -> str:
+        text = (value or "").strip()
+        if not text:
+            raise ValueError("调整原因不能为空")
+        return text
+
+    @model_validator(mode="after")
+    def _validate_kind(self):
+        if self.adjust_kind not in RECEIVABLE_ADJUSTMENT_KINDS:
+            raise ValueError("退货数量类调整必须走退货/质检流程，不能登记为应收调整")
+        return self
 
 
 class BrushCostCreateSchema(AppSchema):

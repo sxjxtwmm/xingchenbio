@@ -8,7 +8,7 @@ from decimal import Decimal
 from sqlalchemy import Date, DateTime, Index, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
-from app.core.constants import RefundStatus, StatementStatus
+from app.core.constants import RefundKind, RefundStatus, StatementStatus
 from app.models.base import (
     BaseModel,
     SoftDeleteMixin,
@@ -64,6 +64,7 @@ class Refund(BaseModel, TimestampMixin):
         Index("idx_refund_company_order", "order_id"),
         Index("idx_refund_company_return", "return_id"),
         Index("idx_refund_company_time", "refund_time"),
+        Index("idx_refund_kind", "refund_kind"),
     )
 
     refund_no: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -75,8 +76,19 @@ class Refund(BaseModel, TimestampMixin):
     status: Mapped[str | None] = mapped_column(
         String(20), nullable=True, default=RefundStatus.PROCESSING.value
     )
+    refund_kind: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default=RefundKind.OTHER.value,
+        server_default=RefundKind.OTHER.value,
+        comment="退款性质：RETURN_GOODS/REFUND_ONLY_QTY/PRICE_DIFF/COMPENSATION/OTHER",
+    )
     third_party_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
+    # 大额退款审核（P2-5 / #31-B）：PENDING -> SUCCESS/REJECTED 的复核留痕
+    reviewed_by: Mapped[int | None] = mapped_column(UBigInt, nullable=True, default=None)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    review_remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
 
     @validates("third_party_no")
     def _normalize_third_party_no(self, _key: str, value: str | None) -> str | None:

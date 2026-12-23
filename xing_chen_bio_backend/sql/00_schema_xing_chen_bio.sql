@@ -678,8 +678,12 @@ CREATE TABLE refund (
 	refund_method VARCHAR(20), 
 	refund_time DATETIME, 
 	status VARCHAR(20), 
+	refund_kind VARCHAR(32) NOT NULL DEFAULT 'OTHER', 
 	third_party_no VARCHAR(64), 
 	remark VARCHAR(255), 
+	reviewed_by BIGINT UNSIGNED, 
+	reviewed_at DATETIME, 
+	review_remark VARCHAR(255), 
 	id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
@@ -690,6 +694,7 @@ CREATE TABLE refund (
 CREATE INDEX idx_refund_company_time ON refund (refund_time);
 CREATE INDEX idx_refund_company_order ON refund (order_id);
 CREATE INDEX idx_refund_company_return ON refund (return_id);
+CREATE INDEX idx_refund_kind ON refund (refund_kind);
 
 DROP TABLE IF EXISTS `sales_return_disposition`;
 CREATE TABLE sales_return_disposition (

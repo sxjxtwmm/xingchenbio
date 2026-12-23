@@ -8,6 +8,7 @@ from datetime import date, datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
+from flask import current_app
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
@@ -853,6 +854,8 @@ class OrderService:
             below_cost_items: list[dict[str, Any]] = []
             # 赠品/随单样品/赔偿等 0 元行：本期不设金额阈值、不阻断，全部随单写审计
             free_line_items: list[dict[str, Any]] = []
+            # 直接录成交价但系统查不到任何成本的普通行：不阻断开单，统一写审计便于补成本
+            missing_cost_items: list[dict[str, Any]] = []
             can_override_pricing = (
                 ctx is None
                 or ctx.is_super_admin
@@ -934,6 +937,14 @@ class OrderService:
                         Decimal("0.0001"), rounding=ROUND_HALF_UP
                     )
                 else:
+                    # 成本加成定价必须有可信成本：若批次/报价/历史采购均无成本且未人工兜底，
+                    # markup 会加在 0 上得到错误售价并绕过低价风控，直接拦截并提示补成本。
+                    if cost_source == "NONE":
+                        raise BusinessError(
+                            f"商品「{sku_label}」暂无批次库存成本、采购报价或历史采购价，"
+                            "无法按“成本+加价金额”自动定价；请直接填写成交单价 unit_price，"
+                            "或填写成本兜底单价 manual_cost_price（若成本确为 0 请显式传 0）"
+                        )
                     unit_scale = sku_unit_scale_factor(
                         item_unit,
                         base_unit,
@@ -950,6 +961,18 @@ class OrderService:
                     )
                     if unit_price < 0:
                         raise BusinessError("加价后的成交单价不能为负数")
+
+                # 直接指定成交价、但无任何成本来源的普通行：不阻断成交，收集后写审计，
+                # 避免成本快照长期为 0 导致毛利/赠品成本/低价风控失真而无迹可查。
+                if not is_free_line and cost_source == "NONE" and item_in.unit_price is not None:
+                    missing_cost_items.append(
+                        {
+                            "sku_id": item_in.sku_id,
+                            "unit": item_unit,
+                            "unit_price": str(unit_price),
+                            "quantity": str(item_in.quantity),
+                        }
+                    )
 
                 # 后端权威低价风控：普通业务员禁止低于当前成本底价下单，仅管理员或财务可放行并写入审计日志
                 # 赠品/样品/赔偿行本身即 0 元，属于预期让利，不走低价拦截，统一在下方 free_line_items 留痕
@@ -1126,6 +1149,8 @@ class OrderService:
             if free_line_items:
                 # 本期赠品/样品/赔偿不设金额阈值、不阻断，全部随创建审计留痕，跑一段后再定放行阈值
                 order_audit_detail["free_line_items"] = free_line_items
+            if missing_cost_items:
+                order_audit_detail["missing_cost_items"] = missing_cost_items
             if is_after_sale_reissue:
                 order_audit_detail["after_sale_reissue"] = {
                     **reissue_meta,
@@ -1945,6 +1970,86 @@ class OrderService:
         if missing:
             raise NotFoundError(f"实发商品 SKU 不存在: {sorted(missing)}")
 
+    def _evaluate_ship_payment_risk(
+        self, order: OrderInfo, ctx: RequestContext | None
+    ) -> dict[str, Any] | None:
+        """发货前收款风控（P2-4/L7）。
+
+        - off：不评估返回 None；
+        - audit：返回风险 dict（action=warn），不阻断，供审计/响应提示；
+        - block：先款后货订单仍有未收余额时，无 finance:write/超管权限直接拦截，
+          有权限者放行并标记 action=override。
+        月结/已挂账单走授信与账单核销，不在发货环节重复卡；白名单客户直接跳过。
+        净未收化简为 pay_amount - 成功收款合计 - 贷项(credit_memo)退款合计；
+        现金退款与已收现金对冲，不影响“客户是否仍欠货款”。
+        """
+        mode = str(
+            current_app.config.get("SHIP_PAYMENT_CHECK_MODE", "audit") or "audit"
+        ).strip().lower()
+        if mode == "off":
+            return None
+
+        whitelist = current_app.config.get("SHIP_PAYMENT_WHITELIST_CUSTOMER_IDS") or frozenset()
+        if order.customer_id and int(order.customer_id) in {int(x) for x in whitelist}:
+            return None
+
+        customer = db.session.get(Customer, order.customer_id) if order.customer_id else None
+        settlement = (
+            customer.settlement_type if customer is not None else None
+        ) or SettlementType.PREPAID.value
+        if order.statement_id is not None or settlement == SettlementType.MONTHLY.value:
+            return None
+
+        payable = Decimal(order.pay_amount or Decimal("0.00"))
+        if payable <= Decimal("0.00"):
+            return None
+
+        paid_total = Decimal(
+            db.session.scalar(
+                select(func.coalesce(func.sum(OrderPayment.pay_amount), Decimal("0.00"))).where(
+                    OrderPayment.order_id == order.id,
+                    OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
+                )
+            )
+            or Decimal("0.00")
+        )
+        credit_total = Decimal(
+            db.session.scalar(
+                select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
+                    Refund.order_id == order.id,
+                    Refund.status == RefundStatus.SUCCESS.value,
+                    Refund.refund_method == CREDIT_MEMO_METHOD,
+                )
+            )
+            or Decimal("0.00")
+        )
+        unpaid = max(payable - paid_total - credit_total, Decimal("0.00"))
+        if unpaid < Decimal("0.01"):
+            return None
+
+        can_override = (
+            ctx is None
+            or ctx.is_super_admin
+            or ctx.has_permission("finance:write")
+        )
+        risk: dict[str, Any] = {
+            "mode": mode,
+            "settlement_type": settlement,
+            "unpaid_amount": str(unpaid.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+            "can_override": bool(can_override),
+            "action": "warn",
+        }
+        if mode == "block":
+            if not can_override:
+                risk["action"] = "blocked"
+                raise BusinessError(
+                    f"该先款后货订单仍有 ¥{risk['unpaid_amount']} 货款未收，"
+                    "按款到发货规则已拦截本次发货；请先登记收款，"
+                    "或联系管理员/财务放行后再发货"
+                )
+            risk["action"] = "override"
+        return risk
+
     def ship_order(
         self,
         *,
@@ -1991,6 +2096,8 @@ class OrderService:
             )
             if total_refunded >= order_payable:
                 raise BusinessError("该订单已全额退款，禁止继续发货")
+        # 发货收款风控：audit 仅留痕/提示，block 无放行权限时在此抛错（尚未写发货单、未扣库存）
+        payment_risk = self._evaluate_ship_payment_risk(order, ctx)
         self._validate_delivery_targets(
             warehouse_ids={payload.warehouse_id} if payload.delivery_type == DeliveryType.SELF else set(),
             supplier_ids={payload.supplier_id} if (payload.delivery_type == DeliveryType.DROP_SHIP and payload.supplier_id) else set(),
@@ -2281,6 +2388,7 @@ class OrderService:
                     "order_no": order.order_no,
                     "delivery_type": delivery.delivery_type,
                     "all_shipped": all_shipped,
+                    **({"payment_risk": payment_risk} if payment_risk is not None else {}),
                 },
             )
             IdempotencyService.record_key(
@@ -2301,6 +2409,8 @@ class OrderService:
         data["order_status"] = order.order_status
         data["all_shipped"] = all_shipped
         data["ship_progress"] = "FULL" if all_shipped else "PARTIAL"
+        if payment_risk is not None:
+            data["payment_warning"] = payment_risk
         return data
 
     def ship_order_batch(
@@ -2352,6 +2462,8 @@ class OrderService:
             )
             if total_refunded >= order_payable:
                 raise BusinessError("该订单已全额退款，禁止继续发货")
+        # 批量发货同样执行收款强控（block 模式无权限即整单回滚）；audit 模式不阻断，留痕以单发为准
+        self._evaluate_ship_payment_risk(order, ctx)
         self._validate_delivery_targets(
             warehouse_ids={pkg.warehouse_id for pkg in payload.packages if pkg.delivery_type == DeliveryType.SELF},
             supplier_ids={pkg.supplier_id for pkg in payload.packages if pkg.delivery_type == DeliveryType.DROP_SHIP and pkg.supplier_id},

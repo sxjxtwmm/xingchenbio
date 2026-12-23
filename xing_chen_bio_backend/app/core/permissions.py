@@ -27,10 +27,14 @@ BUILTIN_PERMISSIONS: list[tuple[str, str, str, str]] = [
     ("product:write", "原料商品 SPU / SKU 维护", "product", "write"),
     ("finance:read", "财务收款/退款/刷单流水查看", "finance", "read"),
     ("finance:write", "财务收款/退款登记与刷单结算", "finance", "write"),
+    ("finance:approve", "大额退款审批通过/驳回（管理员复核）", "finance", "approve"),
     ("report:read", "经营看板、业绩排行与报表导出", "report", "read"),
     ("org:read", "员工隐私信息与组织管理查看", "org", "read"),
     ("org:write", "公司主体、店铺、仓库、员工与字典维护", "org", "write"),
-    ("auth:manage", "登录账号与角色权限管理", "auth", "manage"),
+    # 注意：auth:manage 仅用于权限目录展示/超管权限全集，账号与角色管理接口在路由层
+    # 强制“仅超级管理员”（非超管即使被授予该码仍返回 403，见账号越权回归测试）。
+    # 因此它不是可下放给自定义角色的有效业务权限，勿据此码放行账号管理接口。
+    ("auth:manage", "登录账号与角色权限管理（仅超级管理员实际生效）", "auth", "manage"),
     ("auth:audit", "安全审计日志查看", "auth", "audit"),
 ]
 
@@ -52,6 +56,7 @@ SUPPLIER_SOURCE_VIEW_PERMS: tuple[str, ...] = (
     "fulfillment:ship",
     "finance:read",
     "finance:write",
+    "finance:approve",
 )
 
 
