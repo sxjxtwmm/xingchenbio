@@ -132,6 +132,8 @@ class OrderRepository(BaseRepository[OrderInfo]):
                 Employee.name.label("employee_name"),
                 OrderInfo.pay_amount,
                 OrderInfo.shipping_cost,
+                OrderInfo.source_order_id,
+                OrderInfo.source_return_id,
             )
             .outerjoin(Employee, Employee.id == OrderInfo.employee_id)
             .where(
@@ -170,7 +172,7 @@ class OrderRepository(BaseRepository[OrderInfo]):
         cogs_by_order = compute_order_net_cogs_map(order_ids=order_ids)
 
         emp_acc: dict[tuple[int | None, str | None], dict[str, Any]] = {}
-        for oid, emp_id, emp_name, pay_amt, ship_amt in order_rows:
+        for oid, emp_id, emp_name, pay_amt, ship_amt, src_order_id, src_return_id in order_rows:
             key = (int(emp_id) if emp_id is not None else None, emp_name)
             bucket = emp_acc.get(key)
             if bucket is None:
@@ -184,7 +186,8 @@ class OrderRepository(BaseRepository[OrderInfo]):
                     "shipping_cost": Decimal("0.00"),
                 }
                 emp_acc[key] = bucket
-            bucket["order_count"] += 1
+            if src_order_id is None and src_return_id is None:
+                bucket["order_count"] += 1
             bucket["gross_amount"] += Decimal(pay_amt or Decimal("0.00"))
             bucket["refund_amount"] += refund_by_order.get(int(oid), Decimal("0.00"))
             bucket["cost_amount"] += cogs_by_order.get(int(oid), Decimal("0.00"))

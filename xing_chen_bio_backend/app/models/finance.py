@@ -28,6 +28,7 @@ class OrderPayment(BaseModel, TimestampMixin):
         Index("idx_pay_company_order", "order_id"),
         Index("idx_pay_company_time", "pay_time"),
         Index("idx_pay_settle_batch", "settle_batch_no"),
+        Index("idx_op_order_status", "order_id", "status"),
     )
 
     pay_no: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -65,6 +66,8 @@ class Refund(BaseModel, TimestampMixin):
         Index("idx_refund_company_return", "return_id"),
         Index("idx_refund_company_time", "refund_time"),
         Index("idx_refund_kind", "refund_kind"),
+        Index("idx_refund_order_status", "order_id", "status"),
+        Index("idx_refund_status_time", "status", "refund_time"),
     )
 
     refund_no: Mapped[str] = mapped_column(String(32), nullable=False)

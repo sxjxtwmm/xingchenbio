@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from flask import Blueprint, g
+from flask import Blueprint, g, request
 
 from app.core.context import get_context, get_employee_id
 from app.core.decorators import (
@@ -46,7 +46,6 @@ _CLAIM_VIEW_PERMS = (
     "claim:manage",
     "claim:settle",
     "finance:read",
-    "purchase:read",
 )
 
 
@@ -68,8 +67,20 @@ def create_po():
 @validate_query(PurchaseOrderQuerySchema)
 def list_pos():
     query: PurchaseOrderQuerySchema = g.query
-    items, total = _service.list_purchase_orders(query=query)
-    return paginate(items, total=total, page=query.page, page_size=query.page_size)
+    items, total, summary = _service.list_purchase_orders(query=query)
+    total_pages = (total + query.page_size - 1) // query.page_size if query.page_size > 0 else 0
+    return ok(
+        {
+            "items": items,
+            "summary": summary,
+            "pagination": {
+                "total": total,
+                "page": query.page,
+                "page_size": query.page_size,
+                "total_pages": total_pages,
+            },
+        }
+    )
 
 
 @bp.get("/<int:po_id>")
@@ -211,9 +222,15 @@ def close_purchase_return(return_id: int):
 @bp.post("/returns/<int:return_id>/cancel")
 @require_perm("purchase:return")
 def cancel_purchase_return(return_id: int):
+    body = request.get_json(silent=True)
+    reason = ""
+    if isinstance(body, dict):
+        reason = str(body.get("reason") or "").strip()[:255]
     return ok(
         _return_service.cancel_return(
-            return_id=return_id, operator_id=get_employee_id()
+            return_id=return_id,
+            reason=reason,
+            operator_id=get_employee_id(),
         ),
         message="退货单已取消",
     )

@@ -1,4 +1,8 @@
-"""Scheduled task: pull orders from 1688 / TMALL / DOUYIN shops."""
+"""Scheduled task: pull orders from 1688 / TMALL / DOUYIN shops.
+
+当前为占位任务：仅校验凭证并拉取订单计数，尚未实现订单落库；
+返回结果显式带 persistence_implemented=False，避免被误判为已完成同步。
+"""
 
 from __future__ import annotations
 
@@ -68,11 +72,28 @@ def sync_all_store_orders(lookback_minutes: int = 30) -> dict[str, Any]:
             logger.error("Shop %s sync unavailable: %s", shop.shop_name, exc)
             continue
         pulled += len(orders)
-        logger.info("Shop %s (%s) synced %d orders", shop.shop_name, shop.platform, len(orders))
+        # 占位说明：本任务目前只完成“平台凭证校验 + 拉单计数”，订单落库
+        # （按 platform_order_no 去重 -> 客户/SKU 映射 -> OrderService.create_order）
+        # 尚未实现，不能对外宣称已同步落库。待明确各平台字段映射后单独排期。
+        if orders:
+            logger.warning(
+                "Shop %s (%s) fetched %d orders but order persistence is NOT implemented "
+                "(placeholder task): orders were NOT saved",
+                shop.shop_name,
+                shop.platform,
+                len(orders),
+            )
 
+    if pulled:
+        logger.warning(
+            "sync_all_store_orders is a placeholder: %d pulled orders were discarded (not persisted)",
+            pulled,
+        )
     return {
         "shops_checked": len(shops),
         "orders_pulled": pulled,
+        "orders_persisted": 0,
+        "persistence_implemented": False,
         "skipped_unconfigured": skipped_shops,
         "failed": failed_shops,
     }

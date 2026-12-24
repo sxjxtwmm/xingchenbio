@@ -1,0 +1,20 @@
+# Local secrets & runtime artifacts — never bake into production image
+.env
+.env.*
+!.env.example
+!.env.prod.example
+instance/
+logs/
+*.db
+*.sqlite*
+
+# Dev / test / VCS caches
+.git/
+.gitignore
+.venv/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+tests/
+.DS_Store

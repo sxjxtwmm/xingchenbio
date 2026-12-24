@@ -13,6 +13,7 @@ from app.core.decorators import (
     validate_body,
     validate_query,
 )
+from app.core.permissions import SUPPLIER_SOURCE_VIEW_PERMS
 from app.core.response import ok, paginate
 from app.utils.date_util import parse_iso_date, validate_date_range
 from app.schemas.customer import (
@@ -158,7 +159,7 @@ def list_follow_ups():
 def get_follow_up_summary():
     start_d = parse_iso_date(request.args.get("start_date"), "start_date")
     end_d = parse_iso_date(request.args.get("end_date"), "end_date")
-    validate_date_range(start_d, end_d)
+    validate_date_range(start_d, end_d, max_days=366)
     shop_id = request.args.get("shop_id", type=int)
     data = _service.get_follow_up_summary(
         start_date=start_d,
@@ -288,14 +289,7 @@ def create_supplier():
 
 
 @bp.get("/suppliers")
-@require_any_perm(
-    "supplier:read",
-    "supplier:write",
-    "purchase:read",
-    "purchase:write",
-    "inventory:write",
-    "fulfillment:ship",
-)
+@require_any_perm(*SUPPLIER_SOURCE_VIEW_PERMS)
 @validate_query(SupplierQuerySchema)
 def list_suppliers():
     query: SupplierQuerySchema = g.query
@@ -304,14 +298,7 @@ def list_suppliers():
 
 
 @bp.get("/suppliers/<int:supplier_id>")
-@require_any_perm(
-    "supplier:read",
-    "supplier:write",
-    "purchase:read",
-    "purchase:write",
-    "inventory:write",
-    "fulfillment:ship",
-)
+@require_any_perm(*SUPPLIER_SOURCE_VIEW_PERMS)
 def get_supplier(supplier_id: int):
     return ok(_service.get_supplier_detail(supplier_id=supplier_id))
 
@@ -346,14 +333,7 @@ def add_supplier_contact(supplier_id: int):
 
 
 @bp.get("/suppliers/<int:supplier_id>/contacts")
-@require_any_perm(
-    "supplier:read",
-    "supplier:write",
-    "purchase:read",
-    "purchase:write",
-    "inventory:write",
-    "fulfillment:ship",
-)
+@require_any_perm(*SUPPLIER_SOURCE_VIEW_PERMS)
 def list_supplier_contacts(supplier_id: int):
     data = _service.list_contacts(
         rel_type=ContactRelType.SUPPLIER,

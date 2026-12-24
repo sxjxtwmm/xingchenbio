@@ -29,6 +29,8 @@ def sync_customer_order_counts() -> int:
                     OrderInfo.deleted_at == DELETED_AT_ZERO,
                     OrderInfo.is_exclude_stat == 0,
                     OrderInfo.order_status != OrderStatus.CANCELLED.value,
+                    OrderInfo.source_order_id.is_(None),
+                    OrderInfo.source_return_id.is_(None),
                 )
             )
             or 0

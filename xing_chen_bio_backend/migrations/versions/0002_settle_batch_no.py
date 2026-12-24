@@ -26,18 +26,24 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "order_payment",
-        sa.Column(
-            "settle_batch_no",
-            sa.String(length=64),
-            nullable=True,
-            comment="核销批次号/原始收款流水号；一次月结核销分摊多行时共享",
-        ),
-    )
-    op.create_index(
-        "idx_pay_settle_batch", "order_payment", ["settle_batch_no"], unique=False
-    )
+    bind = op.get_bind()
+    insp = sa.inspect(bind)
+    cols = {c["name"] for c in insp.get_columns("order_payment")}
+    if "settle_batch_no" not in cols:
+        op.add_column(
+            "order_payment",
+            sa.Column(
+                "settle_batch_no",
+                sa.String(length=64),
+                nullable=True,
+                comment="核销批次号/原始收款流水号；一次月结核销分摊多行时共享",
+            ),
+        )
+    indexes = {i["name"] for i in insp.get_indexes("order_payment")}
+    if "idx_pay_settle_batch" not in indexes:
+        op.create_index(
+            "idx_pay_settle_batch", "order_payment", ["settle_batch_no"], unique=False
+        )
 
 
 def downgrade() -> None:

@@ -4,7 +4,7 @@
 --
 -- 本文件由 scripts/dump_mysql_schema.py 依据 app/models 当前 ORM 自动生成，
 -- 请勿手工修改；表/字段含义以模型定义与 docstring 为准。
--- 生成时间：2026-12-23 18:11:34
+-- 生成时间：2026-12-23 21:57:51
 --
 -- 软删除约定：deleted_at NOT NULL DEFAULT '1970-01-01 00:00:00'
 -- （deleted_at = 哨兵时间表示未删除）。
@@ -102,8 +102,8 @@ CREATE TABLE auth_user_role (
 	PRIMARY KEY (id), 
 	CONSTRAINT uk_auth_user_role UNIQUE (user_id, role_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX ix_auth_user_role_user_id ON auth_user_role (user_id);
 CREATE INDEX ix_auth_user_role_role_id ON auth_user_role (role_id);
+CREATE INDEX ix_auth_user_role_user_id ON auth_user_role (user_id);
 
 DROP TABLE IF EXISTS `brush_order_cost`;
 CREATE TABLE brush_order_cost (
@@ -167,8 +167,8 @@ CREATE TABLE customer (
 	deleted_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00', 
 	PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_customer_company_pool_shop ON customer (is_public_pool, owner_shop_id);
 CREATE INDEX idx_customer_company_phone ON customer (phone);
+CREATE INDEX idx_customer_company_pool_shop ON customer (is_public_pool, owner_shop_id);
 CREATE INDEX idx_customer_company_taxno ON customer (credit_code);
 
 DROP TABLE IF EXISTS `customer_follow_up`;
@@ -187,10 +187,10 @@ CREATE TABLE customer_follow_up (
 	deleted_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00', 
 	PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_cfu_company_next ON customer_follow_up (next_follow_at);
 CREATE INDEX idx_cfu_company_customer_time ON customer_follow_up (customer_id, created_at);
-CREATE INDEX idx_cfu_company_shop_time ON customer_follow_up (shop_id, created_at);
 CREATE INDEX idx_cfu_company_emp_time ON customer_follow_up (employee_id, created_at);
+CREATE INDEX idx_cfu_company_next ON customer_follow_up (next_follow_at);
+CREATE INDEX idx_cfu_company_shop_time ON customer_follow_up (shop_id, created_at);
 
 DROP TABLE IF EXISTS `customer_shop_rel`;
 CREATE TABLE customer_shop_rel (
@@ -218,8 +218,8 @@ CREATE TABLE delivery_item (
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_di_company_item ON delivery_item (order_item_id);
 CREATE INDEX idx_di_company_delivery ON delivery_item (delivery_id);
+CREATE INDEX idx_di_company_item ON delivery_item (order_item_id);
 CREATE INDEX idx_di_company_warehouse_delivery ON delivery_item (warehouse_id, delivery_id);
 
 DROP TABLE IF EXISTS `delivery_note`;
@@ -244,8 +244,8 @@ CREATE TABLE delivery_note (
 	PRIMARY KEY (id), 
 	CONSTRAINT uk_dn_company_no UNIQUE (delivery_no, deleted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_dn_company_supplier_status ON delivery_note (supplier_id, status);
 CREATE INDEX idx_dn_company_order ON delivery_note (order_id);
+CREATE INDEX idx_dn_company_supplier_status ON delivery_note (supplier_id, status);
 CREATE INDEX idx_dn_company_tracking ON delivery_note (tracking_no);
 CREATE INDEX idx_dn_company_warehouse_status ON delivery_note (warehouse_id, status);
 
@@ -263,8 +263,8 @@ CREATE TABLE employee (
 	deleted_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00', 
 	PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_emp_company_status ON employee (status);
 CREATE INDEX idx_emp_company_phone ON employee (phone);
+CREATE INDEX idx_emp_company_status ON employee (status);
 
 DROP TABLE IF EXISTS `employee_shop_charge`;
 CREATE TABLE employee_shop_charge (
@@ -337,11 +337,11 @@ CREATE TABLE inventory_batch (
 	CONSTRAINT uk_batch_unique UNIQUE (warehouse_id, sku_id, batch_no, deleted_at), 
 	CONSTRAINT chk_batch_qty CHECK (stock_qty >= 0 AND available_qty >= 0 AND locked_qty >= 0 AND stock_qty = available_qty + locked_qty)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_batch_company_sku ON inventory_batch (sku_id);
-CREATE INDEX idx_batch_fefo ON inventory_batch (warehouse_id, sku_id, expire_date);
 CREATE INDEX idx_batch_company_expire ON inventory_batch (expire_date);
-CREATE INDEX idx_batch_company_supplier ON inventory_batch (supplier_id);
 CREATE INDEX idx_batch_company_po ON inventory_batch (purchase_order_id);
+CREATE INDEX idx_batch_company_sku ON inventory_batch (sku_id);
+CREATE INDEX idx_batch_company_supplier ON inventory_batch (supplier_id);
+CREATE INDEX idx_batch_fefo ON inventory_batch (warehouse_id, sku_id, expire_date);
 
 DROP TABLE IF EXISTS `inventory_log`;
 CREATE TABLE inventory_log (
@@ -361,10 +361,10 @@ CREATE TABLE inventory_log (
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_log_company_sku ON inventory_log (sku_id);
 CREATE INDEX idx_log_company_batch ON inventory_log (batch_id);
-CREATE INDEX idx_log_company_wh_sku_time ON inventory_log (warehouse_id, sku_id, created_at);
 CREATE INDEX idx_log_company_ref ON inventory_log (ref_type, ref_id);
+CREATE INDEX idx_log_company_sku ON inventory_log (sku_id);
+CREATE INDEX idx_log_company_wh_sku_time ON inventory_log (warehouse_id, sku_id, created_at);
 
 DROP TABLE IF EXISTS `legal_entity`;
 CREATE TABLE legal_entity (
@@ -388,8 +388,8 @@ CREATE TABLE legal_entity (
 	deleted_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00', 
 	PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_entity_company_taxno ON legal_entity (tax_no);
 CREATE INDEX idx_entity_company_status ON legal_entity (status);
+CREATE INDEX idx_entity_company_taxno ON legal_entity (tax_no);
 CREATE INDEX idx_entity_company_taxpayer ON legal_entity (taxpayer_type);
 
 DROP TABLE IF EXISTS `monthly_statement`;
@@ -415,9 +415,9 @@ CREATE TABLE monthly_statement (
 	PRIMARY KEY (id), 
 	CONSTRAINT uk_ms_company_no UNIQUE (statement_no, deleted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE INDEX idx_ms_company_customer_period ON monthly_statement (customer_id, period);
 CREATE INDEX idx_ms_company_status_due ON monthly_statement (status, due_date);
 CREATE INDEX ix_monthly_statement_customer_id ON monthly_statement (customer_id);
-CREATE INDEX idx_ms_company_customer_period ON monthly_statement (customer_id, period);
 
 DROP TABLE IF EXISTS `order_info`;
 CREATE TABLE order_info (
@@ -453,14 +453,15 @@ CREATE TABLE order_info (
 	PRIMARY KEY (id), 
 	CONSTRAINT uk_order_company_no UNIQUE (order_no, deleted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_order_company_shop_status ON order_info (shop_id, order_status);
+CREATE INDEX idx_order_company_ctime ON order_info (created_at);
+CREATE INDEX idx_order_company_customer ON order_info (customer_id);
 CREATE INDEX idx_order_company_employee ON order_info (employee_id);
 CREATE INDEX idx_order_company_platformno ON order_info (platform_order_no);
+CREATE INDEX idx_order_company_shop_status ON order_info (shop_id, order_status);
+CREATE INDEX idx_order_settle_stmt_created ON order_info (settlement_type, statement_id, created_at);
 CREATE INDEX idx_order_source_order ON order_info (source_order_id);
-CREATE INDEX idx_order_company_customer ON order_info (customer_id);
-CREATE INDEX idx_order_company_ctime ON order_info (created_at);
-CREATE INDEX ix_order_info_statement_id ON order_info (statement_id);
 CREATE INDEX idx_order_source_return ON order_info (source_return_id);
+CREATE INDEX ix_order_info_statement_id ON order_info (statement_id);
 
 DROP TABLE IF EXISTS `order_item`;
 CREATE TABLE order_item (
@@ -482,6 +483,7 @@ CREATE TABLE order_item (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE INDEX idx_oi_company_order ON order_item (order_id);
 CREATE INDEX idx_oi_company_sku ON order_item (sku_id);
+CREATE INDEX idx_oi_line_type_deleted ON order_item (line_type, deleted_at);
 
 DROP TABLE IF EXISTS `order_item_batch`;
 CREATE TABLE order_item_batch (
@@ -518,9 +520,10 @@ CREATE TABLE order_payment (
 	CONSTRAINT uk_pay_company_no UNIQUE (pay_no), 
 	CONSTRAINT uk_pay_company_third UNIQUE (third_party_no)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE INDEX idx_op_order_status ON order_payment (order_id, status);
 CREATE INDEX idx_pay_company_order ON order_payment (order_id);
-CREATE INDEX idx_pay_settle_batch ON order_payment (settle_batch_no);
 CREATE INDEX idx_pay_company_time ON order_payment (pay_time);
+CREATE INDEX idx_pay_settle_batch ON order_payment (settle_batch_no);
 
 DROP TABLE IF EXISTS `product`;
 CREATE TABLE product (
@@ -591,8 +594,8 @@ CREATE TABLE purchase_order (
 	CONSTRAINT uk_po_company_purchaseno UNIQUE (purchase_no, deleted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE INDEX idx_po_company_employee ON purchase_order (employee_id);
-CREATE INDEX idx_po_company_supplier ON purchase_order (supplier_id);
 CREATE INDEX idx_po_company_status_ctime ON purchase_order (status, created_at);
+CREATE INDEX idx_po_company_supplier ON purchase_order (supplier_id);
 
 DROP TABLE IF EXISTS `purchase_order_item`;
 CREATE TABLE purchase_order_item (
@@ -631,9 +634,9 @@ CREATE TABLE purchase_return_item (
 	deleted_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00', 
 	PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE INDEX idx_pri_batch ON purchase_return_item (batch_id);
 CREATE INDEX idx_pri_return ON purchase_return_item (return_id);
 CREATE INDEX idx_pri_sku ON purchase_return_item (sku_id);
-CREATE INDEX idx_pri_batch ON purchase_return_item (batch_id);
 
 DROP TABLE IF EXISTS `purchase_return_order`;
 CREATE TABLE purchase_return_order (
@@ -665,9 +668,9 @@ CREATE TABLE purchase_return_order (
 	PRIMARY KEY (id), 
 	CONSTRAINT uk_pro_return_no UNIQUE (return_no, deleted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_pro_supplier ON purchase_return_order (supplier_id);
 CREATE INDEX idx_pro_po ON purchase_return_order (purchase_order_id);
 CREATE INDEX idx_pro_status_ctime ON purchase_return_order (status, created_at);
+CREATE INDEX idx_pro_supplier ON purchase_return_order (supplier_id);
 
 DROP TABLE IF EXISTS `refund`;
 CREATE TABLE refund (
@@ -678,7 +681,7 @@ CREATE TABLE refund (
 	refund_method VARCHAR(20), 
 	refund_time DATETIME, 
 	status VARCHAR(20), 
-	refund_kind VARCHAR(32) NOT NULL DEFAULT 'OTHER', 
+	refund_kind VARCHAR(32) NOT NULL COMMENT '退款性质：RETURN_GOODS/REFUND_ONLY_QTY/PRICE_DIFF/COMPENSATION/OTHER' DEFAULT 'OTHER', 
 	third_party_no VARCHAR(64), 
 	remark VARCHAR(255), 
 	reviewed_by BIGINT UNSIGNED, 
@@ -691,10 +694,12 @@ CREATE TABLE refund (
 	CONSTRAINT uk_refund_company_no UNIQUE (refund_no), 
 	CONSTRAINT uk_refund_company_third UNIQUE (third_party_no)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_refund_company_time ON refund (refund_time);
 CREATE INDEX idx_refund_company_order ON refund (order_id);
 CREATE INDEX idx_refund_company_return ON refund (return_id);
+CREATE INDEX idx_refund_company_time ON refund (refund_time);
 CREATE INDEX idx_refund_kind ON refund (refund_kind);
+CREATE INDEX idx_refund_order_status ON refund (order_id, status);
+CREATE INDEX idx_refund_status_time ON refund (status, refund_time);
 
 DROP TABLE IF EXISTS `sales_return_disposition`;
 CREATE TABLE sales_return_disposition (
@@ -713,9 +718,10 @@ CREATE TABLE sales_return_disposition (
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE INDEX idx_srd_batch ON sales_return_disposition (batch_id);
+CREATE INDEX idx_srd_oi_quality ON sales_return_disposition (order_item_id, quality_status);
 CREATE INDEX idx_srd_return ON sales_return_disposition (return_id);
 CREATE INDEX idx_srd_return_item ON sales_return_disposition (return_item_id);
-CREATE INDEX idx_srd_batch ON sales_return_disposition (batch_id);
 
 DROP TABLE IF EXISTS `sales_return_item`;
 CREATE TABLE sales_return_item (
@@ -732,10 +738,10 @@ CREATE TABLE sales_return_item (
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_sri_company_warehouse_return ON sales_return_item (warehouse_id, return_id);
+CREATE INDEX idx_sri_company_batch ON sales_return_item (batch_id);
 CREATE INDEX idx_sri_company_item ON sales_return_item (order_item_id);
 CREATE INDEX idx_sri_company_return ON sales_return_item (return_id);
-CREATE INDEX idx_sri_company_batch ON sales_return_item (batch_id);
+CREATE INDEX idx_sri_company_warehouse_return ON sales_return_item (warehouse_id, return_id);
 
 DROP TABLE IF EXISTS `sales_return_note`;
 CREATE TABLE sales_return_note (
@@ -756,10 +762,10 @@ CREATE TABLE sales_return_note (
 	PRIMARY KEY (id), 
 	CONSTRAINT uk_srn_company_no UNIQUE (return_no, deleted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_return_company_shop_status ON sales_return_note (shop_id, status);
-CREATE INDEX idx_return_company_order ON sales_return_note (order_id);
-CREATE INDEX idx_return_company_warehouse_status ON sales_return_note (warehouse_id, status);
 CREATE INDEX idx_return_company_customer ON sales_return_note (customer_id);
+CREATE INDEX idx_return_company_order ON sales_return_note (order_id);
+CREATE INDEX idx_return_company_shop_status ON sales_return_note (shop_id, status);
+CREATE INDEX idx_return_company_warehouse_status ON sales_return_note (warehouse_id, status);
 
 DROP TABLE IF EXISTS `sample_item`;
 CREATE TABLE sample_item (
@@ -774,8 +780,8 @@ CREATE TABLE sample_item (
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_si_company_sku ON sample_item (sku_id);
 CREATE INDEX idx_si_company_order ON sample_item (sample_order_id);
+CREATE INDEX idx_si_company_sku ON sample_item (sku_id);
 
 DROP TABLE IF EXISTS `sample_order`;
 CREATE TABLE sample_order (
@@ -800,11 +806,11 @@ CREATE TABLE sample_order (
 	PRIMARY KEY (id), 
 	CONSTRAINT uk_so_company_no UNIQUE (sample_no, deleted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_sample_company_warehouse ON sample_order (warehouse_id);
-CREATE INDEX idx_sample_company_tracking ON sample_order (tracking_no);
-CREATE INDEX idx_sample_company_shop_status ON sample_order (shop_id, status);
-CREATE INDEX idx_sample_company_employee ON sample_order (employee_id);
 CREATE INDEX idx_sample_company_customer ON sample_order (customer_id);
+CREATE INDEX idx_sample_company_employee ON sample_order (employee_id);
+CREATE INDEX idx_sample_company_shop_status ON sample_order (shop_id, status);
+CREATE INDEX idx_sample_company_tracking ON sample_order (tracking_no);
+CREATE INDEX idx_sample_company_warehouse ON sample_order (warehouse_id);
 
 DROP TABLE IF EXISTS `shop`;
 CREATE TABLE shop (
@@ -842,8 +848,8 @@ CREATE TABLE supplier (
 	PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE INDEX idx_supplier_company_code ON supplier (supplier_code);
-CREATE INDEX idx_supplier_company_taxno ON supplier (credit_code);
 CREATE INDEX idx_supplier_company_status ON supplier (status);
+CREATE INDEX idx_supplier_company_taxno ON supplier (credit_code);
 
 DROP TABLE IF EXISTS `supplier_claim`;
 CREATE TABLE supplier_claim (
@@ -866,9 +872,9 @@ CREATE TABLE supplier_claim (
 	PRIMARY KEY (id), 
 	CONSTRAINT uk_sc_claim_no UNIQUE (claim_no, deleted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_sc_supplier_status ON supplier_claim (supplier_id, status);
 CREATE INDEX idx_sc_po ON supplier_claim (purchase_order_id);
 CREATE INDEX idx_sc_return ON supplier_claim (purchase_return_id);
+CREATE INDEX idx_sc_supplier_status ON supplier_claim (supplier_id, status);
 
 DROP TABLE IF EXISTS `supplier_claim_settlement`;
 CREATE TABLE supplier_claim_settlement (
@@ -904,8 +910,8 @@ CREATE TABLE supplier_quote (
 	PRIMARY KEY (id), 
 	CONSTRAINT uk_quote_company_no UNIQUE (quote_no, deleted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE INDEX idx_quote_company_supplier_sku ON supplier_quote (supplier_id, sku_id);
 CREATE INDEX idx_quote_company_sku_valid ON supplier_quote (sku_id, status, valid_start_date, valid_end_date);
+CREATE INDEX idx_quote_company_supplier_sku ON supplier_quote (supplier_id, sku_id);
 
 DROP TABLE IF EXISTS `sys_dict`;
 CREATE TABLE sys_dict (

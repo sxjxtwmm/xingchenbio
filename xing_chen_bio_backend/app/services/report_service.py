@@ -6,7 +6,7 @@ from datetime import date, datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 
 from app.core.constants import (
     CREDIT_MEMO_METHOD,
@@ -26,7 +26,14 @@ from app.core.context import RequestContext
 from app.core.exceptions import NotFoundError
 from app.extensions import db
 from app.models.finance import OrderPayment, Refund
-from app.models.fulfillment import DeliveryItem, DeliveryNote, SalesReturnItem, SalesReturnNote, SampleOrder
+from app.models.fulfillment import (
+    DeliveryItem,
+    DeliveryNote,
+    SalesReturnDisposition,
+    SalesReturnItem,
+    SalesReturnNote,
+    SampleOrder,
+)
 from app.models.inventory import InventoryBatch, InventoryLog
 from app.models.order import BrushOrderCost, OrderInfo, OrderItem, OrderItemBatch
 from app.models.org import LegalEntity, Shop
@@ -248,6 +255,75 @@ def compute_order_net_cogs_map(
             else:
                 dropship_cost_by_oi[int(oi_id)] = Decimal(weighted_cost)
 
+    oi_meta: dict[int, dict[str, Any]] = {
+        int(r[0]): {
+            "unit": r[3],
+            "snap_cost": Decimal(r[4] or Decimal("0.0000")),
+            "base_unit": r[5],
+            "aux_unit": r[6],
+            "unit_conv": r[7],
+        }
+        for r in item_rows
+    }
+
+    def _ret_base_unit_cost(
+        oi_i: int, batch_id: Any, batch_price: Any
+    ) -> Decimal:
+        """退货良品回库单位成本（按库存基准单位）：优先实发批次成本，其次批次采购价/代发成本/快照。"""
+        if batch_id is not None:
+            key = (oi_i, int(batch_id))
+            if key in shipped_batch_cost_map:
+                return shipped_batch_cost_map[key]
+            return Decimal(batch_price or Decimal("0.0000"))
+        if oi_i in dropship_cost_by_oi:
+            return dropship_cost_by_oi[oi_i]
+        meta = oi_meta.get(oi_i)
+        if meta is None:
+            return Decimal("0.0000")
+        # OrderItem.cost_price_snapshot 存的本就是库存基准单位(base_unit)成本，
+        # stock_qty 也已是基准单位数量，直接返回快照即可，切勿再除以 scale。
+        return meta["snap_cost"]
+
+    # 3a. 优先按质检处置明细（sales_return_disposition）中 GOOD_RESTOCK 的 stock_qty 汇总：
+    #     同一退货行按数量拆分为 良品/隔离/报废 后，SalesReturnItem.quality_status 只保留最差状态，
+    #     actual_qty 又包含全部处置数量，只在行级判断会把部分良品回库整行漏算。
+    disp_stmt = (
+        select(
+            SalesReturnNote.order_id,
+            SalesReturnDisposition.order_item_id,
+            SalesReturnDisposition.batch_id,
+            SalesReturnDisposition.stock_qty,
+            SalesReturnDisposition.quality_status,
+            InventoryBatch.purchase_price,
+        )
+        .join(SalesReturnNote, SalesReturnNote.id == SalesReturnDisposition.return_id)
+        .join(SalesReturnItem, SalesReturnItem.id == SalesReturnDisposition.return_item_id)
+        .outerjoin(InventoryBatch, InventoryBatch.id == SalesReturnDisposition.batch_id)
+        .where(
+            SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+            SalesReturnNote.order_id.in_(order_ids_subq)
+            if order_ids_subq is not None
+            else SalesReturnNote.order_id.in_(order_ids or []),
+            SalesReturnNote.status.in_([ReturnStatus.STORED.value, ReturnStatus.REFUNDED.value]),
+            or_(
+                SalesReturnItem.return_type == ReturnType.RETURN_AND_REFUND.value,
+                SalesReturnItem.return_type.is_(None),
+            ),
+        )
+    )
+    returned_by_order: dict[int, Decimal] = {}
+    for oid, oi_id, batch_id, stock_qty, q_status, batch_price in db.session.execute(disp_stmt).all():
+        if int(q_status or 0) != int(QualityStatus.GOOD_RESTOCK.value):
+            continue
+        sq = Decimal(stock_qty or Decimal("0"))
+        if sq <= Decimal("0"):
+            continue
+        unit_ret_cost = _ret_base_unit_cost(int(oi_id), batch_id, batch_price)
+        returned_by_order[int(oid)] = (
+            returned_by_order.get(int(oid), Decimal("0.0000")) + sq * unit_ret_cost
+        )
+
+    # 3b. 历史/整行退货无 disposition 记录时，回退到行级 quality_status==GOOD_RESTOCK。
     ret_rows = db.session.execute(
         select(
             SalesReturnNote.order_id,
@@ -277,10 +353,14 @@ def compute_order_net_cogs_map(
                 SalesReturnItem.return_type.is_(None),
             ),
             SalesReturnItem.quality_status == QualityStatus.GOOD_RESTOCK.value,
+            ~exists(
+                select(SalesReturnDisposition.id).where(
+                    SalesReturnDisposition.return_item_id == SalesReturnItem.id
+                )
+            ),
         )
     ).all()
 
-    returned_by_order: dict[int, Decimal] = {}
     for oid, oi_id, ret_qty, actual_qty, batch_id, batch_price, item_unit, snap_cost, base_unit, aux_unit, unit_conv in ret_rows:
         if batch_id is not None and actual_qty is not None and Decimal(actual_qty) > Decimal("0"):
             unit_ret_cost = shipped_batch_cost_map.get(
@@ -453,11 +533,42 @@ class ReportService:
             .outerjoin(Customer, Customer.id == OrderInfo.customer_id)
             .where(*filters)
             .order_by(OrderInfo.created_at.desc(), OrderItem.id.desc())
-            .limit(limit + 1)
         )
-        rows = db.session.execute(stmt).mappings().all()
-        truncated = len(rows) > limit
-        rows = rows[:limit]
+        # 汇总（总额/分类/SKU）必须覆盖全部匹配行，不能先按明细 limit 截断，
+        # 否则明细超过上限时顶部与分组合计会静默偏小。逐批读取避免把整段历史明细
+        # 同时放进 Python 内存；limit 只作用于返回的 items。
+        # 已发货赠品优先采用实际出库批次成本（与仪表盘 COGS 同口径）；未发货部分取成本快照。
+        gift_oi_ids_stmt = (
+            select(OrderItem.id)
+            .join(OrderInfo, OrderInfo.id == OrderItem.order_id)
+            .where(*filters)
+        )
+        shipped_batch_cost_map: dict[int, tuple[Decimal, Decimal]] = {}
+        for oi_id, s_qty, s_cost in db.session.execute(
+            select(
+                OrderItemBatch.order_item_id,
+                func.coalesce(func.sum(OrderItemBatch.quantity), Decimal("0.0000")),
+                func.coalesce(
+                    func.sum(OrderItemBatch.quantity * OrderItemBatch.cost_price),
+                    Decimal("0.0000"),
+                ),
+            )
+            .outerjoin(DeliveryItem, DeliveryItem.id == OrderItemBatch.delivery_item_id)
+            .outerjoin(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
+            .where(
+                OrderItemBatch.order_item_id.in_(gift_oi_ids_stmt),
+                DeliveryItem.id.is_(None) | (DeliveryNote.deleted_at == DELETED_AT_ZERO),
+            )
+            .group_by(OrderItemBatch.order_item_id)
+        ).all():
+            shipped_batch_cost_map[int(oi_id)] = (
+                Decimal(s_qty or Decimal("0")),
+                Decimal(s_cost or Decimal("0")),
+            )
+
+        rows = db.session.execute(
+            stmt.execution_options(yield_per=1000, stream_results=True)
+        ).mappings()
 
         type_totals: dict[str, dict[str, Any]] = {
             t.value: {"line_type": t.value, "line_count": 0, "cost_amount": Decimal("0.00")}
@@ -466,8 +577,11 @@ class ReportService:
         sku_groups: dict[tuple[str, int], dict[str, Any]] = {}
         items: list[dict[str, Any]] = []
         total_cost = Decimal("0.00")
+        line_count = 0
 
         for r in rows:
+            row_index = line_count
+            line_count += 1
             qty = Decimal(r["quantity"] or Decimal("0"))
             cost_snapshot = Decimal(r["cost_price_snapshot"] or Decimal("0"))
             base_unit = r["base_unit"] or ""
@@ -482,9 +596,25 @@ class ReportService:
             unit_cost = (cost_snapshot * scale).quantize(
                 Decimal("0.0001"), rounding=ROUND_HALF_UP
             )
-            cost_amount = (base_qty * cost_snapshot).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP
+            shipped_qty_b, shipped_cost_total = shipped_batch_cost_map.get(
+                int(r["order_item_id"]), (Decimal("0"), Decimal("0"))
             )
+            if shipped_qty_b > Decimal("0") and shipped_cost_total > Decimal("0"):
+                # 按实发批次加权单位成本核算已发部分，未发尾差仍用快照
+                effective_base = min(shipped_qty_b, base_qty)
+                unshipped_base = max(base_qty - effective_base, Decimal("0"))
+                actual_base_unit_cost = shipped_cost_total / shipped_qty_b
+                cost_amount = (
+                    effective_base * actual_base_unit_cost
+                    + unshipped_base * cost_snapshot
+                ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                unit_cost = (actual_base_unit_cost * scale).quantize(
+                    Decimal("0.0001"), rounding=ROUND_HALF_UP
+                )
+            else:
+                cost_amount = (base_qty * cost_snapshot).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
             lt = str(r["line_type"] or OrderItemType.GIFT.value)
 
             total_cost += cost_amount
@@ -511,6 +641,8 @@ class ReportService:
             grp["base_quantity"] += base_qty
             grp["cost_amount"] += cost_amount
 
+            if row_index >= limit:
+                continue
             items.append(
                 {
                     "order_item_id": int(r["order_item_id"]),
@@ -560,9 +692,9 @@ class ReportService:
 
         return {
             "summary": {
-                "line_count": len(items),
+                "line_count": line_count,
                 "total_cost": str(total_cost.quantize(Decimal("0.01"))),
-                "truncated": truncated,
+                "truncated": line_count > limit,
                 "limit": limit,
                 "by_type": by_type,
             },
@@ -633,6 +765,18 @@ class ReportService:
         ).mappings().one()
 
         has_orders = int(agg["order_count"] or 0) > 0
+        # 有效成交单：售后补发单（关联原销售单或退货单）不计入订单数/活跃/复购/打样转化，
+        # 但 GMV/退款/COGS/运费仍按原口径照常计入。
+        effective_order_filters = order_filters + [
+            OrderInfo.source_order_id.is_(None),
+            OrderInfo.source_return_id.is_(None),
+        ]
+        effective_order_count = int(
+            db.session.scalar(
+                select(func.count(OrderInfo.id)).where(*effective_order_filters)
+            )
+            or 0
+        )
         refund_by_order = (
             {
                 int(oid): Decimal(amt or Decimal("0.00"))
@@ -727,7 +871,7 @@ class ReportService:
                     OrderInfo.customer_id,
                     OrderInfo.pay_amount,
                     OrderInfo.created_at,
-                ).where(*order_filters, OrderInfo.customer_id.is_not(None))
+                ).where(*effective_order_filters, OrderInfo.customer_id.is_not(None))
             ).all()
             if has_orders
             else []
@@ -841,6 +985,8 @@ class ReportService:
                     OrderInfo.shop_id,
                     OrderInfo.pay_amount,
                     OrderInfo.shipping_cost,
+                    OrderInfo.source_order_id,
+                    OrderInfo.source_return_id,
                     Shop.entity_id,
                     LegalEntity.entity_name,
                     LegalEntity.taxpayer_type,
@@ -854,7 +1000,7 @@ class ReportService:
         )
 
         ent_acc: dict[tuple[int | None, str, str], dict[str, Any]] = {}
-        for oid, sid, pay_amt, ship_amt, ent_id, ent_name, tp_type in order_ent_rows:
+        for oid, sid, pay_amt, ship_amt, src_order_id, src_return_id, ent_id, ent_name, tp_type in order_ent_rows:
             key = (
                 int(ent_id) if ent_id is not None else None,
                 str(ent_name or "未绑定主体"),
@@ -876,7 +1022,8 @@ class ReportService:
                 ent_acc[key] = bucket
             if sid is not None:
                 bucket["shops"].add(int(sid))
-            bucket["order_count"] += 1
+            if src_order_id is None and src_return_id is None:
+                bucket["order_count"] += 1
             bucket["gmv"] += Decimal(pay_amt or Decimal("0.00"))
             bucket["refund_amount"] += refund_by_order.get(int(oid), Decimal("0.00"))
             bucket["cogs"] += order_cogs_map.get(int(oid), Decimal("0.00"))
@@ -908,7 +1055,7 @@ class ReportService:
         entity_breakdown.sort(key=lambda r: (r["net_sales"], r["gmv"]), reverse=True)
 
         return {
-            "order_count": int(agg["order_count"]),
+            "order_count": effective_order_count,
             "gmv": gmv,
             "refund_amount": refunded_dec,
             "net_sales": net_sales,
@@ -1067,7 +1214,47 @@ class ReportService:
         refund_only_settled_by_oi: dict[int, Decimal] = {}
         good_ret_cost_by_oi: dict[int, Decimal] = {}
         row_by_oi = {int(r["order_item_id"]): r for r in rows}
-        for oi_id, r_type, q_status, ret_qty, actual_qty, batch_id, batch_price in db.session.execute(
+
+        # 2a. 优先按质检处置明细的良品回库 stock_qty 计成本（与 dashboard COGS 同口径）；
+        #     拆行处置后行级 quality_status 只保留最差状态，不能直接用行级字段。
+        disposition_item_ids: set[int] = set()
+        for oi_id, ret_item_id, batch_id, stock_qty, q_status, batch_price in db.session.execute(
+            select(
+                SalesReturnDisposition.order_item_id,
+                SalesReturnDisposition.return_item_id,
+                SalesReturnDisposition.batch_id,
+                SalesReturnDisposition.stock_qty,
+                SalesReturnDisposition.quality_status,
+                InventoryBatch.purchase_price,
+            )
+            .join(SalesReturnNote, SalesReturnNote.id == SalesReturnDisposition.return_id)
+            .outerjoin(InventoryBatch, InventoryBatch.id == SalesReturnDisposition.batch_id)
+            .where(
+                SalesReturnDisposition.order_item_id.in_(oi_ids),
+                SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+                SalesReturnNote.status.in_([ReturnStatus.STORED.value, ReturnStatus.REFUNDED.value]),
+            )
+        ).all():
+            disposition_item_ids.add(int(ret_item_id))
+            if int(q_status or 0) != int(QualityStatus.GOOD_RESTOCK.value):
+                continue
+            sq = Decimal(stock_qty or Decimal("0"))
+            if sq <= Decimal("0"):
+                continue
+            oi_i = int(oi_id)
+            if batch_id is not None:
+                unit_ret_c = shipped_batch_cost_map.get(
+                    (oi_i, int(batch_id)), Decimal(batch_price or Decimal("0.0000"))
+                )
+            elif oi_i in dropship_cost_by_oi:
+                unit_ret_c = dropship_cost_by_oi[oi_i]
+            else:
+                r_meta = row_by_oi[oi_i]
+                # OrderItem.cost_price_snapshot 已按库存基准单位存储，直接乘 stock_qty 即可。
+                unit_ret_c = Decimal(r_meta["cost_price_snapshot"] or Decimal("0"))
+            good_ret_cost_by_oi[oi_i] = good_ret_cost_by_oi.get(oi_i, Decimal("0.0000")) + sq * unit_ret_c
+
+        for oi_id, r_type, q_status, ret_qty, actual_qty, batch_id, batch_price, ret_item_id in db.session.execute(
             select(
                 SalesReturnItem.order_item_id,
                 SalesReturnItem.return_type,
@@ -1076,13 +1263,30 @@ class ReportService:
                 SalesReturnItem.actual_qty,
                 SalesReturnItem.batch_id,
                 InventoryBatch.purchase_price,
+                SalesReturnItem.id,
             )
             .join(SalesReturnNote, SalesReturnNote.id == SalesReturnItem.return_id)
             .outerjoin(InventoryBatch, InventoryBatch.id == SalesReturnItem.batch_id)
             .where(
                 SalesReturnItem.order_item_id.in_(oi_ids),
                 SalesReturnNote.deleted_at == DELETED_AT_ZERO,
-                SalesReturnNote.status.in_([ReturnStatus.STORED.value, ReturnStatus.REFUNDED.value]),
+                # 仅退款不退货(REFUND_ONLY) 与 COGS 同口径：非驳回即冲减销量（不一定已入库）；
+                # 实物退货仍只在已入库/已退款后扣减，避免在途退货提前拉低销量。
+                or_(
+                    and_(
+                        SalesReturnItem.return_type == ReturnType.REFUND_ONLY.value,
+                        SalesReturnNote.status != ReturnStatus.REJECTED.value,
+                    ),
+                    and_(
+                        or_(
+                            SalesReturnItem.return_type == ReturnType.RETURN_AND_REFUND.value,
+                            SalesReturnItem.return_type.is_(None),
+                        ),
+                        SalesReturnNote.status.in_(
+                            [ReturnStatus.STORED.value, ReturnStatus.REFUNDED.value]
+                        ),
+                    ),
+                ),
             )
         ).all():
             oi_i = int(oi_id)
@@ -1090,6 +1294,9 @@ class ReportService:
             all_ret_qty_by_oi[oi_i] = all_ret_qty_by_oi.get(oi_i, Decimal("0")) + rq
             if int(r_type or 0) == ReturnType.REFUND_ONLY.value:
                 refund_only_settled_by_oi[oi_i] = refund_only_settled_by_oi.get(oi_i, Decimal("0")) + rq
+            elif int(ret_item_id) in disposition_item_ids:
+                # 已按处置台账逐段核算良品成本，历史行级回退跳过防重复
+                continue
             elif int(q_status or 0) == QualityStatus.GOOD_RESTOCK.value:
                 if batch_id is not None and actual_qty is not None and Decimal(actual_qty) > Decimal("0"):
                     unit_ret_c = shipped_batch_cost_map.get(
@@ -1110,6 +1317,33 @@ class ReportService:
                     )
                     ret_c = rq * sc * fb_c
                 good_ret_cost_by_oi[oi_i] = good_ret_cost_by_oi.get(oi_i, Decimal("0.0000")) + ret_c
+
+        # 2b. 无退货单的直退/差价/坏账等订单级 SUCCESS 退款（含 credit_memo 贷项）：
+        #     没有退货明细可扣数量，按订单内各明细含税金额占比分摊冲减 SKU 净销售额，
+        #     否则 SKU 排行净销售额会高于仪表盘（GMV - 全部成功退款）。
+        order_gross_total: dict[int, Decimal] = {}
+        for r in rows:
+            oid_key = int(r["order_id"])
+            order_gross_total[oid_key] = order_gross_total.get(
+                oid_key, Decimal("0")
+            ) + Decimal(r["total_price"] or Decimal("0"))
+        non_return_refund_by_order: dict[int, Decimal] = {}
+        if order_gross_total:
+            for oid_key, amt in db.session.execute(
+                select(
+                    Refund.order_id,
+                    func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00")),
+                )
+                .where(
+                    Refund.order_id.in_(list(order_gross_total.keys())),
+                    Refund.status == RefundStatus.SUCCESS.value,
+                    Refund.return_id.is_(None),
+                )
+                .group_by(Refund.order_id)
+            ).all():
+                amt_dec = Decimal(amt or Decimal("0"))
+                if amt_dec > Decimal("0"):
+                    non_return_refund_by_order[int(oid_key)] = amt_dec
 
         closed_ship_statuses = {OrderStatus.DELIVERED.value, OrderStatus.FINISHED.value}
         sku_acc: dict[int, dict[str, Any]] = {}
@@ -1173,6 +1407,13 @@ class ReportService:
                 if base_qty > Decimal("0")
                 else Decimal("0.00")
             )
+            order_adj = non_return_refund_by_order.get(int(r["order_id"]), Decimal("0"))
+            order_gross = order_gross_total.get(int(r["order_id"]), Decimal("0"))
+            if order_adj > Decimal("0") and order_gross > Decimal("0"):
+                row_adj = (order_adj * gross_sales / order_gross).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                net_sales = max(net_sales - row_adj, Decimal("0.00"))
             bucket["total_qty"] += net_sales_qty
             bucket["sales_amount"] += net_sales
             bucket["cost_amount"] += net_cost
@@ -1215,6 +1456,9 @@ class ReportService:
         ).first()
         if customer is None:
             raise NotFoundError("客户不存在")
+        from app.services.customer_service import CustomerService
+
+        CustomerService._assert_customer_visible(customer=customer, ctx=ctx)
 
         order_stmt = select(OrderInfo).where(
             OrderInfo.customer_id == customer_id,

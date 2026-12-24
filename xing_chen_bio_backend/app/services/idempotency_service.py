@@ -22,6 +22,8 @@ from app.models.base import _now_naive
 
 DEFAULT_AUTO_WINDOW_SECONDS = 30
 _BIZ_SLUG_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+# 与 issue_token 生成格式严格一致：srv-{slug}-{24位hex nonce}-{10位hex mac}
+_SERVER_TOKEN_RE = re.compile(r"^srv-[a-z0-9_-]{1,14}-[0-9a-f]{24}-[0-9a-f]{10}$")
 
 
 def _json_default(obj: Any) -> Any:
@@ -84,6 +86,29 @@ class IdempotencyService:
         }
 
     @classmethod
+    def verify_server_token(
+        cls,
+        *,
+        token: str,
+        user_id: int | None,
+    ) -> bool:
+        """校验服务端签发令牌的 HMAC 是否与当前登录用户绑定。
+
+        仅对符合服务端签发格式（srv-{slug}-{nonce}-{mac}）的令牌做校验；
+        调用方自定义的普通幂等键（如 srv-p1-payment-replay-0001）不在校验范围。
+        """
+        key = (token or "").strip()
+        if not _SERVER_TOKEN_RE.match(key):
+            return True
+        body, mac = key.rsplit("-", 1)
+        expected = hmac.new(
+            cls._signing_secret(),
+            f"{user_id or 0}:{body}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()[:10]
+        return hmac.compare_digest(mac, expected)
+
+    @classmethod
     def resolve_explicit_key(cls, body_key: str | None) -> str:
         """Resolve explicit idempotency key from body or `X-Idempotency-Key` request header."""
         key = (body_key or "").strip()
@@ -91,6 +116,18 @@ class IdempotencyService:
             key = (request.headers.get("X-Idempotency-Key") or "").strip()
         if len(key) > 64:
             raise BusinessError("幂等键(idempotency_key)长度不能超过 64 位")
+        if key and has_request_context():
+            # 服务端签发令牌与用户绑定：防止他人拿到令牌后冒用重放/读取结果。
+            try:
+                from app.core.context import get_context
+
+                current_user_id = get_context().user_id
+            except Exception:  # pragma: no cover - 非标准请求环境不拦截
+                current_user_id = None
+            if not cls.verify_server_token(token=key, user_id=current_user_id):
+                raise BusinessError(
+                    "幂等令牌无效或不属于当前登录用户，请重新调用令牌接口获取"
+                )
         return key
 
     @classmethod
@@ -137,7 +174,16 @@ class IdempotencyService:
                     IdempotencyRecord.idempotency_key == key,
                 )
             )
-            existing_id = int(existing_raw) if existing_raw not in (None, "") else None
+            # biz_id 多数场景是数值主键，但批量入库等场景会存字符串单号
+            # （如 shared_inbound_no）；不能无条件 int()，否则网络重试回放必崩 500。
+            # 数值转 int，非数字原样保留为 str，由需要主键的调用方自行处理。
+            if existing_raw in (None, ""):
+                existing_id = None
+            else:
+                try:
+                    existing_id = int(existing_raw)
+                except (TypeError, ValueError):
+                    existing_id = str(existing_raw)
             return key, existing_id, True
 
         if cls._require_explicit_key():
@@ -227,9 +273,39 @@ class IdempotencyService:
             stored_fp = envelope.get("fp")
             if stored_fp and stored_fp != expected_fingerprint:
                 return None
-        if isinstance(envelope, dict) and "data" in envelope:
-            return envelope.get("data")
+        if isinstance(envelope, dict):
+            # 仅存了指纹（没有响应快照）的记录不能作为可重放缓存返回。
+            return envelope.get("data") if "data" in envelope else None
         return envelope
+
+    @classmethod
+    def fingerprint_matches(
+        cls,
+        *,
+        biz_type: str,
+        effective_key: str,
+        expected_fingerprint: str | None,
+    ) -> bool:
+        """校验显式幂等键重放时的请求指纹。
+
+        - 本次未提供指纹，或历史记录未保存指纹（升级前的旧数据）：放行（True）；
+        - 历史指纹与本次不一致：返回 False，由调用方按 409 同键不同体拦截。
+        """
+        if expected_fingerprint is None:
+            return True
+        rec = cls.get_record(biz_type=biz_type, effective_key=effective_key)
+        if rec is None or not rec.response_json:
+            return True
+        try:
+            envelope = json.loads(rec.response_json)
+        except (TypeError, ValueError):
+            return True
+        if not isinstance(envelope, dict):
+            return True
+        stored_fp = envelope.get("fp")
+        if not stored_fp:
+            return True
+        return stored_fp == expected_fingerprint
 
     @classmethod
     def save_response(
@@ -268,20 +344,32 @@ class IdempotencyService:
         is_explicit: bool = True,
         conflict_label: str = "幂等键",
         response_data: Any | None = None,
+        request_fingerprint: str | None = None,
     ) -> None:
         """Persist explicit or auto-fingerprint idempotency record inside current transaction."""
         key = (effective_key or "").strip()
         if not key:
             return
 
-        response_json: str | None = None
+        # response_json 承载两件事：响应快照（data）与请求指纹（fp）。
+        # 即使业务不缓存整包响应（如创建订单/发货只回查主键），也保存请求指纹，
+        # 供同幂等键不同请求体的重放校验使用，避免把 A 请求结果当 B 请求成功返回。
+        envelope: dict[str, Any] | None = None
         if response_data is not None:
-            response_json = json.dumps(
-                {"data": response_data},
+            envelope = {"data": response_data}
+        if request_fingerprint is not None:
+            envelope = envelope or {}
+            envelope["fp"] = request_fingerprint
+        response_json: str | None = (
+            json.dumps(
+                envelope,
                 default=_json_default,
                 ensure_ascii=False,
                 separators=(",", ":"),
             )
+            if envelope is not None
+            else None
+        )
 
         if not is_explicit:
             # Refresh expired auto-dedup record in place so future identical requests outside window work cleanly

@@ -22,6 +22,7 @@ from app.models.partner import SupplierQuote
 from app.models.product import Product, ProductSku
 from app.models.purchase import PurchaseOrder, PurchaseOrderItem
 from app.utils.date_util import today_business
+from app.utils.query_util import escape_like
 
 
 @dataclass(frozen=True)
@@ -192,17 +193,18 @@ def list_sku_cost_catalog(
             ProductSku.deleted_at == DELETED_AT_ZERO,
             ProductSku.status == 1,
             Product.deleted_at == DELETED_AT_ZERO,
+            Product.status == 1,
         )
         .order_by(ProductSku.id.desc())
         .limit(limit)
     )
     if keyword:
-        like = f"%{keyword}%"
+        like = escape_like(keyword)
         stmt = stmt.where(
-            ProductSku.sku_code.ilike(like)
-            | ProductSku.cas_no.ilike(like)
-            | Product.product_name.ilike(like)
-            | Product.product_alias.ilike(like)
+            ProductSku.sku_code.ilike(like, escape="\\")
+            | ProductSku.cas_no.ilike(like, escape="\\")
+            | Product.product_name.ilike(like, escape="\\")
+            | Product.product_alias.ilike(like, escape="\\")
         )
 
     rows = db.session.execute(stmt).all()

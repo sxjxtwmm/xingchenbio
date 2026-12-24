@@ -16,6 +16,7 @@ from app.extensions import db
 from app.models.auth import Role, UserAccount, UserRole
 from app.models.inventory import InventoryBatch, InventoryLog
 from app.models.org import Employee
+from app.models.purchase import PurchaseOrder, PurchaseOrderItem
 
 
 def _setup_stock(client, headers, *, qty="100.0000", price="100.0000"):
@@ -280,3 +281,67 @@ def test_purchaser_warehouse_cannot_approve_or_settle_but_finance_can(
     assert client.post(
         "/api/v1/purchases/claims/999999/settle", headers=finance, json={}
     ).status_code in (400, 404, 422)
+
+
+def test_return_rejects_purchase_item_from_another_supplier(client, auth_headers, app):
+    wh, supplier_a, sku = _setup_stock(client, auth_headers)
+    supplier_b = client.post(
+        "/api/v1/partners/suppliers",
+        headers=auth_headers,
+        json={"supplier_code": "SUP-PR-2", "supplier_name": "另一家退供供应商"},
+    ).get_json()["data"]
+    inbound = client.post(
+        "/api/v1/inventory/inbound",
+        headers=auth_headers,
+        json={
+            "warehouse_id": wh["id"],
+            "sku_id": sku["id"],
+            "supplier_id": supplier_b["id"],
+            "batch_no": "B-PR-02",
+            "qty": "5.0000",
+            "purchase_price": "80.0000",
+            "expire_date": "2027-12-31",
+        },
+    )
+    assert inbound.status_code in (200, 201), inbound.get_json()
+    batch_b_id = _batch_id(app, "B-PR-02")
+
+    with app.app_context():
+        po = PurchaseOrder(
+            purchase_no="PO-PR-SUP-A",
+            supplier_id=supplier_a["id"],
+            warehouse_id=wh["id"],
+            total_amount=Decimal("100.00"),
+        )
+        db.session.add(po)
+        db.session.flush()
+        purchase_item = PurchaseOrderItem(
+            purchase_id=po.id,
+            sku_id=sku["id"],
+            quantity=Decimal("1.0000"),
+            unit_price=Decimal("100.0000"),
+            total_price=Decimal("100.00"),
+        )
+        db.session.add(purchase_item)
+        db.session.commit()
+        purchase_item_id = purchase_item.id
+
+    response = client.post(
+        "/api/v1/purchases/returns",
+        headers=auth_headers,
+        json={
+            "supplier_id": supplier_b["id"],
+            "warehouse_id": wh["id"],
+            "items": [
+                {
+                    "sku_id": sku["id"],
+                    "batch_id": batch_b_id,
+                    "purchase_item_id": purchase_item_id,
+                    "quantity": "1.0000",
+                    "unit": "kg",
+                }
+            ],
+        },
+    )
+    assert response.status_code == 400, response.get_json()
+    assert "供应商不一致" in response.get_json()["message"]

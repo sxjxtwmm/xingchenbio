@@ -18,7 +18,7 @@ from app.core.constants import (
     InventoryRefType,
     QualityStatus,
 )
-from app.core.exceptions import BusinessError, NotFoundError, StockShortageError
+from app.core.exceptions import BusinessError, ConflictError, NotFoundError, StockShortageError
 from app.extensions import db
 from app.models.inventory import InboundNoSeq, InventoryBatch, InventoryLog
 from app.models.org import Warehouse
@@ -336,6 +336,10 @@ class InventoryService:
         if commit:
             inbound_fingerprint = payload.model_dump(mode="json")
             inbound_fingerprint.pop("idempotency_key", None)
+            inbound_request_fingerprint = IdempotencyService.build_auto_key(
+                biz_type="inventory_manual_inbound",
+                fingerprint_payload=inbound_fingerprint,
+            )
             explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
             idem_key, existing_batch_id, is_explicit_idem = IdempotencyService.check_key(
                 biz_type="inventory_manual_inbound",
@@ -344,6 +348,14 @@ class InventoryService:
                 conflict_label="手工入库",
             )
             if existing_batch_id is not None:
+                if not IdempotencyService.fingerprint_matches(
+                    biz_type="inventory_manual_inbound",
+                    effective_key=idem_key,
+                    expected_fingerprint=inbound_request_fingerprint,
+                ):
+                    raise ConflictError(
+                        f"手工入库幂等键「{idem_key}」已用于另一笔不同请求，已拦截重复提交"
+                    )
                 existing_batch = db.session.get(InventoryBatch, int(existing_batch_id))
                 if existing_batch is not None:
                     replay = existing_batch.to_dict()
@@ -452,6 +464,16 @@ class InventoryService:
                 weight_kg=weight_kg,
             )
 
+        inbound_ref_defaults = {
+            InboundType.CG.value: InventoryRefType.PURCHASE.value,
+            InboundType.TH.value: InventoryRefType.RETURN.value,
+            InboundType.XT.value: InventoryRefType.TRANSFER.value,
+            InboundType.SC.value: InventoryRefType.PRODUCTION.value,
+        }
+        effective_ref_type = (payload.ref_type or "").strip() or inbound_ref_defaults.get(
+            inbound_type_val, InventoryRefType.PURCHASE.value
+        )
+
         log = InventoryLog(
             warehouse_id=payload.warehouse_id,
             batch_id=batch.id,
@@ -461,7 +483,7 @@ class InventoryService:
             after_qty=batch.stock_qty,
             type=InventoryLogType.IN.value,
             inbound_no=effective_inbound_no,
-            ref_type=payload.ref_type,
+            ref_type=effective_ref_type,
             ref_id=payload.ref_id,
             operator_id=operator_id,
             remark=payload.remark,
@@ -488,6 +510,7 @@ class InventoryService:
                 biz_id=batch.id,
                 is_explicit=is_explicit_idem,
                 conflict_label="手工入库幂等键",
+                request_fingerprint=inbound_request_fingerprint,
             )
             db.session.commit()
         else:
@@ -503,6 +526,10 @@ class InventoryService:
         """Atomically inbound multiple SKU / supplier lines under one shared inbound_no."""
         bulk_fingerprint = payload.model_dump(mode="json")
         bulk_fingerprint.pop("idempotency_key", None)
+        bulk_request_fingerprint = IdempotencyService.build_auto_key(
+            biz_type="inventory_manual_inbound_bulk",
+            fingerprint_payload=bulk_fingerprint,
+        )
         explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
         idem_key, _, is_explicit_idem = IdempotencyService.check_key(
             biz_type="inventory_manual_inbound_bulk",
@@ -511,11 +538,19 @@ class InventoryService:
             conflict_label="批量手工入库",
         )
         if explicit_idem_key:
-            idem_record = IdempotencyService.get_record(
+            if not IdempotencyService.fingerprint_matches(
                 biz_type="inventory_manual_inbound_bulk",
                 effective_key=idem_key,
+                expected_fingerprint=bulk_request_fingerprint,
+            ):
+                raise ConflictError(
+                    f"批量入库幂等键「{idem_key}」已用于另一笔不同请求，已拦截重复提交"
+                )
+            replay_data = IdempotencyService.replay_response(
+                biz_type="inventory_manual_inbound_bulk",
+                effective_key=idem_key,
+                expected_fingerprint=bulk_request_fingerprint,
             )
-            replay_data = IdempotencyService.load_response(idem_record)
             if replay_data is not None:
                 replay_data["idempotent_replay"] = True
                 return replay_data
@@ -589,6 +624,7 @@ class InventoryService:
                 is_explicit=is_explicit_idem,
                 conflict_label="批量入库幂等键",
                 response_data=result,
+                request_fingerprint=bulk_request_fingerprint,
             )
             db.session.commit()
             return result
@@ -619,6 +655,7 @@ class InventoryService:
         """Deduct stock following FEFO with row-level locks, keeping chk_batch_qty invariant."""
         idem_key = ""
         is_explicit_idem = False
+        deduct_request_fingerprint: str | None = None
         if commit:
             deduct_fingerprint = {
                 "warehouse_id": warehouse_id,
@@ -628,34 +665,49 @@ class InventoryService:
                 "ref_id": ref_id,
                 "remark": remark,
             }
+            deduct_request_fingerprint = IdempotencyService.build_auto_key(
+                biz_type="inventory_fefo_deduct",
+                fingerprint_payload=deduct_fingerprint,
+            )
             explicit_idem_key = IdempotencyService.resolve_explicit_key(idempotency_key)
-            idem_key, _, is_explicit_idem = IdempotencyService.check_key(
+            idem_key, existing_deduct_ref, is_explicit_idem = IdempotencyService.check_key(
                 biz_type="inventory_fefo_deduct",
                 explicit_key=explicit_idem_key,
                 fingerprint_payload=deduct_fingerprint,
                 conflict_label="FEFO库存扣减",
             )
-            if explicit_idem_key:
-                idem_record = IdempotencyService.get_record(
+            if explicit_idem_key and existing_deduct_ref is not None:
+                if not IdempotencyService.fingerprint_matches(
                     biz_type="inventory_fefo_deduct",
                     effective_key=idem_key,
+                    expected_fingerprint=deduct_request_fingerprint,
+                ):
+                    raise ConflictError(
+                        f"FEFO库存扣减幂等键「{idem_key}」已用于另一笔不同请求，已拦截重复提交"
+                    )
+                replay_data = IdempotencyService.replay_response(
+                    biz_type="inventory_fefo_deduct",
+                    effective_key=idem_key,
+                    expected_fingerprint=deduct_request_fingerprint,
                 )
-                replay_data = IdempotencyService.load_response(idem_record)
-                if replay_data:
-                    return [
-                        FefoSlice(
-                            batch_id=int(item["batch_id"]),
-                            batch_no=str(item.get("batch_no") or ""),
-                            qty=Decimal(str(item["qty"])),
-                            cost_price=Decimal(str(item.get("cost_price") or "0")),
-                            expire_date=(
-                                date.fromisoformat(item["expire_date"])
-                                if item.get("expire_date")
-                                else None
-                            ),
-                        )
-                        for item in replay_data
-                    ]
+                if not replay_data:
+                    raise ConflictError(
+                        f"FEFO库存扣减幂等键「{idem_key}」已处理，已拦截重复扣减"
+                    )
+                return [
+                    FefoSlice(
+                        batch_id=int(item["batch_id"]),
+                        batch_no=str(item.get("batch_no") or ""),
+                        qty=Decimal(str(item["qty"])),
+                        cost_price=Decimal(str(item.get("cost_price") or "0")),
+                        expire_date=(
+                            date.fromisoformat(item["expire_date"])
+                            if item.get("expire_date")
+                            else None
+                        ),
+                    )
+                    for item in replay_data
+                ]
 
         if db.engine.dialect.name == "sqlite":
             # SQLite ignores SELECT ... FOR UPDATE; take the writer lock before reading stock
@@ -769,6 +821,7 @@ class InventoryService:
                 biz_id=ref_id or sku_id,
                 is_explicit=is_explicit_idem,
                 conflict_label="FEFO扣减幂等键",
+                request_fingerprint=deduct_request_fingerprint,
                 response_data=[
                     {
                         "batch_id": s.batch_id,
@@ -1097,6 +1150,7 @@ class InventoryService:
         reason: str = "",
         operator_id: int | None = None,
         commit: bool = False,
+        record_audit: bool = True,
     ) -> dict[str, Any]:
         """退供应商出库：从指定批次扣减实物库存（次品隔离锁定量优先，其次可售量）。
 
@@ -1160,20 +1214,23 @@ class InventoryService:
                 remark=(reason or "退供应商出库")[:255],
             )
         )
-        AuthService.record_audit(
-            operator_id=operator_id,
-            module="purchase",
-            action="return_ship",
-            biz_id=ref_id or batch.id,
-            detail={
-                "return_no": return_no,
-                "batch_no": batch.batch_no,
-                "qty": str(qty),
-                "from_available": str(take_available),
-                "from_locked": str(take_locked),
-                "reason": reason,
-            },
-        )
+        if record_audit:
+            # 单独调用（无退供单上下文）时保留单条审计；退供单整单出库由
+            # PurchaseReturnService.ship_return 汇总写一条含批次列表的审计，避免逐行重复。
+            AuthService.record_audit(
+                operator_id=operator_id,
+                module="purchase",
+                action="return_ship",
+                biz_id=ref_id or batch.id,
+                detail={
+                    "return_no": return_no,
+                    "batch_no": batch.batch_no,
+                    "qty": str(qty),
+                    "from_available": str(take_available),
+                    "from_locked": str(take_locked),
+                    "reason": reason,
+                },
+            )
         if commit:
             db.session.commit()
         else:
@@ -1195,14 +1252,76 @@ class InventoryService:
                 InventoryLog.type.in_((InventoryLogType.OUT.value, InventoryLogType.IN.value)),
             )
         ).all()
-        net_by_batch: dict[int, Decimal] = defaultdict(Decimal)
+        out_by_batch: dict[int, Decimal] = defaultdict(Decimal)
+        in_by_batch: dict[int, Decimal] = defaultdict(Decimal)
+        log_batch_ids: set[int] = set()
         for log in logs:
             if log.batch_id is None:
                 continue
+            bid = int(log.batch_id)
+            log_batch_ids.add(bid)
             if log.type == InventoryLogType.OUT.value:
-                net_by_batch[int(log.batch_id)] += abs(Decimal(log.change_qty))
+                out_by_batch[bid] += abs(Decimal(log.change_qty))
             elif log.type == InventoryLogType.IN.value:
-                net_by_batch[int(log.batch_id)] -= abs(Decimal(log.change_qty))
+                in_by_batch[bid] += abs(Decimal(log.change_qty))
+
+        if not out_by_batch:
+            return Decimal("0.0000")
+
+        # 跨效期取消会把回库 IN 流水记在 `<batch_no>-EXPIRED` 隔离批次上（batch_id 不同于原 OUT 批次），
+        # 因此需把对应 `-EXPIRED` 隔离批次上的 IN 回库量归并冲抵回原 OUT 批次，确保重复调用严格幂等。
+        batch_meta: dict[int, tuple[int, int, str]] = {}
+        if log_batch_ids:
+            for bid, wh_id, sku_id, bno in db.session.execute(
+                select(
+                    InventoryBatch.id,
+                    InventoryBatch.warehouse_id,
+                    InventoryBatch.sku_id,
+                    InventoryBatch.batch_no,
+                ).where(InventoryBatch.id.in_(log_batch_ids))
+            ).all():
+                batch_meta[int(bid)] = (int(wh_id), int(sku_id), str(bno or ""))
+
+        suffix = "EXPIRED"
+        max_prefix_len = 64 - len(suffix) - 1
+        expired_key_to_orig: dict[tuple[int, int, str], int] = {}
+        for orig_bid in sorted(out_by_batch.keys()):
+            meta = batch_meta.get(orig_bid)
+            if meta is not None:
+                wh_id, sku_id, bno = meta
+                q_bno = f"{bno[:max_prefix_len]}-{suffix}"
+                expired_key_to_orig[(wh_id, sku_id, q_bno)] = orig_bid
+
+        net_by_batch: dict[int, Decimal] = defaultdict(Decimal, out_by_batch)
+        unmatched_in: list[tuple[int, Decimal]] = []
+        for in_bid, in_qty in sorted(in_by_batch.items()):
+            if in_bid in net_by_batch:
+                net_by_batch[in_bid] -= in_qty
+                continue
+            meta = batch_meta.get(in_bid)
+            orig_bid = expired_key_to_orig.get(meta) if meta is not None else None
+            if orig_bid is not None:
+                net_by_batch[orig_bid] -= in_qty
+            else:
+                unmatched_in.append((in_bid, in_qty))
+
+        # 兜底：若原批次号变更或存在其他未精确匹配的同仓同 SKU 回库流水，按正余额顺序冲抵
+        for in_bid, in_qty in unmatched_in:
+            meta = batch_meta.get(in_bid)
+            if meta is None:
+                continue
+            in_wh, in_sku, _ = meta
+            rem = in_qty
+            for orig_bid in sorted(net_by_batch.keys()):
+                if rem <= Decimal("0.0000"):
+                    break
+                ometa = batch_meta.get(orig_bid)
+                if ometa is None or ometa[0] != in_wh or ometa[1] != in_sku:
+                    continue
+                if net_by_batch[orig_bid] > Decimal("0.0000"):
+                    take = min(net_by_batch[orig_bid], rem)
+                    net_by_batch[orig_bid] -= take
+                    rem -= take
 
         restored = Decimal("0.0000")
         for batch_id, net_qty in sorted(net_by_batch.items()):
@@ -1223,8 +1342,7 @@ class InventoryService:
                 continue
             is_expired = batch.expire_date is not None and batch.expire_date < today_business()
             if is_expired:
-                suffix = "EXPIRED"
-                q_batch_no = f"{batch.batch_no[:64 - len(suffix) - 1]}-{suffix}"
+                q_batch_no = f"{batch.batch_no[:max_prefix_len]}-{suffix}"
                 q_conds = (
                     InventoryBatch.warehouse_id == batch.warehouse_id,
                     InventoryBatch.sku_id == batch.sku_id,
@@ -1239,25 +1357,41 @@ class InventoryService:
                     for_update=True,
                 )
                 if target_batch is None:
-                    before_qty = Decimal("0.0000")
-                    target_batch = InventoryBatch(
-                        warehouse_id=batch.warehouse_id,
-                        sku_id=batch.sku_id,
-                        inbound_no=batch.inbound_no,
-                        inbound_type=InboundType.TH.value,
-                        batch_no=q_batch_no,
-                        supplier_id=batch.supplier_id,
-                        purchase_order_id=batch.purchase_order_id,
-                        purchase_item_id=batch.purchase_item_id,
-                        production_date=batch.production_date,
-                        expire_date=batch.expire_date,
-                        purchase_price=batch.purchase_price,
-                        stock_qty=net_qty,
-                        available_qty=Decimal("0.0000"),
-                        locked_qty=net_qty,
-                    )
-                    db.session.add(target_batch)
-                    db.session.flush()
+                    try:
+                        with db.session.begin_nested():
+                            before_qty = Decimal("0.0000")
+                            target_batch = InventoryBatch(
+                                warehouse_id=batch.warehouse_id,
+                                sku_id=batch.sku_id,
+                                inbound_no=batch.inbound_no,
+                                inbound_type=InboundType.TH.value,
+                                batch_no=q_batch_no,
+                                supplier_id=batch.supplier_id,
+                                purchase_order_id=batch.purchase_order_id,
+                                purchase_item_id=batch.purchase_item_id,
+                                production_date=batch.production_date,
+                                expire_date=batch.expire_date,
+                                purchase_price=batch.purchase_price,
+                                stock_qty=net_qty,
+                                available_qty=Decimal("0.0000"),
+                                locked_qty=net_qty,
+                            )
+                            db.session.add(target_batch)
+                            db.session.flush()
+                    except (IntegrityError, OperationalError) as exc:
+                        if isinstance(exc, OperationalError) and "1213" not in str(exc) and "deadlock" not in str(exc).lower():
+                            raise
+                        target_batch = self.repo.get_batch_by_key(
+                            warehouse_id=batch.warehouse_id,
+                            sku_id=batch.sku_id,
+                            batch_no=q_batch_no,
+                            for_update=True,
+                        )
+                        if target_batch is None:
+                            raise
+                        before_qty = Decimal(target_batch.stock_qty)
+                        target_batch.stock_qty = before_qty + net_qty
+                        target_batch.locked_qty = Decimal(target_batch.locked_qty) + net_qty
                 else:
                     before_qty = Decimal(target_batch.stock_qty)
                     target_batch.stock_qty = before_qty + net_qty
@@ -1339,9 +1473,19 @@ class InventoryService:
             target_batch = batch
             change_qty = qty
             remark = "退货质检良品回库"
-        elif quality_status in (QualityStatus.DEFECT_QUARANTINE, QualityStatus.GOOD_RESTOCK):
+        elif quality_status in (
+            QualityStatus.DEFECT_QUARANTINE,
+            QualityStatus.GOOD_RESTOCK,
+            QualityStatus.EXPIRED_QUARANTINE,
+        ):
             # Quarantine stock (or expired returned stock) stored in locked_qty so FEFO never picks it up
-            suffix = "EXPIRED" if (quality_status == QualityStatus.GOOD_RESTOCK and is_expired) else "DEFECT"
+            expired_quarantine = (
+                quality_status == QualityStatus.EXPIRED_QUARANTINE
+                or (
+                    quality_status == QualityStatus.GOOD_RESTOCK and is_expired
+                )
+            )
+            suffix = "EXPIRED" if expired_quarantine else "DEFECT"
             max_prefix_len = 64 - len(suffix) - 1
             q_batch_no = f"{batch.batch_no[:max_prefix_len]}-{suffix}"
             self._sqlite_lock_batches(
@@ -1402,12 +1546,16 @@ class InventoryService:
                 if suffix == "EXPIRED"
                 else "退货质检次品隔离(锁定不可售)"
             )
-        else:
+        elif quality_status == QualityStatus.SCRAP:
             # QualityStatus.SCRAP: record audit trail without adding back sellable stock
             target_batch = batch
             before_qty = Decimal(batch.stock_qty)
             change_qty = Decimal("0.0000")
             remark = f"退货报损销毁(数量={qty})"
+        else:
+            # 未知质量状态（含被绕过 schema 直接传入的非法值）不得静默按报废处理，
+            # 否则 actual_qty 已记退货但库存 change_qty=0，造成账实不符。
+            raise BusinessError(f"不支持的退货质检状态: {quality_status}")
 
         db.session.add(
             InventoryLog(

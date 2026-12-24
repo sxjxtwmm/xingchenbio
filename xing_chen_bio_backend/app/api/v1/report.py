@@ -18,6 +18,9 @@ from app.utils.date_util import natural_month_bounds, parse_iso_date, validate_d
 from app.utils.excel_util import export_rows_to_excel_bytes, render_statement_excel
 
 bp = Blueprint("report", __name__, url_prefix="/reports")
+
+# 报表同步查询/导出的最大日期跨度（含端点），防止一次扫多年历史拖垮数据库
+_REPORT_MAX_RANGE_DAYS = 366
 _report_service = ReportService()
 _order_service = OrderService()
 
@@ -27,7 +30,7 @@ _order_service = OrderService()
 def dashboard():
     start_d = parse_iso_date(request.args.get("start_date"), "start_date")
     end_d = parse_iso_date(request.args.get("end_date"), "end_date")
-    validate_date_range(start_d, end_d)
+    validate_date_range(start_d, end_d, max_days=_REPORT_MAX_RANGE_DAYS)
     entity_id = request.args.get("entity_id", type=int)
     taxpayer_type = request.args.get("taxpayer_type") or None
     data = _report_service.get_dashboard_summary(
@@ -45,7 +48,7 @@ def dashboard():
 def sku_velocity():
     start_d = parse_iso_date(request.args.get("start_date"), "start_date")
     end_d = parse_iso_date(request.args.get("end_date"), "end_date")
-    validate_date_range(start_d, end_d)
+    validate_date_range(start_d, end_d, max_days=_REPORT_MAX_RANGE_DAYS)
     entity_id = request.args.get("entity_id", type=int)
     taxpayer_type = request.args.get("taxpayer_type") or None
     limit = request.args.get("limit", default=50, type=int)
@@ -67,7 +70,7 @@ def export_sales_performance():
 
     start_d = parse_iso_date(request.args.get("start_date"), "start_date")
     end_d = parse_iso_date(request.args.get("end_date"), "end_date")
-    validate_date_range(start_d, end_d)
+    validate_date_range(start_d, end_d, max_days=_REPORT_MAX_RANGE_DAYS)
     entity_id = request.args.get("entity_id", type=int)
     taxpayer_type = request.args.get("taxpayer_type") or None
     rows_data = _order_service.get_sales_performance(
@@ -176,7 +179,7 @@ _GIFT_LINE_TYPES = {
 def _parse_gift_filters():
     start_d = parse_iso_date(request.args.get("start_date"), "start_date")
     end_d = parse_iso_date(request.args.get("end_date"), "end_date")
-    validate_date_range(start_d, end_d)
+    validate_date_range(start_d, end_d, max_days=_REPORT_MAX_RANGE_DAYS)
     line_type = (request.args.get("line_type") or "").strip().upper() or None
     if line_type is not None and line_type not in _GIFT_LINE_TYPES:
         raise ValidationError("line_type 仅支持 GIFT / SAMPLE / COMP")
@@ -207,6 +210,10 @@ def export_gift_summary():
 
     filters = _parse_gift_filters()
     data = _report_service.get_gift_summary(ctx=get_context(), **filters)
+    if data["summary"]["truncated"]:
+        raise ValidationError(
+            f"赠品明细超过 {data['summary']['limit']} 行，导出会缺行，请缩小日期或筛选条件后重试"
+        )
     items = data["items"]
 
     headers = [
@@ -248,7 +255,8 @@ def export_gift_summary():
         headers,
         rows,
         sheet_title="赠品成本汇总",
-        money_cols=(13, 14),
+        money_cols=(15,),
+        unit_price_cols=(14,),
         summary_row=summary_row,
     )
     return send_file(

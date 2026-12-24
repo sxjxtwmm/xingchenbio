@@ -30,16 +30,20 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "refund",
-        sa.Column(
-            "refund_kind",
-            sa.String(length=32),
-            nullable=False,
-            server_default="OTHER",
-            comment="退款性质：RETURN_GOODS/REFUND_ONLY_QTY/PRICE_DIFF/COMPENSATION/OTHER",
-        ),
-    )
+    bind = op.get_bind()
+    insp = sa.inspect(bind)
+    cols = {c["name"] for c in insp.get_columns("refund")}
+    if "refund_kind" not in cols:
+        op.add_column(
+            "refund",
+            sa.Column(
+                "refund_kind",
+                sa.String(length=32),
+                nullable=False,
+                server_default="OTHER",
+                comment="退款性质：RETURN_GOODS/REFUND_ONLY_QTY/PRICE_DIFF/COMPENSATION/OTHER",
+            ),
+        )
 
     # 含实物退货明细的退款 -> 退货退款
     op.execute(
@@ -69,7 +73,9 @@ def upgrade() -> None:
         """
     )
 
-    op.create_index("idx_refund_kind", "refund", ["refund_kind"])
+    indexes = {i["name"] for i in insp.get_indexes("refund")}
+    if "idx_refund_kind" not in indexes:
+        op.create_index("idx_refund_kind", "refund", ["refund_kind"])
 
 
 def downgrade() -> None:

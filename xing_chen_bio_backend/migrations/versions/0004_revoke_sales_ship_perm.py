@@ -33,12 +33,15 @@ depends_on = None
 def upgrade() -> None:
     op.execute(
         """
-        DELETE rp
-        FROM auth_role_permission rp
-        INNER JOIN auth_role r ON r.id = rp.role_id
-        INNER JOIN auth_permission p ON p.id = rp.permission_id
-        WHERE r.role_code IN ('shop_manager', 'sales_manager')
-          AND p.perm_code = 'fulfillment:ship'
+        DELETE FROM auth_role_permission
+        WHERE role_id IN (
+            SELECT id FROM auth_role
+            WHERE role_code IN ('shop_manager', 'sales_manager')
+        )
+          AND permission_id IN (
+            SELECT id FROM auth_permission
+            WHERE perm_code = 'fulfillment:ship'
+        )
         """
     )
 

@@ -276,6 +276,16 @@ class SupplierQuoteCreateSchema(AppSchema):
     valid_end_date: date | None = None
     remark: str = ""
 
+    @model_validator(mode="after")
+    def _validate_dates(self) -> SupplierQuoteCreateSchema:
+        if (
+            self.valid_start_date is not None
+            and self.valid_end_date is not None
+            and self.valid_end_date < self.valid_start_date
+        ):
+            raise ValueError("报价截止日期不能早于生效日期")
+        return self
+
 
 class SupplierQuoteItemInput(AppSchema):
     sku_id: int
@@ -318,6 +328,16 @@ class SupplierQuoteUpdateSchema(AppSchema):
     valid_end_date: date | None = None
     status: int | None = Field(default=None, ge=0, le=1)
     remark: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_dates(self) -> SupplierQuoteUpdateSchema:
+        if (
+            self.valid_start_date is not None
+            and self.valid_end_date is not None
+            and self.valid_end_date < self.valid_start_date
+        ):
+            raise ValueError("报价截止日期不能早于生效日期")
+        return self
 
 
 class SupplierQuoteQuerySchema(PaginationQuery):

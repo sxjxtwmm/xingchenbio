@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from io import BytesIO
 import math
 
@@ -30,6 +31,7 @@ from app.schemas.order import (
     ReceivableAdjustmentSchema,
     RefundCreateSchema,
     RefundQuerySchema,
+    RefundApproveSchema,
     RefundRejectSchema,
     SalesAssignSchema,
 )
@@ -142,7 +144,7 @@ def delete_order(order_id: int):
 def sales_performance():
     start_d = parse_iso_date(request.args.get("start_date"), "start_date")
     end_d = parse_iso_date(request.args.get("end_date"), "end_date")
-    validate_date_range(start_d, end_d)
+    validate_date_range(start_d, end_d, max_days=366)
     shop_id = request.args.get("shop_id", type=int)
     entity_id = request.args.get("entity_id", type=int)
     taxpayer_type = request.args.get("taxpayer_type") or None
@@ -199,11 +201,10 @@ def list_refunds():
 
 @bp.post("/refunds/<int:refund_id>/approve")
 @require_perm("finance:approve")
+@validate_body(RefundApproveSchema)
 def approve_refund(refund_id: int):
-    payload = request.get_json(silent=True) or {}
-    remark = str(payload.get("remark") or "")[:255]
     data = _finance_service.approve_refund(
-        refund_id=refund_id, ctx=get_context(), remark=remark
+        refund_id=refund_id, ctx=get_context(), remark=g.body.remark
     )
     return ok(data)
 
@@ -324,20 +325,20 @@ def settle_monthly_statement(statement_id: int):
 
 
 @bp.get("/statements/<int:statement_id>/export")
-@require_any_perm("finance:read", "finance:write", "report:read")
+@require_any_perm("finance:read", "finance:write")
 def export_monthly_statement(statement_id: int):
     detail = _finance_service.get_monthly_statement_detail(
-        statement_id=statement_id
+        statement_id=statement_id, ctx=get_context()
     )
     records = [
         {
             "order_no": r["order_no"],
             "order_date": r["order_date"],
-            "order_amount": float(r["pay_amount"]),
-            "refund_amount": float(r["refund_amount"]),
-            "receivable_amount": float(r["receivable_amount"]),
-            "paid_amount": float(r["paid_amount"]),
-            "unpaid_amount": float(r["unpaid_amount"]),
+            "order_amount": Decimal(str(r["pay_amount"])),
+            "refund_amount": Decimal(str(r["refund_amount"])),
+            "receivable_amount": Decimal(str(r["receivable_amount"])),
+            "paid_amount": Decimal(str(r["paid_amount"])),
+            "unpaid_amount": Decimal(str(r["unpaid_amount"])),
             "remark": r["remark"],
         }
         for r in detail["orders"]

@@ -8,7 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends gcc default-libmysqlclient-dev pkg-config curl tzdata \
+    && apt-get install -y --no-install-recommends curl tzdata \
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
     && rm -rf /var/lib/apt/lists/*
 
@@ -17,7 +17,11 @@ RUN pip install --upgrade pip && pip install -r requirements/prod.txt
 
 COPY . .
 
-RUN mkdir -p /app/logs
+RUN adduser --disabled-password --gecos "" --no-create-home appuser \
+    && mkdir -p /app/logs \
+    && chown -R appuser:appuser /app/logs
+
+USER appuser
 
 EXPOSE 5000
 

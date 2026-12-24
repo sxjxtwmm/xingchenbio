@@ -45,6 +45,11 @@ class BaseConfig:
     JSON_AS_ASCII = False
     JSON_SORT_KEYS = False
 
+    # 请求体大小上限，防止超大 JSON/上传文件把内存与磁盘打满；批量导入可经环境变量调大。
+    MAX_CONTENT_LENGTH = int(
+        os.getenv("MAX_CONTENT_LENGTH", str(10 * 1024 * 1024))
+    )
+
     # SQLAlchemy
     SQLALCHEMY_DATABASE_URI = os.getenv(
         "DATABASE_URL",
@@ -113,7 +118,9 @@ class BaseConfig:
     # Logging
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
     LOG_DIR = os.getenv("LOG_DIR", "logs")
-    LOG_TO_FILE = True
+    # 容器多 worker 部署下建议通过环境变量设为 false，交由 Docker json-file 统一轮转，
+    # 避免多进程同时触发 TimedRotatingFileHandler 跨日重命名竞态。
+    LOG_TO_FILE = _as_bool(os.getenv("LOG_TO_FILE"), True)
 
     # Integrations
     OSS_PROVIDER = os.getenv("OSS_PROVIDER", "minio")

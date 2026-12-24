@@ -173,12 +173,18 @@ class DeliveryItemInput(AppSchema):
     unit: str = Field(default="", max_length=20, description="实发单位（如 g/kg/ml/L/袋/瓶）")
     order_fulfill_qty: Decimal | None = Field(
         default=None,
+        gt=0,
+        max_digits=14,
+        decimal_places=4,
+        description="本行折算抵扣订单行的数量（换规格/多对1发货时可选，必须大于0；发齐尾差由服务端按剩余量兜底）",
+    )
+    drop_ship_cost_price: Decimal | None = Field(
+        default=None,
         ge=0,
         max_digits=14,
         decimal_places=4,
-        description="本行折算抵扣订单行的数量（换规格/多对1发货时可选）",
+        description="供应商代发单位成本；留空时回退订单行成本快照，不能静默按0入账",
     )
-    drop_ship_cost_price: Decimal = Field(default=Decimal("0.0000"), ge=0, max_digits=14, decimal_places=4)
     remark: str = ""
 
 
@@ -252,6 +258,19 @@ class SalesReturnItemInput(AppSchema):
     return_type: ReturnType = ReturnType.RETURN_AND_REFUND
     quality_status: QualityStatus = QualityStatus.GOOD_RESTOCK
 
+    @field_validator("quality_status")
+    @classmethod
+    def _reject_system_only_quality(cls, v: QualityStatus) -> QualityStatus:
+        # 过期隔离(4)由库存服务按批次效期自动判定，不允许人工直接指定；
+        # 与 ReturnDispositionInput 保持一致，避免传入后被误当报废导致库存蒸发。
+        if v not in (
+            QualityStatus.GOOD_RESTOCK,
+            QualityStatus.DEFECT_QUARANTINE,
+            QualityStatus.SCRAP,
+        ):
+            raise ValueError("退货质量结论只能是：良品回库 / 次品隔离 / 报废销毁")
+        return v
+
 
 class SalesReturnCreateSchema(AppSchema):
     order_id: int
@@ -324,14 +343,14 @@ class SampleOrderCreateSchema(AppSchema):
     customer_id: int
     warehouse_id: int = Field(default=0, ge=0)
     employee_id: int | None = None
-    consignee: str = ""
-    consignee_phone: str = ""
-    consignee_address: str = ""
+    consignee: str = Field(default="", max_length=50)
+    consignee_phone: str = Field(default="", max_length=32)
+    consignee_address: str = Field(default="", max_length=255)
     sample_fee: Decimal | None = Field(default=None)
     shipping_fee: Decimal = Field(default=Decimal("0.00"), ge=0)
-    logistics_company: str = ""
-    tracking_no: str = ""
-    remark: str = ""
+    logistics_company: str = Field(default="", max_length=50)
+    tracking_no: str = Field(default="", max_length=64)
+    remark: str = Field(default="", max_length=500)
     items: list[SampleItemInput] = Field(..., min_length=1)
 
     @field_validator("sample_fee")
@@ -363,10 +382,10 @@ class SampleQuerySchema(PaginationQuery):
 class PaymentCreateSchema(AppSchema):
     order_id: int
     pay_amount: Decimal = Field(..., ge=Decimal("0.01"), le=Decimal("999999999999.99"))
-    pay_method: str = "bank_transfer"
+    pay_method: str = Field(default="bank_transfer", max_length=20)
     third_party_no: str = Field(default="", max_length=64)
     idempotency_key: str = Field(default="", max_length=64)
-    remark: str = ""
+    remark: str = Field(default="", max_length=255)
 
     @field_validator("pay_amount")
     @classmethod
@@ -386,14 +405,21 @@ class RefundCreateSchema(AppSchema):
     order_id: int
     return_id: int | None = None
     refund_amount: Decimal = Field(..., ge=Decimal("0.01"), le=Decimal("999999999999.99"))
-    refund_method: str = "bank_transfer"
+    refund_method: str = Field(default="bank_transfer", max_length=20)
     refund_kind: RefundKind | None = Field(
         default=None,
         description="退款性质；不传时按关联退货单类型推断，无退货单记为 OTHER",
     )
     third_party_no: str = Field(default="", max_length=64)
     idempotency_key: str = Field(default="", max_length=64)
-    remark: str = ""
+    remark: str = Field(default="", max_length=255)
+
+    @field_validator("refund_kind")
+    @classmethod
+    def _reject_bad_debt_cash_refund(cls, value: RefundKind | None) -> RefundKind | None:
+        if value == RefundKind.BAD_DEBT:
+            raise ValueError("坏账核销不涉及现金退款，请使用「应收调整」功能")
+        return value
 
     @field_validator("refund_amount")
     @classmethod
@@ -467,7 +493,7 @@ class BrushCostCreateSchema(AppSchema):
     commission_amount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=14, decimal_places=2)
     shipping_cost: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=14, decimal_places=2)
     pay_status: int = Field(default=0, ge=0, le=1)
-    remark: str = ""
+    remark: str = Field(default="", max_length=255)
 
 
 class BrushCostQuerySchema(PaginationQuery):
@@ -499,7 +525,8 @@ class MonthlyStatementSettleSchema(AppSchema):
         description="本次打款金额",
     )
     pay_method: str = Field(default="bank_transfer", max_length=20)
-    third_party_no: str = Field(default="", max_length=64)
+    # 核销分摊子流水号为「原号-001」，预留 4 位后缀，原号最长 60，避免超过 VARCHAR(64)。
+    third_party_no: str = Field(default="", max_length=60)
     idempotency_key: str = Field(default="", max_length=64)
     remark: str = Field(default="", max_length=255)
 

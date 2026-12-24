@@ -32,6 +32,7 @@ class OrderInfo(BaseModel, TimestampMixin, SoftDeleteMixin):
         Index("idx_order_company_employee", "employee_id"),
         Index("idx_order_source_order", "source_order_id"),
         Index("idx_order_source_return", "source_return_id"),
+        Index("idx_order_settle_stmt_created", "settlement_type", "statement_id", "created_at"),
     )
 
     shop_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
@@ -81,6 +82,7 @@ class OrderItem(BaseModel, TimestampMixin, SoftDeleteMixin):
     __table_args__ = (
         Index("idx_oi_company_order", "order_id"),
         Index("idx_oi_company_sku", "sku_id"),
+        Index("idx_oi_line_type_deleted", "line_type", "deleted_at"),
     )
 
     order_id: Mapped[int] = mapped_column(UBigInt, nullable=False)

@@ -197,3 +197,4 @@ class SupplierClaimSettleSchema(AppSchema):
     method: ClaimSettleMethod = ClaimSettleMethod.PURCHASE_DEDUCT
     ref_no: str = Field(default="", max_length=64, description="关联采购单号/对账单号/收款凭证号")
     remark: str = Field(default="", max_length=255)
+    idempotency_key: str = Field(default="", max_length=64, description="核销幂等键，网络重试/双击时复用")

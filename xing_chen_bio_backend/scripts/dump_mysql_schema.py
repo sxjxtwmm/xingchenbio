@@ -103,7 +103,7 @@ def _render_indexes(table, table_ddl: str) -> list[str]:
     已由 CREATE TABLE 内联的唯一约束/索引（按索引名出现）跳过，避免重复创建。
     """
     statements: list[str] = []
-    for index in table.indexes:
+    for index in sorted(table.indexes, key=lambda idx: idx.name or ""):
         if index.name and f"`{index.name}`" in table_ddl:
             continue
         compiled = str(CreateIndex(index).compile(dialect=mysql.dialect())).strip()

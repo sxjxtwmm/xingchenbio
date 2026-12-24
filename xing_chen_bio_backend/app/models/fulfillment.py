@@ -135,6 +135,7 @@ class SalesReturnDisposition(BaseModel, CreatedOnlyMixin):
         Index("idx_srd_return", "return_id"),
         Index("idx_srd_return_item", "return_item_id"),
         Index("idx_srd_batch", "batch_id"),
+        Index("idx_srd_oi_quality", "order_item_id", "quality_status"),
     )
 
     return_id: Mapped[int] = mapped_column(UBigInt, nullable=False)

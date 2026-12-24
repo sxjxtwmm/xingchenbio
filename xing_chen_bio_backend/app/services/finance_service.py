@@ -56,6 +56,8 @@ from app.services.auth_service import AuthService
 from app.services.idempotency_service import IdempotencyService
 from app.utils.codegen import next_doc_no, today_cn
 from app.utils.date_util import calc_monthly_due_date, natural_month_bounds
+from app.utils.query_util import escape_like
+from app.utils.tx_util import transactional
 
 
 def calculate_vat_breakdown(
@@ -126,7 +128,10 @@ class FinanceService:
             .select_from(SalesReturnItem)
             .where(
                 SalesReturnItem.return_id == return_id,
-                SalesReturnItem.return_type == int(ReturnType.RETURN_AND_REFUND),
+                or_(
+                    SalesReturnItem.return_type == int(ReturnType.RETURN_AND_REFUND),
+                    SalesReturnItem.return_type.is_(None),
+                ),
             )
         )
         if physical_count:
@@ -248,6 +253,68 @@ class FinanceService:
             "return_refundable": return_refundable,
         }
 
+    def _check_adjustment_limits(
+        self, *, order: OrderInfo, amount: Decimal
+    ) -> dict[str, Decimal]:
+        """应收贷项调整（非现金）额度终校：只能冲减尚未收回的赊销余额。
+
+        与现金退款不同，上限不是净实收，而是“应收 - 净已收现金”的未收部分；
+        超出部分对应已收款项，必须走现金退款，不能挂应收冲减。
+        """
+        paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
+            order_ids=[order.id]
+        )
+        cash_paid = paid_map.get(order.id, Decimal("0.00"))
+        cash_refunded = cash_refund_map.get(order.id, Decimal("0.00"))
+        credit_memo_total = credit_memo_map.get(order.id, Decimal("0.00"))
+        order_payable = Decimal(order.pay_amount or Decimal("0.00"))
+
+        receivable_before = max(
+            order_payable - cash_refunded - credit_memo_total, Decimal("0.00")
+        )
+        net_cash_paid = max(cash_paid - cash_refunded, Decimal("0.00"))
+        unpaid_before = max(receivable_before - net_cash_paid, Decimal("0.00"))
+
+        if Decimal(amount) > unpaid_before:
+            cash_part = Decimal(amount) - unpaid_before
+            raise BusinessError(
+                f"应收贷项调整只能冲减尚未收回的赊销余额 {unpaid_before:.2f}；"
+                f"本次超出的 {cash_part:.2f} 对应已收款项，如需减免应走现金退款，"
+                f"不能挂应收冲减。"
+            )
+
+        return {
+            "paid_total": cash_paid,
+            "cash_refunded": cash_refunded,
+            "credit_memo_total": credit_memo_total,
+            "order_payable": order_payable,
+            "return_refunded_before": Decimal("0.00"),
+            "return_refundable": Decimal("0.00"),
+        }
+
+    def _get_refund_locked(self, refund_id: int) -> Refund | None:
+        """按固定加锁顺序（先 OrderInfo 后 Refund）在订单锁内重载退款行。
+
+        MySQL 使用 SELECT ... FOR UPDATE；SQLite 无行锁，用一次自赋值 UPDATE
+        触发写锁并配合 populate_existing 避免 REPEATABLE READ 旧快照。
+        """
+        conditions = [Refund.id == refund_id]
+        stmt = (
+            select(Refund)
+            .where(*conditions)
+            .execution_options(populate_existing=True)
+        )
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(
+                update(Refund)
+                .where(*conditions)
+                .values(updated_at=Refund.updated_at)
+                .execution_options(synchronize_session=False)
+            )
+        else:
+            stmt = stmt.with_for_update()
+        return db.session.scalars(stmt).first()
+
     def _apply_refund_posting(
         self,
         *,
@@ -278,8 +345,12 @@ class FinanceService:
         )
         if net_paid <= Decimal("0.00"):
             order.pay_status = OrderPayStatus.UNPAID.value
-        elif receivable_after > Decimal("0.00") and net_paid >= receivable_after:
+        elif net_paid >= receivable_after:
+            # 去掉 receivable_after>0 限制：部分实收 + 贷项/退款把剩余应收冲为 0 时
+            # 也应推进为已结清，并补写支付时间，避免订单长期挂 PARTIAL/UNPAID。
             order.pay_status = OrderPayStatus.PAID.value
+            if order.pay_time is None:
+                order.pay_time = _now_naive()
 
         if sr_note is not None:
             fully_refunded = (
@@ -293,7 +364,10 @@ class FinanceService:
                     db.session.scalar(
                         select(func.count(SalesReturnItem.id)).where(
                             SalesReturnItem.return_id == sr_note.id,
-                            SalesReturnItem.return_type == int(ReturnType.RETURN_AND_REFUND),
+                            or_(
+                                SalesReturnItem.return_type == int(ReturnType.RETURN_AND_REFUND),
+                                SalesReturnItem.return_type.is_(None),
+                            ),
                         )
                     )
                     or 0
@@ -309,7 +383,11 @@ class FinanceService:
                     st.confirmed_at is not None
                     or st.status in (StatementStatus.CONFIRMED.value, StatementStatus.SETTLED.value)
                 )
-                if not is_locked_snapshot:
+                # 应收贷项（退货自动冲减、坏账/折让调整，reduces_cash=False）必须同步
+                # 冲减已确认账单的实际待收并在结清时推进 SETTLED；否则账单头仍挂旧欠款、
+                # 状态卡在 CONFIRMED/PARTIAL，而月结核销因实际待收为 0 拒绝核销，形成死锁。
+                # 现金退款发生在已确认/已结清账单上仍保留原快照，走审计红冲/下期抵扣。
+                if not is_locked_snapshot or not reduces_cash:
                     self.recalculate_monthly_statement(statement_id=st.id)
                 else:
                     # 已确认/已结清账单保留原快照，不静默覆盖，记录财务审计留痕
@@ -610,6 +688,7 @@ class FinanceService:
 
     # --- Payments (`order_payment`) ---
 
+    @transactional
     def record_payment(
         self,
         *,
@@ -791,6 +870,52 @@ class FinanceService:
         db.session.commit()
         return payment.to_dict()
 
+    @staticmethod
+    def _enrich_order_refs(
+        rows: list[dict[str, Any]], *, include_return_no: bool = False
+    ) -> list[dict[str, Any]]:
+        if not rows:
+            return rows
+        order_ids = {int(r["order_id"]) for r in rows if r.get("order_id")}
+        order_map: dict[int, tuple[str, int | None]] = {}
+        cust_ids: set[int] = set()
+        if order_ids:
+            for oid, ono, cid in db.session.execute(
+                select(OrderInfo.id, OrderInfo.order_no, OrderInfo.customer_id).where(
+                    OrderInfo.id.in_(order_ids)
+                )
+            ).all():
+                cid_val = int(cid) if cid is not None else None
+                order_map[int(oid)] = (str(ono or ""), cid_val)
+                if cid_val is not None:
+                    cust_ids.add(cid_val)
+        cust_map: dict[int, str] = {}
+        if cust_ids:
+            for cid, cname in db.session.execute(
+                select(Customer.id, Customer.customer_name).where(Customer.id.in_(cust_ids))
+            ).all():
+                cust_map[int(cid)] = str(cname or "")
+        return_map: dict[int, str] = {}
+        if include_return_no:
+            return_ids = {int(r["return_id"]) for r in rows if r.get("return_id")}
+            if return_ids:
+                for rid, rno in db.session.execute(
+                    select(SalesReturnNote.id, SalesReturnNote.return_no).where(
+                        SalesReturnNote.id.in_(return_ids)
+                    )
+                ).all():
+                    return_map[int(rid)] = str(rno or "")
+        for r in rows:
+            oid = int(r["order_id"]) if r.get("order_id") else 0
+            ono, cid = order_map.get(oid, ("", None))
+            r["order_no"] = ono
+            r["customer_id"] = cid
+            r["customer_name"] = cust_map.get(cid, "") if cid is not None else ""
+            if include_return_no:
+                rid = int(r["return_id"]) if r.get("return_id") else 0
+                r["return_no"] = return_map.get(rid, "") if rid else ""
+        return rows
+
     def list_payments(
         self, *, query: PaymentQuerySchema, ctx: RequestContext | None = None
     ) -> tuple[list[dict[str, Any]], int]:
@@ -803,19 +928,20 @@ class FinanceService:
         if query.status is not None:
             stmt = stmt.where(OrderPayment.status == query.status)
         if query.keyword:
-            like = f"%{query.keyword}%"
+            like = escape_like(query.keyword)
             stmt = stmt.where(
-                OrderPayment.pay_no.ilike(like) | OrderPayment.third_party_no.ilike(like)
+                OrderPayment.pay_no.ilike(like, escape="\\") | OrderPayment.third_party_no.ilike(like, escape="\\")
             )
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
         rows = db.session.scalars(
             stmt.order_by(OrderPayment.id.desc()).offset(offset).limit(query.page_size)
         ).all()
-        return [r.to_dict() for r in rows], total
+        return self._enrich_order_refs([r.to_dict() for r in rows]), total
 
     # --- Refunds (`refund`) ---
 
+    @transactional
     def record_refund(
         self,
         *,
@@ -968,6 +1094,7 @@ class FinanceService:
         db.session.commit()
         return refund.to_dict()
 
+    @transactional
     def approve_refund(
         self,
         *,
@@ -975,14 +1102,21 @@ class FinanceService:
         ctx: RequestContext | None = None,
         remark: str = "",
     ) -> dict[str, Any]:
-        """审批通过一笔 PENDING 退款：行锁内重新终校金额后正式入账。"""
-        refund = db.session.get(Refund, refund_id)
-        if refund is None:
+        """审批通过一笔 PENDING 退款：订单行锁 + 退款行锁内重新终校后正式入账。"""
+        order_id = db.session.scalar(
+            select(Refund.order_id).where(Refund.id == refund_id)
+        )
+        if order_id is None:
             raise NotFoundError("退款单不存在")
-        order = self._get_order_locked(order_id=int(refund.order_id))
+        # 固定加锁顺序：先锁订单，再锁退款行，避免审批/驳回/收款并发交叉死锁。
+        order = self._get_order_locked(order_id=int(order_id))
         if order is None:
             raise NotFoundError("销售订单不存在")
         self._assert_order_in_scope(order, ctx)
+
+        refund = self._get_refund_locked(refund_id)
+        if refund is None:
+            raise NotFoundError("退款单不存在")
 
         if refund.status == RefundStatus.SUCCESS.value:
             # 幂等：重复审批通过直接返回首次结果
@@ -990,13 +1124,26 @@ class FinanceService:
         if refund.status != RefundStatus.PENDING.value:
             raise BusinessError(f"退款单当前状态为 {refund.status}，不能审批通过")
 
-        sr_note = self._load_refund_return_note(
-            return_id=refund.return_id, order_id=order.id
+        # 无退货单的 credit_memo 是应收调整（坏账/折让/赔偿），走未收赊销额度终校、
+        # 不退现金；其余为现金/退货退款，走实收与退货可退额度终校。
+        is_credit_adjustment = (
+            refund.refund_method == CREDIT_MEMO_METHOD and refund.return_id is None
         )
-        # 审批时终校：待审期间可能已有其他退款/贷项冲减占用额度，超额则抛错回滚，退款仍为 PENDING
-        limits = self._check_refund_limits(
-            order=order, amount=Decimal(refund.refund_amount), sr_note=sr_note
-        )
+        if is_credit_adjustment:
+            sr_note = None
+            reduces_cash = False
+            limits = self._check_adjustment_limits(
+                order=order, amount=Decimal(refund.refund_amount)
+            )
+        else:
+            sr_note = self._load_refund_return_note(
+                return_id=refund.return_id, order_id=order.id
+            )
+            reduces_cash = True
+            # 审批时终校：待审期间可能已有其他退款/贷项冲减占用额度，超额则抛错回滚，退款仍为 PENDING
+            limits = self._check_refund_limits(
+                order=order, amount=Decimal(refund.refund_amount), sr_note=sr_note
+            )
 
         now = _now_naive()
         refund.status = RefundStatus.SUCCESS.value
@@ -1007,7 +1154,11 @@ class FinanceService:
         db.session.flush()
 
         self._apply_refund_posting(
-            order=order, sr_note=sr_note, refund=refund, limits=limits
+            order=order,
+            sr_note=sr_note,
+            refund=refund,
+            limits=limits,
+            reduces_cash=reduces_cash,
         )
         AuthService.record_audit(
             module="finance",
@@ -1023,6 +1174,7 @@ class FinanceService:
         db.session.commit()
         return refund.to_dict()
 
+    @transactional
     def reject_refund(
         self,
         *,
@@ -1031,24 +1183,34 @@ class FinanceService:
         reason: str,
     ) -> dict[str, Any]:
         """驳回一笔 PENDING 退款；不产生任何资金/库存/账单副作用，退货单仍可重新发起退款。"""
-        refund = db.session.get(Refund, refund_id)
-        if refund is None:
+        order_id = db.session.scalar(
+            select(Refund.order_id).where(Refund.id == refund_id)
+        )
+        if order_id is None:
             raise NotFoundError("退款单不存在")
-        order = self._get_order_locked(order_id=int(refund.order_id))
+        order = self._get_order_locked(order_id=int(order_id))
         if order is None:
             raise NotFoundError("销售订单不存在")
         self._assert_order_in_scope(order, ctx)
+
+        refund = self._get_refund_locked(refund_id)
+        if refund is None:
+            raise NotFoundError("退款单不存在")
 
         if refund.status == RefundStatus.REJECTED.value:
             return refund.to_dict()
         if refund.status != RefundStatus.PENDING.value:
             raise BusinessError(f"退款单当前状态为 {refund.status}，不能驳回")
 
+        # 驳回后释放第三方流水号的全局唯一占用（原值保留在审计日志），
+        # 否则财务用同一外部流水号修正后重新提交会撞 uk_refund_company_third。
+        original_third_party_no = refund.third_party_no
         now = _now_naive()
         refund.status = RefundStatus.REJECTED.value
         refund.reviewed_by = ctx.employee_id if ctx is not None else None
         refund.reviewed_at = now
         refund.review_remark = (reason or "").strip()[:255]
+        refund.third_party_no = None
         AuthService.record_audit(
             module="finance",
             action="reject_refund",
@@ -1058,6 +1220,7 @@ class FinanceService:
                 "order_id": order.id,
                 "refund_amount": str(refund.refund_amount),
                 "reason": refund.review_remark,
+                "original_third_party_no": original_third_party_no,
             },
         )
         db.session.commit()
@@ -1070,6 +1233,7 @@ class FinanceService:
         RefundKind.OTHER.value: "应收调整",
     }
 
+    @transactional
     def record_receivable_adjustment(
         self,
         *,
@@ -1122,28 +1286,15 @@ class FinanceService:
                 conflict_label="应收调整",
             )
 
-        paid_map, cash_refund_map, credit_memo_map = self._order_cash_and_credit_maps(
-            order_ids=[order.id]
-        )
-        cash_paid = paid_map.get(order.id, Decimal("0.00"))
-        cash_refunded = cash_refund_map.get(order.id, Decimal("0.00"))
-        credit_memo_prev = credit_memo_map.get(order.id, Decimal("0.00"))
-        order_payable = Decimal(order.pay_amount or Decimal("0.00"))
-
-        receivable_before = max(
-            order_payable - cash_refunded - credit_memo_prev, Decimal("0.00")
-        )
-        net_cash_paid = max(cash_paid - cash_refunded, Decimal("0.00"))
-        unpaid_before = max(receivable_before - net_cash_paid, Decimal("0.00"))
-
         amount = payload.amount
-        if amount > unpaid_before:
-            cash_part = amount - unpaid_before
-            raise BusinessError(
-                f"应收贷项调整只能冲减尚未收回的赊销余额 {unpaid_before:.2f}；"
-                f"本次超出的 {cash_part:.2f} 对应已收款项，如需减免应走现金退款，"
-                f"不能挂应收冲减。"
-            )
+        # 申请时按未收赊销余额预检；若进入待审，审批通过时会在订单+退款行锁内用
+        # _check_adjustment_limits 重新终校，防止待审期间收款/其他冲减改变可冲额度。
+        limits = self._check_adjustment_limits(order=order, amount=amount)
+        cash_paid = limits["paid_total"]
+        cash_refunded = limits["cash_refunded"]
+        credit_memo_prev = limits["credit_memo_total"]
+        order_payable = limits["order_payable"]
+        needs_approval = self._refund_needs_approval(amount)
 
         kind_value = payload.adjust_kind.value
         label = self._ADJUST_KIND_LABELS.get(kind_value, "应收调整")
@@ -1154,11 +1305,16 @@ class FinanceService:
             return_id=None,
             refund_amount=amount,
             refund_method=CREDIT_MEMO_METHOD,
-            refund_time=now,
-            status=RefundStatus.SUCCESS.value,
+            # 达到审批阈值时先挂 PENDING，不冲应收/账单；审批通过时再写 refund_time 并入账。
+            refund_time=None if needs_approval else now,
+            status=(
+                RefundStatus.PENDING.value
+                if needs_approval
+                else RefundStatus.SUCCESS.value
+            ),
             refund_kind=kind_value,
             third_party_no="",
-            remark=f"【{label}】{payload.reason.strip()}",
+            remark=f"【{label}】{payload.reason.strip()}"[:255],
         )
         try:
             with db.session.begin_nested():
@@ -1176,33 +1332,41 @@ class FinanceService:
             conflict_label="应收调整幂等键",
         )
 
-        limits = {
-            "paid_total": cash_paid,
-            "cash_refunded": cash_refunded,
-            "credit_memo_total": credit_memo_prev,
-            "order_payable": order_payable,
-            "return_refunded_before": Decimal("0.00"),
-            "return_refundable": Decimal("0.00"),
-        }
-        self._apply_refund_posting(
-            order=order,
-            sr_note=None,
-            refund=adjustment,
-            limits=limits,
-            reduces_cash=False,
-        )
-        AuthService.record_audit(
-            module="finance",
-            action="receivable_adjustment",
-            biz_id=adjustment.id,
-            detail={
-                "adjustment_no": adjustment.refund_no,
-                "order_id": order.id,
-                "amount": str(amount),
-                "adjust_kind": kind_value,
-                "reason": payload.reason.strip(),
-            },
-        )
+        if needs_approval:
+            # 待审批：不冲应收、不重算账单、不推进订单状态，审批通过时在 approve_refund 入账。
+            AuthService.record_audit(
+                module="finance",
+                action="apply_adjustment_pending",
+                biz_id=adjustment.id,
+                detail={
+                    "adjustment_no": adjustment.refund_no,
+                    "order_id": order.id,
+                    "amount": str(amount),
+                    "adjust_kind": kind_value,
+                    "reason": payload.reason.strip(),
+                    "note": "应收调整达到审批阈值，等待 finance:approve 审批",
+                },
+            )
+        else:
+            self._apply_refund_posting(
+                order=order,
+                sr_note=None,
+                refund=adjustment,
+                limits=limits,
+                reduces_cash=False,
+            )
+            AuthService.record_audit(
+                module="finance",
+                action="receivable_adjustment",
+                biz_id=adjustment.id,
+                detail={
+                    "adjustment_no": adjustment.refund_no,
+                    "order_id": order.id,
+                    "amount": str(amount),
+                    "adjust_kind": kind_value,
+                    "reason": payload.reason.strip(),
+                },
+            )
         db.session.commit()
         return adjustment.to_dict()
 
@@ -1222,16 +1386,17 @@ class FinanceService:
         if getattr(query, "refund_kind", None):
             stmt = stmt.where(Refund.refund_kind == query.refund_kind.value)
         if query.keyword:
-            stmt = stmt.where(Refund.refund_no.ilike(f"%{query.keyword}%"))
+            stmt = stmt.where(Refund.refund_no.ilike(escape_like(query.keyword), escape="\\"))
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
         rows = db.session.scalars(
             stmt.order_by(Refund.id.desc()).offset(offset).limit(query.page_size)
         ).all()
-        return [r.to_dict() for r in rows], total
+        return self._enrich_order_refs([r.to_dict() for r in rows], include_return_no=True), total
 
     # --- Brush Order Costs (`brush_order_cost`) ---
 
+    @transactional
     def record_brush_cost(
         self,
         *,
@@ -1258,6 +1423,8 @@ class FinanceService:
         was_normal_active = (
             order.is_exclude_stat == 0
             and order.order_status != OrderStatus.CANCELLED.value
+            and order.source_order_id is None
+            and order.source_return_id is None
         )
         order.order_type = OrderType.BRUSH.value
         order.is_exclude_stat = 1
@@ -1317,7 +1484,7 @@ class FinanceService:
         rows = db.session.scalars(
             stmt.order_by(BrushOrderCost.id.desc()).offset(offset).limit(query.page_size)
         ).all()
-        return [r.to_dict() for r in rows], total
+        return self._enrich_order_refs([r.to_dict() for r in rows]), total
 
     def settle_brush_cost(
         self, *, cost_id: int, ctx: RequestContext | None = None
@@ -1426,12 +1593,41 @@ class FinanceService:
                 ).where(Customer.id.in_(cust_ids))
             ).all()
         }
+        st_ids = [r.id for r in rows]
+        live_unpaid_map: dict[int, Decimal] = {sid: Decimal("0.00") for sid in st_ids}
+        if st_ids:
+            linked_orders = list(
+                db.session.scalars(
+                    select(OrderInfo).where(
+                        OrderInfo.statement_id.in_(st_ids),
+                        OrderInfo.deleted_at == DELETED_AT_ZERO,
+                        OrderInfo.order_status != OrderStatus.CANCELLED.value,
+                    )
+                ).all()
+            )
+            if linked_orders:
+                pm, crm, cmm = self._order_cash_and_credit_maps(
+                    order_ids=[o.id for o in linked_orders]
+                )
+                for lo in linked_orders:
+                    sid = int(lo.statement_id or 0)
+                    cash_r = crm.get(lo.id, Decimal("0.00"))
+                    all_r = cash_r + cmm.get(lo.id, Decimal("0.00"))
+                    rec = max(Decimal(lo.pay_amount or Decimal("0.00")) - all_r, Decimal("0.00"))
+                    np = max(pm.get(lo.id, Decimal("0.00")) - cash_r, Decimal("0.00"))
+                    live_unpaid_map[sid] = live_unpaid_map.get(sid, Decimal("0.00")) + max(
+                        rec - np, Decimal("0.00")
+                    )
+
         today = today_cn()
         result: list[dict[str, Any]] = []
         for r in rows:
             d = r.to_dict()
             cname, due_day, limit = cust_map.get(r.customer_id, ("", 15, Decimal("0.00")))
             unpaid = Decimal(r.unpaid_amount or Decimal("0.00"))
+            live_unpaid = live_unpaid_map.get(r.id, unpaid).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
             is_overdue = bool(
                 r.status != StatementStatus.SETTLED.value
                 and unpaid > Decimal("0.00")
@@ -1441,6 +1637,7 @@ class FinanceService:
             d["customer_name"] = cname
             d["monthly_due_day"] = due_day
             d["credit_limit"] = str(limit.quantize(Decimal("0.01")))
+            d["live_unpaid_amount"] = str(live_unpaid)
             d["is_overdue"] = is_overdue
             d["overdue_days"] = (today - r.due_date).days if is_overdue and r.due_date else 0
             result.append(d)
@@ -1468,6 +1665,10 @@ class FinanceService:
             OrderInfo.order_status != OrderStatus.CANCELLED.value,
             OrderInfo.settlement_type == SettlementType.MONTHLY.value,
             OrderInfo.statement_id.is_(None),
+            # 0 元单（纯赠样/赔偿）与售后补发单不产生应收，绝不进入月结账单
+            OrderInfo.pay_amount > Decimal("0.00"),
+            OrderInfo.source_order_id.is_(None),
+            OrderInfo.source_return_id.is_(None),
             OrderInfo.created_at >= start_dt,
             OrderInfo.created_at <= end_dt,
         ]
@@ -1611,8 +1812,10 @@ class FinanceService:
         if query.customer_id is not None:
             dim_stmt = dim_stmt.where(MonthlyStatement.customer_id == query.customer_id)
         if query.keyword:
+            like = escape_like(query.keyword)
             dim_stmt = dim_stmt.where(
-                MonthlyStatement.statement_no.ilike(f"%{query.keyword}%")
+                MonthlyStatement.statement_no.ilike(like, escape="\\")
+                | MonthlyStatement.remark.ilike(like, escape="\\")
             )
 
         stmt = dim_stmt
@@ -1737,6 +1940,7 @@ class FinanceService:
             db.session.commit()
         return self._enrich_statements(rows=[st])[0]
 
+    @transactional
     def settle_monthly_statement(
         self,
         *,
@@ -1789,8 +1993,8 @@ class FinanceService:
                 fingerprint_payload=settle_fingerprint,
                 conflict_label="月结核销",
             )
-        if st.status == StatementStatus.DRAFT.value:
-            raise BusinessError("草稿状态的月结账单需先确认后再核销收款")
+        if st.status == StatementStatus.DRAFT.value or st.confirmed_at is None:
+            raise BusinessError("未确认对账的月结账单需先确认后再核销收款")
         if st.status == StatementStatus.SETTLED.value or Decimal(st.unpaid_amount) <= Decimal("0.00"):
             raise BusinessError("该月结账单已全部结清")
 
@@ -1886,8 +2090,10 @@ class FinanceService:
                 status=PaymentRecordStatus.SUCCESS.value,
                 third_party_no=child_third_no,
                 settle_batch_no=settle_batch_no,
-                remark=f"月结账单 {st.statement_no} 核销"
-                + (f"；{payload.remark.strip()}" if payload.remark.strip() else ""),
+                remark=(
+                    f"月结账单 {st.statement_no} 核销"
+                    + (f"；{payload.remark.strip()}" if payload.remark.strip() else "")
+                )[:255],
             )
             db.session.add(p)
             remaining = (remaining - take).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -1952,11 +2158,15 @@ class FinanceService:
         )
         result = self._enrich_statements(rows=[st])[0]
         result["allocations"] = allocations
-        IdempotencyService.save_response(
-            biz_type="monthly_settle",
-            effective_key=idem_key,
-            response_data=result,
-            request_fingerprint=request_fingerprint,
-        )
-        db.session.commit()
+        try:
+            IdempotencyService.save_response(
+                biz_type="monthly_settle",
+                effective_key=idem_key,
+                response_data=result,
+                request_fingerprint=request_fingerprint,
+            )
+            db.session.commit()
+        except IntegrityError as exc:
+            db.session.rollback()
+            raise ConflictError("月结核销并发冲突或核销流水号重复，请刷新后重试") from exc
         return result

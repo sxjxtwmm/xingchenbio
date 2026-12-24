@@ -37,7 +37,7 @@ class ProductUpdateSchema(AppSchema):
 class ProductQuerySchema(PaginationQuery):
     category: str | None = None
     cas_no: str | None = None
-    scope: str | None = None  # ALL | GLOBAL | PRIVATE
+    scope: str | None = None  # 已废弃：单租户下忽略，仅为旧前端兼容保留
     grade: str | None = None
     extraction_method: str | None = None
     test_method: str | None = None

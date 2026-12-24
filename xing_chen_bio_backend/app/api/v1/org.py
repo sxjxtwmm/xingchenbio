@@ -39,6 +39,7 @@ from app.schemas.org import (
 )
 from app.services.auth_service import AuthService
 from app.utils.date_util import today_business
+from app.utils.query_util import escape_like
 
 bp = Blueprint("org", __name__, url_prefix="/org")
 
@@ -114,12 +115,12 @@ def list_legal_entities():
     if status is not None:
         stmt = stmt.where(LegalEntity.status == status)
     if keyword:
-        like = f"%{keyword}%"
+        like = escape_like(keyword)
         stmt = stmt.where(
-            LegalEntity.entity_name.ilike(like)
-            | LegalEntity.short_name.ilike(like)
-            | LegalEntity.entity_code.ilike(like)
-            | LegalEntity.tax_no.ilike(like)
+            LegalEntity.entity_name.ilike(like, escape="\\")
+            | LegalEntity.short_name.ilike(like, escape="\\")
+            | LegalEntity.entity_code.ilike(like, escape="\\")
+            | LegalEntity.tax_no.ilike(like, escape="\\")
         )
     rows = list(db.session.scalars(stmt.order_by(LegalEntity.id.desc())).all())
     ent_ids = [r.id for r in rows]
@@ -318,17 +319,18 @@ def update_shop(shop_id: int):
     updates = body.model_dump(exclude_none=True)
     if "entity_id" in body.model_fields_set:
         if body.entity_id in (None, 0):
-            updates["entity_id"] = None
-        else:
-            ent = db.session.scalars(
-                select(LegalEntity).where(
-                    LegalEntity.id == body.entity_id,
-                    LegalEntity.deleted_at == DELETED_AT_ZERO,
-                )
-            ).first()
-            if ent is None:
-                raise NotFoundError("所选归属经营主体不存在")
-            updates["entity_id"] = ent.id
+            raise BusinessError("店铺必须归属一个有效经营主体，不可清空")
+        ent = db.session.scalars(
+            select(LegalEntity).where(
+                LegalEntity.id == body.entity_id,
+                LegalEntity.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if ent is None:
+            raise NotFoundError("所选归属经营主体不存在")
+        if int(ent.status or 0) != 1 and ent.id != shop.entity_id:
+            raise BusinessError(f"经营主体「{ent.entity_name}」已停用，不可分配给店铺")
+        updates["entity_id"] = ent.id
     for k, v in updates.items():
         setattr(shop, k, v.value if k == "platform" else v)
     AuthService.record_audit(

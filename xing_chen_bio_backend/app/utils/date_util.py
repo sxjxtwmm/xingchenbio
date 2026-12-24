@@ -81,12 +81,30 @@ def parse_iso_date(raw: str | None, field_name: str = "date") -> date | None:
         raise ValidationError(f"参数 {field_name} 日期格式无效，应为 YYYY-MM-DD") from exc
 
 
-def validate_date_range(start_date: date | None, end_date: date | None) -> None:
-    """Ensure start_date <= end_date when both bounds are provided."""
+def validate_date_range(
+    start_date: date | None,
+    end_date: date | None,
+    *,
+    max_days: int | None = None,
+) -> None:
+    """Ensure start_date <= end_date when both bounds are provided.
+
+    ``max_days`` optionally caps the inclusive span (end - start + 1) so report
+    queries cannot scan unbounded multi-year histories synchronously.
+    """
     if start_date is not None and end_date is not None and start_date > end_date:
         from app.core.exceptions import ValidationError
 
         raise ValidationError("开始日期不能晚于结束日期")
+    if (
+        max_days is not None
+        and start_date is not None
+        and end_date is not None
+        and (end_date - start_date).days + 1 > max_days
+    ):
+        from app.core.exceptions import ValidationError
+
+        raise ValidationError(f"查询日期跨度不能超过 {max_days} 天，请缩小时间范围后重试")
 
 
 def days_until_expiry(expiry_date: date, ref_date: date | None = None) -> int:

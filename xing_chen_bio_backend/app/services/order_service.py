@@ -82,6 +82,8 @@ from app.services.idempotency_service import IdempotencyService
 from app.services.inventory_service import InventoryService
 from app.utils.codegen import next_doc_no, today_cn
 from app.utils.date_util import calc_monthly_due_date, today_business
+from app.utils.query_util import escape_like
+from app.utils.tx_util import transactional
 from app.utils.unit_util import (
     resolve_stock_deduct_qty,
     sku_unit_scale_factor,
@@ -450,20 +452,27 @@ class OrderService:
             )
             items_by_dn[it.delivery_id].append(item_dict)
 
-        can_view_supplier = True
+        can_view_supplier = False
         try:
             from flask import has_request_context
 
             from app.core.context import get_context
 
-            if has_request_context():
+            if not has_request_context():
+                # 无请求上下文（内部任务/脚本直接调用）不属于对外 API，可保留来源信息；
+                # 任何展示给登录用户的响应都必须按权限判定。
+                can_view_supplier = True
+            else:
                 req_ctx = get_context()
-                if req_ctx.user_id is not None and not req_ctx.is_super_admin:
+                if req_ctx.is_super_admin:
+                    can_view_supplier = True
+                elif req_ctx.user_id is not None:
                     can_view_supplier = any(
                         req_ctx.has_permission(p) for p in SUPPLIER_SOURCE_VIEW_PERMS
                     )
         except Exception:
-            can_view_supplier = True
+            # fail-closed：权限判定异常时按不可见处理，避免上下文异常导致供应商身份泄露
+            can_view_supplier = False
 
         result: list[dict[str, Any]] = []
         for dn in deliveries:
@@ -637,6 +646,10 @@ class OrderService:
 
         order_fingerprint = payload.model_dump(mode="json")
         order_fingerprint.pop("idempotency_key", None)
+        request_fingerprint = IdempotencyService.build_auto_key(
+            biz_type="sales_order_create",
+            fingerprint_payload=order_fingerprint,
+        )
         explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
         idem_key, existing_order_id, is_explicit_idem = IdempotencyService.check_key(
             biz_type="sales_order_create",
@@ -645,6 +658,14 @@ class OrderService:
             conflict_label="销售下单",
         )
         if existing_order_id is not None:
+            if not IdempotencyService.fingerprint_matches(
+                biz_type="sales_order_create",
+                effective_key=idem_key,
+                expected_fingerprint=request_fingerprint,
+            ):
+                raise ConflictError(
+                    f"销售下单幂等键「{idem_key}」已用于另一笔不同请求，已拦截重复提交"
+                )
             replay_order = self.get_order_detail(
                 order_id=int(existing_order_id),
                 ctx=ctx,
@@ -680,6 +701,9 @@ class OrderService:
             raise NotFoundError("客户不存在")
         if int(customer.status if customer.status is not None else 1) != 1:
             raise BusinessError("该客户已停用，禁止创建销售订单")
+        from app.services.customer_service import CustomerService
+
+        CustomerService._assert_customer_owned(customer=customer, ctx=ctx, action_label="下单")
 
         # 售后 0 元补发单：必须关联原单/退货单，且整单只能是 COMP 行，防止借补发夹带
         # 免费正常商品。补发属售后履约、不新增应收，故豁免月结授信/逾期下单拦截。
@@ -688,6 +712,14 @@ class OrderService:
         )
         resolved_source_order_id = payload.source_order_id
         reissue_meta: dict[str, Any] = {}
+        has_pure_comp_lines = bool(payload.items) and all(
+            it.line_type == OrderItemType.COMP for it in payload.items
+        )
+        if has_pure_comp_lines and not is_after_sale_reissue:
+            raise BusinessError(
+                "整单均为赔偿/补发行(COMP)的 0 元补发单必须关联原销售单(source_order_id)"
+                "或退货单(source_return_id)，不允许无原单直接创建"
+            )
         if is_after_sale_reissue:
             if any(it.line_type != OrderItemType.COMP for it in payload.items):
                 raise BusinessError(
@@ -728,6 +760,19 @@ class OrderService:
                     and int(source_order.customer_id) != int(customer.id)
                 ):
                     raise BusinessError("原订单客户与补发单客户不一致")
+                if source_order.order_status == OrderStatus.CANCELLED.value:
+                    raise BusinessError("已取消的原订单不能作为补发依据")
+                if (
+                    int(source_order.is_exclude_stat or 0) == 1
+                    or source_order.order_type == OrderType.BRUSH.value
+                ):
+                    raise BusinessError("刷单/统计排除的原订单不能作为补发依据")
+                if ctx is not None:
+                    AuthService.assert_record_in_scope(
+                        ctx=ctx,
+                        employee_id=source_order.employee_id,
+                        shop_id=source_order.shop_id,
+                    )
 
             # 同退货单历史补发情况仅作审计留痕与软预警：赔偿可能多于原退货量，
             # 本期不设硬上限，跑一段后再定阈值（与赠品/赔偿行口径一致）。
@@ -743,6 +788,7 @@ class OrderService:
                     .where(
                         OrderInfo.source_return_id == payload.source_return_id,
                         OrderInfo.deleted_at == DELETED_AT_ZERO,
+                        OrderInfo.order_status != OrderStatus.CANCELLED.value,
                         OrderItem.deleted_at == DELETED_AT_ZERO,
                         OrderItem.line_type == OrderItemType.COMP.value,
                     )
@@ -757,6 +803,14 @@ class OrderService:
                 ),
             }
 
+        if ctx is not None and not ctx.is_super_admin and ctx.data_scope == "SELF":
+            if (
+                payload.employee_id is not None
+                and ctx.employee_id is not None
+                and payload.employee_id != ctx.employee_id
+            ):
+                raise PermissionDeniedError("个人数据权限不允许替其他员工录单")
+
         if payload.employee_id is not None:
             target_emp = db.session.scalars(
                 select(Employee).where(
@@ -769,11 +823,21 @@ class OrderService:
             if int(target_emp.status or 0) != 1:
                 raise BusinessError("目标员工已离职，不能分派订单业绩")
 
-        employee_id, attribution_source = self._infer_sales_employee(
-            shop_id=payload.shop_id,
-            explicit_employee_id=payload.employee_id,
-            operator_employee_id=operator_employee_id,
-        )
+        if (
+            ctx is not None
+            and not ctx.is_super_admin
+            and ctx.data_scope == "SELF"
+            and payload.employee_id is None
+            and ctx.employee_id is not None
+        ):
+            employee_id = ctx.employee_id
+            attribution_source = "self_scope"
+        else:
+            employee_id, attribution_source = self._infer_sales_employee(
+                shop_id=payload.shop_id,
+                explicit_employee_id=payload.employee_id,
+                operator_employee_id=operator_employee_id,
+            )
 
         is_brush = payload.order_type == OrderType.BRUSH or payload.is_exclude_stat == 1
         now = _now_naive()
@@ -808,12 +872,19 @@ class OrderService:
         if resolved_settlement == SettlementType.MONTHLY.value and cust_settlement != SettlementType.MONTHLY.value:
             raise BusinessError("该客户未开通月结结算，请先在客户档案中开启月结并设置结清日")
 
-        effective_paid = False if resolved_settlement == SettlementType.MONTHLY.value else bool(payload.paid)
-        order_due_date = (
-            calc_monthly_due_date(today_cn(), int(customer.monthly_due_day or 15))
-            if resolved_settlement == SettlementType.MONTHLY.value
-            else None
-        )
+        if is_after_sale_reissue:
+            # 0 元补发单属售后履约，不产生应收：强制现结已付、无到期日，
+            # 绝不进入月结账单。
+            resolved_settlement = SettlementType.PREPAID.value
+            effective_paid = True
+            order_due_date = None
+        else:
+            effective_paid = False if resolved_settlement == SettlementType.MONTHLY.value else bool(payload.paid)
+            order_due_date = (
+                calc_monthly_due_date(today_cn(), int(customer.monthly_due_day or 15))
+                if resolved_settlement == SettlementType.MONTHLY.value
+                else None
+            )
 
         try:
             resolved_order_no = (
@@ -1169,6 +1240,7 @@ class OrderService:
                 biz_id=order.id,
                 is_explicit=is_explicit_idem,
                 conflict_label="销售下单幂等键",
+                request_fingerprint=request_fingerprint,
             )
             db.session.commit()
         except Exception:
@@ -1219,11 +1291,16 @@ class OrderService:
         if query.order_status:
             stmt = stmt.where(OrderInfo.order_status == query.order_status.value)
         if query.keyword:
-            like = f"%{query.keyword}%"
+            like = escape_like(query.keyword)
+            cust_sq = select(Customer.id).where(
+                Customer.customer_name.ilike(like, escape="\\"),
+                Customer.deleted_at == DELETED_AT_ZERO,
+            )
             stmt = stmt.where(
-                OrderInfo.order_no.ilike(like)
-                | OrderInfo.platform_order_no.ilike(like)
-                | OrderInfo.consignee.ilike(like)
+                OrderInfo.order_no.ilike(like, escape="\\")
+                | OrderInfo.platform_order_no.ilike(like, escape="\\")
+                | OrderInfo.consignee.ilike(like, escape="\\")
+                | OrderInfo.customer_id.in_(cust_sq)
             )
         if query.start_date:
             stmt = stmt.where(OrderInfo.created_at >= datetime.combine(query.start_date, time.min))
@@ -1440,6 +1517,7 @@ class OrderService:
         data["deliveries"] = enriched_deliveries
         data["delivery_count"] = len(enriched_deliveries)
         data["warehouse_stock_map"] = dict(warehouse_stock_map)
+        data["warehouse_stock_sku_ids"] = sorted(sku_ids_set)
         if order.order_status in {OrderStatus.DELIVERED.value, OrderStatus.FINISHED.value} or all_items_shipped:
             data["ship_progress"] = "FULL"
         elif any_item_shipped or enriched_deliveries:
@@ -1449,6 +1527,58 @@ class OrderService:
         data["payments"] = [p.to_dict() for p in payments]
         data["refunds"] = [r.to_dict() for r in refunds]
         data["brush_cost"] = brush_cost.to_dict() if brush_cost else None
+
+        # 权威 Decimal 财务台账汇总，避免前端用 JS 浮点重复推算且漏算贷项冲减上限
+        cash_paid = sum(
+            (Decimal(p.pay_amount or Decimal("0.00")) for p in payments if p.status == PaymentRecordStatus.SUCCESS.value),
+            Decimal("0.00"),
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        cash_refunded = sum(
+            (
+                Decimal(r.refund_amount or Decimal("0.00"))
+                for r in refunds
+                if r.status == RefundStatus.SUCCESS.value
+                and (r.refund_method or "").strip().lower() != CREDIT_MEMO_METHOD
+            ),
+            Decimal("0.00"),
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        credit_memo_total = sum(
+            (
+                Decimal(r.refund_amount or Decimal("0.00"))
+                for r in refunds
+                if r.status == RefundStatus.SUCCESS.value
+                and (r.refund_method or "").strip().lower() == CREDIT_MEMO_METHOD
+            ),
+            Decimal("0.00"),
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        order_payable = Decimal(order.pay_amount or Decimal("0.00")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        receivable_amount = max(
+            order_payable - cash_refunded - credit_memo_total, Decimal("0.00")
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        net_paid_amount = max(cash_paid - cash_refunded, Decimal("0.00")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        unpaid_amount = max(receivable_amount - net_paid_amount, Decimal("0.00")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        cash_refundable_amount = max(
+            min(cash_paid - cash_refunded, receivable_amount),
+            Decimal("0.00"),
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        try:
+            risk_mode = str(current_app.config.get("SHIP_PAYMENT_RISK_MODE", "audit") or "audit").lower()
+        except RuntimeError:
+            risk_mode = "audit"
+        data["cash_paid_amount"] = cash_paid
+        data["cash_refunded_amount"] = cash_refunded
+        data["credit_memo_amount"] = credit_memo_total
+        data["receivable_amount"] = receivable_amount
+        data["net_paid_amount"] = net_paid_amount
+        data["unpaid_amount"] = unpaid_amount
+        data["cash_refundable_amount"] = cash_refundable_amount
+        data["ship_payment_risk_mode"] = risk_mode
         return data
 
     def update_order(
@@ -1465,6 +1595,21 @@ class OrderService:
             raise BusinessError("已取消的订单不允许编辑")
         if order.order_status == OrderStatus.FINISHED.value:
             raise BusinessError("已完结的订单不允许编辑")
+        if order.order_status in {
+            OrderStatus.DELIVERED.value,
+            OrderStatus.PARTIAL_DELIVERED.value,
+        }:
+            protected_fields = ("consignee", "consignee_phone", "consignee_address")
+            changed = [
+                f
+                for f in protected_fields
+                if getattr(payload, f, None) is not None
+                and getattr(payload, f) != getattr(order, f)
+            ]
+            if changed:
+                raise BusinessError(
+                    "订单已发货/部分发货，仅允许修改备注，不能修改收货人、电话或地址"
+                )
         if (
             payload.platform_order_no is not None
             and (payload.platform_order_no or "").strip() != (order.platform_order_no or "")
@@ -1624,11 +1769,13 @@ class OrderService:
         processing_refund_cnt = db.session.scalar(
             select(func.count(Refund.id)).where(
                 Refund.order_id == order.id,
-                Refund.status == RefundStatus.PROCESSING.value,
+                Refund.status.in_(
+                    (RefundStatus.PROCESSING.value, RefundStatus.PENDING.value)
+                ),
             )
         )
         if processing_refund_cnt:
-            raise BusinessError("该订单存在处理中的退款流水，请待退款完成后再取消订单")
+            raise BusinessError("该订单存在处理中或待审批的退款/调整单，请待审批完成后再取消订单")
         paid_total = Decimal(
             db.session.scalar(
                 select(func.coalesce(func.sum(OrderPayment.pay_amount), Decimal("0.00"))).where(
@@ -1661,7 +1808,10 @@ class OrderService:
         )
         order.order_status = OrderStatus.CANCELLED.value
         order.cancel_time = _now_naive()
-        if order.customer_id is not None and order.is_exclude_stat == 0:
+        is_reissue = (
+            order.source_order_id is not None or order.source_return_id is not None
+        )
+        if order.customer_id is not None and order.is_exclude_stat == 0 and not is_reissue:
             customer = db.session.scalars(
                 select(Customer).where(
                     Customer.id == order.customer_id,
@@ -1728,7 +1878,11 @@ class OrderService:
             select(func.count(Refund.id)).where(
                 Refund.order_id == order.id,
                 Refund.status.in_(
-                    (RefundStatus.PROCESSING.value, RefundStatus.SUCCESS.value)
+                    (
+                        RefundStatus.PENDING.value,
+                        RefundStatus.PROCESSING.value,
+                        RefundStatus.SUCCESS.value,
+                    )
                 ),
             )
         )
@@ -1750,10 +1904,14 @@ class OrderService:
         detached_stmt_id = self._guard_statement_before_cancel_or_delete(
             order=order, action_label="删除"
         )
+        is_reissue = (
+            order.source_order_id is not None or order.source_return_id is not None
+        )
         if (
             order.order_status != OrderStatus.CANCELLED.value
             and order.customer_id is not None
             and order.is_exclude_stat == 0
+            and not is_reissue
         ):
             customer = db.session.scalars(
                 select(Customer).where(
@@ -1912,12 +2070,32 @@ class OrderService:
                 )
             return converted
         if allow_unconvertible_zero:
-            # Explicit mark_completed=True closes the entire order immediately
+            # 勾选「标记已发齐」但实发单位无法换算时，单行折算抵扣量记 0；
+            # mark_completed 会由状态机直接把订单置为发齐完结，库存仍按实发数量扣减，
+            # 不会留下“未发完可重复发货”的口子。不能在此按 remaining 回填：同一订单行
+            # 可能对应多个拆包/替代 SKU 明细，逐行回填会让第一条抢占全部额度导致后续报错。
             return Decimal("0.0000")
         raise BusinessError(
             f"{label_prefix}订单明细 {o_item.id} 实发单位({req_unit or '未填'})与订单单位({o_item.unit or o_unit or '未填'})无法自动换算，"
             "请显式填写折算抵扣量(order_fulfill_qty)、为SKU配置辅助单位换算系数，或勾选「标记已发齐」"
         )
+
+    @staticmethod
+    def _resolve_drop_ship_cost(
+        req_cost: Decimal | None,
+        o_item: OrderItem,
+        is_drop_ship: bool,
+    ) -> Decimal:
+        """代发单位成本：前端显式传入优先；未传(None)时回退订单行基准单位成本快照。
+
+        不能把“未填写”当成 0，否则部分代发/拆包发货的实际成本静默记 0、毛利虚高。
+        非代发(自有库存)不走代发成本，返回 0（实际成本由批次 FEFO 结转）。
+        """
+        if not is_drop_ship:
+            return Decimal("0.0000")
+        if req_cost is not None:
+            return Decimal(req_cost)
+        return Decimal(o_item.cost_price_snapshot or Decimal("0.0000"))
 
     def _validate_delivery_targets(
         self,
@@ -1970,6 +2148,24 @@ class OrderService:
         if missing:
             raise NotFoundError(f"实发商品 SKU 不存在: {sorted(missing)}")
 
+    def _assert_stock_execution_perm(
+        self, ctx: RequestContext | None, action: str
+    ) -> None:
+        """实际仓库出入库动作（寄样出库、退货质检回库）仅仓管/管理员可执行。
+
+        销售线可创建寄样/退货申请、填写物流与跟进，但不能直接增减真实库存；
+        与订单发货 fulfillment:ship、库存写 inventory:write 口径一致。
+        内部任务/脚本调用（ctx=None）不拦截。
+        """
+        if ctx is None or getattr(ctx, "is_super_admin", False):
+            return
+        if ctx.has_permission("fulfillment:ship") or ctx.has_permission("inventory:write"):
+            return
+        raise PermissionDeniedError(
+            f"{action}属于仓库执行动作，需要发货/库存权限（仓管或管理员）；"
+            "销售可提交申请并跟进物流，实际出库/入库由仓管操作。"
+        )
+
     def _evaluate_ship_payment_risk(
         self, order: OrderInfo, ctx: RequestContext | None
     ) -> dict[str, Any] | None:
@@ -1980,8 +2176,8 @@ class OrderService:
         - block：先款后货订单仍有未收余额时，无 finance:write/超管权限直接拦截，
           有权限者放行并标记 action=override。
         月结/已挂账单走授信与账单核销，不在发货环节重复卡；白名单客户直接跳过。
-        净未收化简为 pay_amount - 成功收款合计 - 贷项(credit_memo)退款合计；
-        现金退款与已收现金对冲，不影响“客户是否仍欠货款”。
+        净未收 = (应付 - 贷项冲减) - (成功收款 - 现金退款)；发货前现金退款会降低
+        净已收，因此退现金（含赔偿/退货退款）后仍按实际净收款判断是否满足款到发货。
         """
         mode = str(
             current_app.config.get("SHIP_PAYMENT_CHECK_MODE", "audit") or "audit"
@@ -1993,10 +2189,8 @@ class OrderService:
         if order.customer_id and int(order.customer_id) in {int(x) for x in whitelist}:
             return None
 
-        customer = db.session.get(Customer, order.customer_id) if order.customer_id else None
-        settlement = (
-            customer.settlement_type if customer is not None else None
-        ) or SettlementType.PREPAID.value
+        # 以订单自身结算方式为准：月结客户下的现结单(PREPAID)不能借客户月结属性绕过。
+        settlement = getattr(order, "settlement_type", None) or SettlementType.PREPAID.value
         if order.statement_id is not None or settlement == SettlementType.MONTHLY.value:
             return None
 
@@ -2013,6 +2207,16 @@ class OrderService:
             )
             or Decimal("0.00")
         )
+        cash_refund_total = Decimal(
+            db.session.scalar(
+                select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
+                    Refund.order_id == order.id,
+                    Refund.status == RefundStatus.SUCCESS.value,
+                    func.coalesce(Refund.refund_method, "") != CREDIT_MEMO_METHOD,
+                )
+            )
+            or Decimal("0.00")
+        )
         credit_total = Decimal(
             db.session.scalar(
                 select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
@@ -2023,7 +2227,9 @@ class OrderService:
             )
             or Decimal("0.00")
         )
-        unpaid = max(payable - paid_total - credit_total, Decimal("0.00"))
+        net_cash_paid = max(paid_total - cash_refund_total, Decimal("0.00"))
+        receivable = max(payable - credit_total, Decimal("0.00"))
+        unpaid = max(receivable - net_cash_paid, Decimal("0.00"))
         if unpaid < Decimal("0.01"):
             return None
 
@@ -2059,6 +2265,10 @@ class OrderService:
     ) -> dict[str, Any]:
         ship_fingerprint = payload.model_dump(mode="json")
         ship_fingerprint.pop("idempotency_key", None)
+        ship_request_fingerprint = IdempotencyService.build_auto_key(
+            biz_type="delivery_ship",
+            fingerprint_payload=ship_fingerprint,
+        )
         explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
         idem_key, existing_delivery_id, is_explicit_idem = IdempotencyService.check_key(
             biz_type="delivery_ship",
@@ -2067,6 +2277,14 @@ class OrderService:
             conflict_label="订单发货",
         )
         if existing_delivery_id is not None:
+            if not IdempotencyService.fingerprint_matches(
+                biz_type="delivery_ship",
+                effective_key=idem_key,
+                expected_fingerprint=ship_request_fingerprint,
+            ):
+                raise ConflictError(
+                    f"订单发货幂等键「{idem_key}」已用于另一笔不同请求，已拦截重复提交"
+                )
             replay_delivery = self.get_delivery_detail(
                 delivery_id=int(existing_delivery_id),
                 ctx=ctx,
@@ -2187,7 +2405,9 @@ class OrderService:
                         req_it.quantity,
                         req_unit,
                         fulfill_qty,
-                        req_it.drop_ship_cost_price,
+                        self._resolve_drop_ship_cost(
+                            req_it.drop_ship_cost_price, o_item, is_drop_ship
+                        ),
                         (req_it.remark or "").strip(),
                     )
                 )
@@ -2397,6 +2617,7 @@ class OrderService:
                 biz_id=delivery.id,
                 is_explicit=is_explicit_idem,
                 conflict_label="发货幂等键",
+                request_fingerprint=ship_request_fingerprint,
             )
             db.session.commit()
         except Exception:
@@ -2423,6 +2644,10 @@ class OrderService:
         """Atomically create multiple deliveries for one order (e.g., item A from warehouse + item B drop-ship)."""
         batch_fingerprint = payload.model_dump(mode="json")
         batch_fingerprint.pop("idempotency_key", None)
+        batch_request_fingerprint = IdempotencyService.build_auto_key(
+            biz_type="delivery_ship_batch",
+            fingerprint_payload=batch_fingerprint,
+        )
         explicit_idem_key = IdempotencyService.resolve_explicit_key(payload.idempotency_key)
         idem_key, existing_batch_ref, is_explicit_idem = IdempotencyService.check_key(
             biz_type="delivery_ship_batch",
@@ -2431,14 +2656,31 @@ class OrderService:
             conflict_label="批量发货",
         )
         if existing_batch_ref is not None:
-            idem_record = IdempotencyService.get_record(
+            # 重放前先做权限/数据范围校验：缓存响应包含完整发货明细，
+            # 不能因为拿着旧幂等键就绕过仓管权限或跨店铺可见性。
+            self._assert_stock_execution_perm(ctx, "批量发货")
+            self._get_order_checked(
+                order_id=payload.order_id, ctx=ctx, for_update=False
+            )
+            if not IdempotencyService.fingerprint_matches(
                 biz_type="delivery_ship_batch",
                 effective_key=idem_key,
+                expected_fingerprint=batch_request_fingerprint,
+            ):
+                raise ConflictError(
+                    f"批量发货幂等键「{idem_key}」已用于另一笔不同请求，已拦截重复提交"
+                )
+            replay_batch = IdempotencyService.replay_response(
+                biz_type="delivery_ship_batch",
+                effective_key=idem_key,
+                expected_fingerprint=batch_request_fingerprint,
             )
-            replay_batch = IdempotencyService.load_response(idem_record)
-            if replay_batch is not None:
-                replay_batch["idempotent_replay"] = True
-                return replay_batch
+            if replay_batch is None:
+                raise ConflictError(
+                    f"批量发货幂等键「{idem_key}」已处理，已拦截重复提交"
+                )
+            replay_batch["idempotent_replay"] = True
+            return replay_batch
 
         order = self._get_order_checked(
             order_id=payload.order_id, ctx=ctx, for_update=True
@@ -2462,8 +2704,9 @@ class OrderService:
             )
             if total_refunded >= order_payable:
                 raise BusinessError("该订单已全额退款，禁止继续发货")
-        # 批量发货同样执行收款强控（block 模式无权限即整单回滚）；audit 模式不阻断，留痕以单发为准
-        self._evaluate_ship_payment_risk(order, ctx)
+        # 批量发货同样执行收款风控：block 无权限即整单回滚；audit/override 结果
+        # 保留到 ship_batch 审计与接口返回，避免批量拆包绕过留痕。
+        payment_risk = self._evaluate_ship_payment_risk(order, ctx)
         self._validate_delivery_targets(
             warehouse_ids={pkg.warehouse_id for pkg in payload.packages if pkg.delivery_type == DeliveryType.SELF},
             supplier_ids={pkg.supplier_id for pkg in payload.packages if pkg.delivery_type == DeliveryType.DROP_SHIP and pkg.supplier_id},
@@ -2558,7 +2801,11 @@ class OrderService:
                         req_it.quantity,
                         req_unit,
                         fulfill_qty,
-                        req_it.drop_ship_cost_price,
+                        self._resolve_drop_ship_cost(
+                            req_it.drop_ship_cost_price,
+                            o_item,
+                            pkg.delivery_type == DeliveryType.DROP_SHIP,
+                        ),
                         (req_it.remark or "").strip(),
                     )
                 )
@@ -2741,6 +2988,11 @@ class OrderService:
                     "delivery_nos": [d.delivery_no for d in created_deliveries],
                     "delivery_count": len(created_deliveries),
                     "all_shipped": all_shipped,
+                    **(
+                        {"payment_risk": payment_risk}
+                        if payment_risk is not None
+                        else {}
+                    ),
                 },
             )
             enriched = self._enrich_deliveries(deliveries=created_deliveries)
@@ -2752,6 +3004,11 @@ class OrderService:
                 "ship_progress": "FULL" if all_shipped else "PARTIAL",
                 "delivery_count": len(enriched),
                 "deliveries": enriched,
+                **(
+                    {"payment_warning": payment_risk}
+                    if payment_risk is not None
+                    else {}
+                ),
             }
             IdempotencyService.record_key(
                 biz_type="delivery_ship_batch",
@@ -2760,6 +3017,7 @@ class OrderService:
                 is_explicit=is_explicit_idem,
                 conflict_label="批量发货幂等键",
                 response_data=result,
+                request_fingerprint=batch_request_fingerprint,
             )
             db.session.commit()
             return result
@@ -2803,9 +3061,9 @@ class OrderService:
         if query.status:
             stmt = stmt.where(DeliveryNote.status == query.status)
         if query.keyword:
-            like = f"%{query.keyword}%"
+            like = escape_like(query.keyword)
             stmt = stmt.where(
-                DeliveryNote.delivery_no.ilike(like) | DeliveryNote.tracking_no.ilike(like)
+                DeliveryNote.delivery_no.ilike(like, escape="\\") | DeliveryNote.tracking_no.ilike(like, escape="\\")
             )
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
@@ -3114,6 +3372,11 @@ class OrderService:
                 warehouse_ids={payload.warehouse_id},
                 supplier_ids=set(),
             )
+        # 创建即质检入库会直接增加/锁定库存，属于仓库执行动作，销售线需走申请由仓管入库。
+        if payload.auto_store and any(
+            req.return_type == ReturnType.RETURN_AND_REFUND for req in payload.items
+        ):
+            self._assert_stock_execution_perm(ctx, "退货创建即质检入库")
 
         order_items = {
             item.id: item
@@ -3343,16 +3606,42 @@ class OrderService:
         if query.status:
             stmt = stmt.where(SalesReturnNote.status == query.status)
         if query.keyword:
-            like = f"%{query.keyword}%"
+            like = escape_like(query.keyword)
             stmt = stmt.where(
-                SalesReturnNote.return_no.ilike(like) | SalesReturnNote.tracking_no.ilike(like)
+                SalesReturnNote.return_no.ilike(like, escape="\\") | SalesReturnNote.tracking_no.ilike(like, escape="\\")
             )
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
         rows = db.session.scalars(
             stmt.order_by(SalesReturnNote.id.desc()).offset(offset).limit(query.page_size)
         ).all()
-        return self._enrich_entity_names(rows=[r.to_dict() for r in rows]), total
+        enriched = self._enrich_entity_names(rows=[r.to_dict() for r in rows])
+        if enriched:
+            ret_ids = [int(r["id"]) for r in enriched]
+            order_ids = {int(r["order_id"]) for r in enriched if r.get("order_id")}
+            order_no_map: dict[int, str] = {}
+            if order_ids:
+                order_no_map = {
+                    int(oid): str(ono or "")
+                    for oid, ono in db.session.execute(
+                        select(OrderInfo.id, OrderInfo.order_no).where(OrderInfo.id.in_(order_ids))
+                    ).all()
+                }
+            item_type_rows = db.session.execute(
+                select(SalesReturnItem.return_id, SalesReturnItem.return_type).where(
+                    SalesReturnItem.return_id.in_(ret_ids),
+                )
+            ).all()
+            types_by_return: dict[int, list[int]] = {}
+            for rid, rtype in item_type_rows:
+                types_by_return.setdefault(int(rid), []).append(int(rtype or 0))
+            for row in enriched:
+                row["order_no"] = order_no_map.get(int(row["order_id"]), "") if row.get("order_id") else ""
+                types = types_by_return.get(int(row["id"]), [])
+                row["is_refund_only"] = bool(types) and all(
+                    t == int(ReturnType.REFUND_ONLY) for t in types
+                )
+        return enriched, total
 
     def get_return_detail(
         self,
@@ -3373,13 +3662,64 @@ class OrderService:
             shop_id=note.shop_id,
             ctx=ctx,
         )
-        items = db.session.scalars(
-            select(SalesReturnItem).where(
-                SalesReturnItem.return_id == note.id,
-            )
+        items = list(
+            db.session.scalars(
+                select(SalesReturnItem).where(
+                    SalesReturnItem.return_id == note.id,
+                )
+            ).all()
+        )
+        data = self._enrich_entity_names(rows=[note.to_dict()])[0]
+        order_no = db.session.scalar(
+            select(OrderInfo.order_no).where(OrderInfo.id == note.order_id)
+        )
+        data["order_no"] = str(order_no or "")
+
+        oi_ids = {int(i.order_item_id) for i in items}
+        oi_map: dict[int, tuple[int, str]] = {}
+        if oi_ids:
+            for oi_id, sku_id, oi_unit in db.session.execute(
+                select(OrderItem.id, OrderItem.sku_id, OrderItem.unit).where(
+                    OrderItem.id.in_(oi_ids)
+                )
+            ).all():
+                oi_map[int(oi_id)] = (int(sku_id), str(oi_unit or ""))
+        sku_meta = self._load_sku_meta(sku_ids={v[0] for v in oi_map.values()})
+        batch_ids = {int(i.batch_id) for i in items if i.batch_id is not None}
+        batch_no_map: dict[int, str] = {}
+        if batch_ids:
+            batch_no_map = {
+                int(bid): str(bno or "")
+                for bid, bno in db.session.execute(
+                    select(InventoryBatch.id, InventoryBatch.batch_no).where(
+                        InventoryBatch.id.in_(batch_ids)
+                    )
+                ).all()
+            }
+
+        enriched_items: list[dict[str, Any]] = []
+        for it in items:
+            row = it.to_dict()
+            sku_id_val, oi_unit = oi_map.get(int(it.order_item_id), (0, ""))
+            meta = sku_meta.get(sku_id_val, {})
+            row["sku_id"] = sku_id_val or None
+            row["sku_code"] = meta.get("sku_code", "")
+            row["product_name"] = meta.get("product_name", "")
+            row["package_size"] = meta.get("package_size", "")
+            row["unit"] = oi_unit or meta.get("base_unit", "")
+            row["batch_no"] = batch_no_map.get(int(it.batch_id), "") if it.batch_id is not None else ""
+            enriched_items.append(row)
+        data["items"] = enriched_items
+        data["is_refund_only"] = bool(items) and all(
+            int(it.return_type or 0) == int(ReturnType.REFUND_ONLY) for it in items
+        )
+
+        dispositions = db.session.scalars(
+            select(SalesReturnDisposition)
+            .where(SalesReturnDisposition.return_id == note.id)
+            .order_by(SalesReturnDisposition.id.asc())
         ).all()
-        data = note.to_dict()
-        data["items"] = [i.to_dict() for i in items]
+        data["dispositions"] = [d.to_dict() for d in dispositions]
         return data
 
     _RETURN_TRANSITIONS: dict[str, set[str]] = {
@@ -3417,6 +3757,7 @@ class OrderService:
         SampleStatus.CANCELLED.value: set(),
     }
 
+    @transactional
     def update_return_status(
         self,
         *,
@@ -3454,11 +3795,41 @@ class OrderService:
             ctx=ctx,
         )
         target_status = payload.status.value
+        if payload.dispositions and target_status != ReturnStatus.STORED.value:
+            raise BusinessError("质检处置明细(dispositions)仅允许在质检入库(STORED)时提交")
+        return_item_types = db.session.scalars(
+            select(SalesReturnItem.return_type).where(
+                SalesReturnItem.return_id == note.id
+            )
+        ).all()
+        is_refund_only_return = bool(return_item_types) and all(
+            int(rt or 0) == int(ReturnType.REFUND_ONLY)
+            for rt in return_item_types
+        )
+        if is_refund_only_return and target_status in {
+            ReturnStatus.RECEIVED.value,
+            ReturnStatus.STORED.value,
+        }:
+            raise BusinessError(
+                "仅退款不退货(REFUND_ONLY)的退货单没有实物签收/入库环节，"
+                "请直接推进为已退款(REFUNDED)"
+            )
+        # 质检入库（含良品/隔离/报废 disposition 与库存回补）是仓库执行动作；
+        # 销售线可推进申请/签收跟进，但 STORED 必须由仓管/管理员操作。
+        if target_status == ReturnStatus.STORED.value:
+            self._assert_stock_execution_perm(ctx, "退货质检入库")
         credit_memo = None
         status_already_updated = False
         inspection_dispositions = None
         if target_status != note.status:
-            allowed = self._RETURN_TRANSITIONS.get(note.status, set())
+            allowed = set(self._RETURN_TRANSITIONS.get(note.status, set()))
+            if (
+                is_refund_only_return
+                and note.status == ReturnStatus.APPLY.value
+                and target_status == ReturnStatus.REFUNDED.value
+            ):
+                # 仅退款不退货：无实物环节，足额退款后允许 APPLY 直接关闭为 REFUNDED
+                allowed.add(ReturnStatus.REFUNDED.value)
             if target_status not in allowed:
                 raise BusinessError(f"退货单当前状态({note.status})不允许直接变更为 {target_status}")
             if target_status == ReturnStatus.STORED.value and note.status in {
@@ -3623,7 +3994,11 @@ class OrderService:
                         select(func.coalesce(func.sum(Refund.refund_amount), Decimal("0.00"))).where(
                             Refund.return_id == note.id,
                             Refund.status.in_(
-                                (RefundStatus.PROCESSING.value, RefundStatus.SUCCESS.value)
+                                (
+                                    RefundStatus.PENDING.value,
+                                    RefundStatus.PROCESSING.value,
+                                    RefundStatus.SUCCESS.value,
+                                )
                             ),
                         )
                     )
@@ -3633,6 +4008,76 @@ class OrderService:
                     raise BusinessError(
                         f"该退货单已关联退款记录 ¥{linked_refund_amt:.2f}，禁止驳回"
                     )
+                note.status = ReturnStatus.REJECTED.value
+                status_already_updated = True
+                db.session.flush()
+                # 若被驳回的退货单包含仅退款(REFUND_ONLY)明细且原订单因该仅退款被推进为 DELIVERED，
+                # 驳回后需重算剩余履约量：未满额则回退为 PARTIAL_DELIVERED/PAID，防止剩余未发数量永久锁死无法发货。
+                has_rejected_refund_only = any(
+                    int(rt or 0) == int(ReturnType.REFUND_ONLY)
+                    for rt in return_item_types
+                )
+                if has_rejected_refund_only and order.order_status == OrderStatus.DELIVERED.value:
+                    o_items = list(
+                        db.session.scalars(
+                            select(OrderItem).where(
+                                OrderItem.order_id == order.id,
+                                OrderItem.deleted_at == DELETED_AT_ZERO,
+                            )
+                        ).all()
+                    )
+                    if o_items:
+                        oi_ids = [int(oi.id) for oi in o_items]
+                        shipped_by_item = {
+                            int(row[0]): Decimal(row[1] or Decimal("0"))
+                            for row in db.session.execute(
+                                select(
+                                    DeliveryItem.order_item_id,
+                                    func.sum(
+                                        func.coalesce(
+                                            DeliveryItem.order_fulfill_qty,
+                                            DeliveryItem.quantity,
+                                        )
+                                    ),
+                                )
+                                .join(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
+                                .where(
+                                    DeliveryItem.order_item_id.in_(oi_ids),
+                                    DeliveryNote.deleted_at == DELETED_AT_ZERO,
+                                )
+                                .group_by(DeliveryItem.order_item_id)
+                            ).all()
+                        }
+                        ro_by_item = {
+                            int(row[0]): Decimal(row[1] or Decimal("0"))
+                            for row in db.session.execute(
+                                select(
+                                    SalesReturnItem.order_item_id,
+                                    func.coalesce(func.sum(SalesReturnItem.return_qty), Decimal("0")),
+                                )
+                                .join(SalesReturnNote, SalesReturnNote.id == SalesReturnItem.return_id)
+                                .where(
+                                    SalesReturnItem.order_item_id.in_(oi_ids),
+                                    SalesReturnItem.return_type == int(ReturnType.REFUND_ONLY),
+                                    SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+                                    SalesReturnNote.status != ReturnStatus.REJECTED.value,
+                                )
+                                .group_by(SalesReturnItem.order_item_id)
+                            ).all()
+                        }
+                        still_fulfilled = all(
+                            shipped_by_item.get(int(oi.id), Decimal("0"))
+                            + ro_by_item.get(int(oi.id), Decimal("0"))
+                            >= Decimal(oi.quantity)
+                            for oi in o_items
+                        )
+                        if not still_fulfilled:
+                            total_shipped_qty = sum(shipped_by_item.values(), Decimal("0"))
+                            order.order_status = (
+                                OrderStatus.PARTIAL_DELIVERED.value
+                                if total_shipped_qty > Decimal("0")
+                                else OrderStatus.PAID.value
+                            )
             if target_status == ReturnStatus.REFUNDED.value:
                 refunded_amount = Decimal(
                     db.session.scalar(
@@ -3790,7 +4235,15 @@ class OrderService:
             o_item = order_items.get(int(it.order_item_id))
             stock_total = Decimal("0.0000")
             worst = int(QualityStatus.GOOD_RESTOCK)
-            for disp in grouped[int(it.id)]:
+            row_disps = grouped[int(it.id)]
+            row_total_stock = self._return_qty_to_stock_qty(
+                o_item=o_item,
+                batch_id=int(it.batch_id),
+                order_qty=Decimal(it.return_qty),
+                batch_sku_map=batch_sku_map,
+                alloc_ratio_map=alloc_ratio_map,
+            )
+            for disp_idx, disp in enumerate(row_disps):
                 order_qty = Decimal(disp.quantity).quantize(
                     Decimal("0.0001"), rounding=ROUND_HALF_UP
                 )
@@ -3801,6 +4254,13 @@ class OrderService:
                     batch_sku_map=batch_sku_map,
                     alloc_ratio_map=alloc_ratio_map,
                 )
+                if disp_idx == len(row_disps) - 1:
+                    # 末片用“整行基准总量 − 前序分片之和”兜底，消化非整数换算的舍入尾差
+                    tail_qty = (row_total_stock - stock_total).quantize(
+                        Decimal("0.0001"), rounding=ROUND_HALF_UP
+                    )
+                    if tail_qty > Decimal("0.0000"):
+                        stock_qty = tail_qty
                 target_batch = self.inventory_service.restock_from_return(
                     batch_id=int(it.batch_id),
                     qty=stock_qty,
@@ -3898,10 +4358,22 @@ class OrderService:
             item_dict["base_unit"] = meta.get("base_unit", "")
             items_by_order[it.sample_order_id].append(item_dict)
 
+        wh_ids = {int(s.warehouse_id) for s in samples if s.warehouse_id and int(s.warehouse_id) > 0}
+        wh_map: dict[int, str] = {}
+        if wh_ids:
+            wh_map = {
+                int(wid): str(wname or "")
+                for wid, wname in db.session.execute(
+                    select(Warehouse.id, Warehouse.warehouse_name).where(Warehouse.id.in_(wh_ids))
+                ).all()
+            }
+
         for row in rows:
             order_items = items_by_order.get(row["id"], [])
             row["items"] = order_items
             row["item_count"] = len(order_items)
+            wid = int(row.get("warehouse_id") or 0)
+            row["warehouse_name"] = wh_map.get(wid, "") if wid > 0 else ""
         return rows
 
     def create_sample_order(
@@ -3936,6 +4408,9 @@ class OrderService:
             raise NotFoundError("打样关联客户不存在或已删除")
         if int(customer.status or 0) != 1:
             raise BusinessError("打样关联客户已停用，禁止创建打样单")
+        from app.services.customer_service import CustomerService
+
+        CustomerService._assert_customer_owned(customer=customer, ctx=ctx, action_label="寄样")
 
         effective_employee_id = payload.employee_id or operator_employee_id
         if ctx is not None and not ctx.is_super_admin and ctx.data_scope == "SELF":
@@ -4014,6 +4489,7 @@ class OrderService:
                     sample=sample,
                     items=list(payload.items),
                     operator_id=operator_employee_id,
+                    ctx=ctx,
                 )
             AuthService.record_audit(
                 operator_id=operator_employee_id,
@@ -4040,8 +4516,10 @@ class OrderService:
         sample: SampleOrder,
         items: list[Any],
         operator_id: int | None,
+        ctx: RequestContext | None = None,
     ) -> None:
         """Deduct sample goods from stock using strict unit conversion (metric + aux_unit) and honoring batch_id."""
+        self._assert_stock_execution_perm(ctx, "样品实际寄出出库")
         if sample.warehouse_id <= 0:
             raise BusinessError("打样单寄出必须选择出库仓库，否则无法扣减库存")
         smp_sku_meta = self._load_sku_meta(
@@ -4105,9 +4583,9 @@ class OrderService:
         if query.status:
             stmt = stmt.where(SampleOrder.status == query.status)
         if query.keyword:
-            like = f"%{query.keyword}%"
+            like = escape_like(query.keyword)
             stmt = stmt.where(
-                SampleOrder.sample_no.ilike(like) | SampleOrder.tracking_no.ilike(like)
+                SampleOrder.sample_no.ilike(like, escape="\\") | SampleOrder.tracking_no.ilike(like, escape="\\")
             )
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
@@ -4200,8 +4678,10 @@ class OrderService:
                     sample=sample,
                     items=items,
                     operator_id=ctx.employee_id if ctx else None,
+                    ctx=ctx,
                 )
             elif target_status == SampleStatus.CANCELLED.value and prev_status == SampleStatus.SHIPPED.value:
+                self._assert_stock_execution_perm(ctx, "已寄出样品取消回库")
                 self.inventory_service.reverse_sample_outbound(
                     sample_id=sample.id,
                     operator_id=ctx.employee_id if ctx else None,

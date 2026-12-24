@@ -1,8 +1,15 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   mysql:
     image: mysql:8.4
     container_name: xingchen-mysql
     restart: unless-stopped
+    logging: *default-logging
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请先在 .env.prod 中设置 MYSQL_ROOT_PASSWORD}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-xing_chen_bio}
@@ -19,7 +26,7 @@ services:
       - mysql_data:/var/lib/mysql
       - ./sql:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD"]
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER --silent"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -28,16 +35,22 @@ services:
     build: .
     container_name: xingchen-api
     restart: unless-stopped
+    logging: *default-logging
     environment:
       FLASK_ENV: ${FLASK_ENV:-production}
       SECRET_KEY: ${SECRET_KEY:?请先在 .env.prod 中设置 SECRET_KEY}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?请先在 .env.prod 中设置 JWT_SECRET_KEY}
-      ALLOW_TENANT_BOOTSTRAP: ${ALLOW_TENANT_BOOTSTRAP:-false}
-      BOOTSTRAP_SECRET: ${BOOTSTRAP_SECRET:-}
+      # 前端 Nginx 反向代理 1 跳，必须启用 ProxyFix 还原客户端真实 IP，防止登录 IP 限流误封全员
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
+      REFUND_APPROVAL_THRESHOLD: ${REFUND_APPROVAL_THRESHOLD:-}
+      SHIP_PAYMENT_CHECK_MODE: ${SHIP_PAYMENT_CHECK_MODE:-audit}
+      SHIP_PAYMENT_WHITELIST_CUSTOMER_IDS: ${SHIP_PAYMENT_WHITELIST_CUSTOMER_IDS:-}
       DATABASE_URL: mysql+pymysql://${MYSQL_USER:-xingchen_app}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-xing_chen_bio}?charset=utf8mb4
       REDIS_URL: ${REDIS_URL:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      # Gunicorn 多 worker 禁用文件轮转，日志输出到 stdout 交由 Docker json-file 滚动管理
+      LOG_TO_FILE: ${LOG_TO_FILE:-false}
       TZ: Asia/Shanghai
     volumes:
       - ./logs:/app/logs
@@ -54,6 +67,7 @@ services:
     build: ../frontend
     container_name: xingchen-frontend
     restart: unless-stopped
+    logging: *default-logging
     ports:
       # 统一入口：前端静态资源 + /api/ 反向代理
       - "${FRONTEND_PORT:-8080}:80"
@@ -67,6 +81,7 @@ services:
     container_name: xingchen-redis
     profiles: ["async"]
     restart: unless-stopped
+    logging: *default-logging
     volumes:
       - redis_data:/data
     healthcheck:
@@ -80,6 +95,7 @@ services:
     container_name: xingchen-worker
     profiles: ["async"]
     restart: unless-stopped
+    logging: *default-logging
     environment:
       FLASK_ENV: ${FLASK_ENV:-production}
       SECRET_KEY: ${SECRET_KEY}
@@ -88,6 +104,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_TO_FILE: ${LOG_TO_FILE:-false}
       TZ: Asia/Shanghai
     command: celery -A app.tasks.celery_app:celery worker --loglevel=info -B
     depends_on:

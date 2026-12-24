@@ -16,6 +16,7 @@ Create Date: 2026-12-23
 from __future__ import annotations
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import mysql
 from alembic import op
 
 revision = "0007_order_reissue_source"
@@ -23,18 +24,32 @@ down_revision = "0006_purchase_return_claim"
 branch_labels = None
 depends_on = None
 
+_UBIGINT = (
+    sa.BigInteger()
+    .with_variant(mysql.BIGINT(unsigned=True), "mysql")
+    .with_variant(sa.Integer, "sqlite")
+)
+
 
 def upgrade() -> None:
-    op.add_column(
-        "order_info",
-        sa.Column("source_order_id", sa.BigInteger(), nullable=True),
-    )
-    op.add_column(
-        "order_info",
-        sa.Column("source_return_id", sa.BigInteger(), nullable=True),
-    )
-    op.create_index("idx_order_source_order", "order_info", ["source_order_id"])
-    op.create_index("idx_order_source_return", "order_info", ["source_return_id"])
+    bind = op.get_bind()
+    insp = sa.inspect(bind)
+    cols = {c["name"] for c in insp.get_columns("order_info")}
+    if "source_order_id" not in cols:
+        op.add_column(
+            "order_info",
+            sa.Column("source_order_id", _UBIGINT, nullable=True),
+        )
+    if "source_return_id" not in cols:
+        op.add_column(
+            "order_info",
+            sa.Column("source_return_id", _UBIGINT, nullable=True),
+        )
+    indexes = {i["name"] for i in insp.get_indexes("order_info")}
+    if "idx_order_source_order" not in indexes:
+        op.create_index("idx_order_source_order", "order_info", ["source_order_id"])
+    if "idx_order_source_return" not in indexes:
+        op.create_index("idx_order_source_return", "order_info", ["source_return_id"])
 
 
 def downgrade() -> None:

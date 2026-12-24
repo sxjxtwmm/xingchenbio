@@ -2709,6 +2709,12 @@ def test_rbac_preset_roles_live_revocation_scope_and_sensitive_read_protection(c
     ).get_json()["data"]
 
     # Admin order (1000) vs Sales rep order (250)
+    # 客户私有归属校验：销售不能给管理员私有客户下单，需要自己建档客户
+    sales_cust = client.post(
+        "/api/v1/partners/customers",
+        headers=sales_headers,
+        json={"customer_type": 2, "customer_name": "销售自建客户-隔离测试"},
+    ).get_json()["data"]
     client.post(
         "/api/v1/orders",
         headers=auth_headers,
@@ -2726,7 +2732,7 @@ def test_rbac_preset_roles_live_revocation_scope_and_sensitive_read_protection(c
         json={
             "shop_id": shop["id"],
             "order_channel": "OFFLINE",
-            "customer_id": cust["id"],
+            "customer_id": sales_cust["id"],
             "items": [{"sku_id": sku["id"], "quantity": "1", "unit_price": "250.00"}],
         },
     )
@@ -3382,9 +3388,22 @@ def test_hardening_lockout_state_machines_doc_seq_statement_scope_and_excel(clie
         "/api/v1/auth/login",
         json={ "username": "stmt_self", "password": "GoodPassword1"},
     ).get_json()["data"]["access_token"]
-    stmt_resp = client.get(
+    self_headers = {"Authorization": f"Bearer {self_token}"}
+    # 他人私有客户：SELF 销售导出对账单必须 403（IDOR 防护）
+    denied_stmt = client.get(
         f"/api/v1/reports/customers/{cust['id']}/statement/export",
-        headers={"Authorization": f"Bearer {self_token}"},
+        headers=self_headers,
+    )
+    assert denied_stmt.status_code == 403
+    # 本人客户：允许导出，SELF 范围下 0 订单仅保留表头 + 合计行
+    own_cust = client.post(
+        "/api/v1/partners/customers",
+        headers=self_headers,
+        json={"customer_type": 2, "customer_name": "业务员自建对账客户"},
+    ).get_json()["data"]
+    stmt_resp = client.get(
+        f"/api/v1/reports/customers/{own_cust['id']}/statement/export",
+        headers=self_headers,
     )
     assert stmt_resp.status_code == 200
     wb_self = load_workbook(BytesIO(stmt_resp.data))
@@ -3773,18 +3792,22 @@ def test_update_shop_entity_binding_and_unbinding(client, auth_headers):
     assert r3.status_code == 200
     assert r3.get_json()["data"]["entity_id"] == ent2["id"]
 
-    # Unbind via empty string, null, and 0
+    # Unbinding entity_id via empty string, null, or 0 is rejected (every shop must bind an active legal entity)
     for clear_val in ("", None, 0):
-        # First rebind to ent1
         client.put(f"/api/v1/org/shops/{s['id']}", headers=auth_headers, json={"entity_id": ent1["id"]})
         ru = client.put(
             f"/api/v1/org/shops/{s['id']}",
             headers=auth_headers,
             json={"entity_id": clear_val, "shop_name": "测试换主体店铺-改名", "platform": "1688", "shop_url": ""},
         )
-        assert ru.status_code == 200
-        assert ru.get_json()["data"]["entity_id"] is None
-        assert ru.get_json()["data"]["entity_name"] == ""
+        assert ru.status_code == 400
+    # Switching to a disabled legal entity is also rejected
+    r_dis = client.put(
+        f"/api/v1/org/shops/{s['id']}",
+        headers=auth_headers,
+        json={"entity_id": ent_disabled["id"]},
+    )
+    assert r_dis.status_code == 400
 
 
 def test_customer_shop_isolation_public_pool_and_interested_products(client, auth_headers):

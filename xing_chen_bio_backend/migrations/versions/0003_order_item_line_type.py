@@ -27,25 +27,29 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "order_item",
-        sa.Column(
-            "line_type",
-            sa.String(length=20),
-            nullable=False,
-            server_default="NORMAL",
-            comment="明细类型：NORMAL正常销售/GIFT随货赠品/SAMPLE随单样品/COMP赔偿补发",
-        ),
-    )
-    op.add_column(
-        "order_item",
-        sa.Column(
-            "line_reason",
-            sa.String(length=255),
-            nullable=True,
-            comment="赠品/样品/赔偿原因（非普通行必填，用于审计与费用归集）",
-        ),
-    )
+    bind = op.get_bind()
+    cols = {c["name"] for c in sa.inspect(bind).get_columns("order_item")}
+    if "line_type" not in cols:
+        op.add_column(
+            "order_item",
+            sa.Column(
+                "line_type",
+                sa.String(length=20),
+                nullable=False,
+                server_default="NORMAL",
+                comment="明细类型：NORMAL正常销售/GIFT随货赠品/SAMPLE随单样品/COMP赔偿补发",
+            ),
+        )
+    if "line_reason" not in cols:
+        op.add_column(
+            "order_item",
+            sa.Column(
+                "line_reason",
+                sa.String(length=255),
+                nullable=True,
+                comment="赠品/样品/赔偿原因（非普通行必填，用于审计与费用归集）",
+            ),
+        )
 
 
 def downgrade() -> None:

@@ -73,6 +73,8 @@ class InventoryRefType(StrEnum):
     SAMPLE = "SAMPLE"
     SCRAP = "SCRAP"
     PURCHASE_RETURN = "PURCHASE_RETURN"  # 退供应商出库
+    TRANSFER = "TRANSFER"  # 调拨入库
+    PRODUCTION = "PRODUCTION"  # 生产投料回库
 
 
 class InboundType(StrEnum):

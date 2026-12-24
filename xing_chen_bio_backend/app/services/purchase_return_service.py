@@ -17,9 +17,10 @@ from app.core.constants import (
     DELETED_AT_ZERO,
     DocPrefix,
     PurchaseReturnStatus,
+    PurchaseStatus,
     SupplierClaimStatus,
 )
-from app.core.exceptions import BusinessError, NotFoundError
+from app.core.exceptions import BusinessError, ConflictError, NotFoundError
 from app.extensions import db
 from app.models.inventory import InventoryBatch
 from app.models.org import Warehouse
@@ -47,6 +48,8 @@ from app.services.inventory_service import InventoryService
 from app.utils.codegen import next_doc_no
 from app.utils.date_util import business_now
 from app.utils.unit_util import resolve_stock_deduct_qty
+from app.utils.query_util import escape_like
+from app.utils.tx_util import transactional
 
 _Q4 = Decimal("0.0001")
 _Q2 = Decimal("0.01")
@@ -119,6 +122,8 @@ class PurchaseReturnService:
                 raise NotFoundError(f"关联采购单 #{po_id} 不存在")
             if int(po.supplier_id) != int(payload.supplier_id):
                 raise BusinessError("关联采购单的供应商与退货供应商不一致")
+            if int(po.status) == int(PurchaseStatus.CANCELLED):
+                raise BusinessError("关联采购单已取消，不能登记退供")
 
         sku_ids = {int(i.sku_id) for i in payload.items}
         batch_ids = {int(i.batch_id) for i in payload.items}
@@ -152,6 +157,11 @@ class PurchaseReturnService:
         }
 
         resolved: list[dict[str, Any]] = []
+        # 跨行记录每行实际归属的采购单，防同一单退货明细混挂不同采购单/供应商的明细。
+        line_po_ids: set[int] = set()
+        # 批次维度的累计退货量：同一批次拆成多行时要合并校验可退库存，
+        # 否则逐行各自校验都能通过，合计却超过批次实物库存。
+        batch_requested: dict[int, Decimal] = {}
         for line in payload.items:
             sku = sku_map.get(int(line.sku_id))
             if sku is None:
@@ -182,24 +192,44 @@ class PurchaseReturnService:
             else:
                 stock_qty = Decimal(line.quantity).quantize(_Q4, rounding=ROUND_HALF_UP)
 
+            batch_id_int = int(line.batch_id)
+            batch_requested[batch_id_int] = (
+                batch_requested.get(batch_id_int, Decimal("0")) + stock_qty
+            )
             available_total = Decimal(batch.available_qty) + Decimal(batch.locked_qty)
-            if stock_qty > available_total:
+            if batch_requested[batch_id_int] > available_total:
                 raise BusinessError(
                     f"批次 {batch.batch_no} 实物库存不足：现存 {available_total}，"
-                    f"本次退货 {stock_qty}"
+                    f"本单累计退货 {batch_requested[batch_id_int]}"
                 )
 
-            line_po_id = po_id
             if line.purchase_item_id is not None:
                 pi = pi_map.get(int(line.purchase_item_id))
                 if pi is None:
                     raise NotFoundError(f"采购明细 #{line.purchase_item_id} 不存在")
                 if int(pi.sku_id) != int(line.sku_id):
                     raise BusinessError("采购明细与退货 SKU 不匹配")
-                if line_po_id is None:
-                    line_po_id = int(pi.purchase_id)
-                elif int(pi.purchase_id) != int(line_po_id):
+                source_row = db.session.execute(
+                    select(
+                        PurchaseOrder.supplier_id,
+                        PurchaseOrder.status,
+                    ).where(
+                        PurchaseOrder.id == pi.purchase_id,
+                        PurchaseOrder.deleted_at == DELETED_AT_ZERO,
+                    )
+                ).first()
+                if source_row is None:
+                    raise NotFoundError("采购明细关联的采购单不存在或已删除")
+                source_supplier_id, source_status = source_row
+                if int(source_supplier_id) != int(payload.supplier_id):
+                    raise BusinessError("采购明细所属采购单的供应商与退货供应商不一致")
+                if source_status is not None and int(source_status) == int(
+                    PurchaseStatus.CANCELLED
+                ):
+                    raise BusinessError("采购明细所属采购单已取消，不能登记退供")
+                if po_id is not None and int(pi.purchase_id) != int(po_id):
                     raise BusinessError("退货明细关联的采购单与单头采购单不一致")
+                line_po_ids.add(int(pi.purchase_id))
 
             unit_cost = Decimal(batch.purchase_price or 0).quantize(_Q4)
             cost_amount = (stock_qty * unit_cost).quantize(_Q2, rounding=ROUND_HALF_UP)
@@ -217,15 +247,11 @@ class PurchaseReturnService:
                 }
             )
 
-        # 若单头未指定采购单，但明细关联了同一采购单，则回填。
-        if po_id is None:
-            po_ids = {
-                int(pi_map[int(i.purchase_item_id)].purchase_id)
-                for i in payload.items
-                if i.purchase_item_id is not None and int(i.purchase_item_id) in pi_map
-            }
-            if len(po_ids) == 1:
-                po_id = po_ids.pop()
+        # 明细跨行一致性：一张退供单只能挂同一采购单；单头未指定时若明细一致则回填。
+        if len(line_po_ids) > 1:
+            raise BusinessError("退货明细关联了多个采购单，请拆成多张退供单")
+        if po_id is None and len(line_po_ids) == 1:
+            po_id = next(iter(line_po_ids))
         return po_id, resolved
 
     def create_return(
@@ -298,6 +324,7 @@ class PurchaseReturnService:
         target: PurchaseReturnStatus,
         action: str,
         audit_detail: dict[str, Any] | None = None,
+        record_audit: bool = True,
     ) -> PurchaseReturnOrder:
         order = self._get_return_locked(return_id=return_id)
         current = PurchaseReturnStatus(order.status)
@@ -307,13 +334,14 @@ class PurchaseReturnService:
                 f"仅 {','.join(s.value for s in expected)} 可流转到 {target.value}"
             )
         order.status = target.value
-        AuthService.record_audit(
-            operator_id=operator_id,
-            module="purchase",
-            action=action,
-            biz_id=order.id,
-            detail={"return_no": order.return_no, **(audit_detail or {})},
-        )
+        if record_audit:
+            AuthService.record_audit(
+                operator_id=operator_id,
+                module="purchase",
+                action=action,
+                biz_id=order.id,
+                detail={"return_no": order.return_no, **(audit_detail or {})},
+            )
         return order
 
     def approve_return(self, *, return_id: int, operator_id: int | None = None) -> dict[str, Any]:
@@ -344,6 +372,7 @@ class PurchaseReturnService:
         db.session.commit()
         return self.get_return(return_id=order.id)
 
+    @transactional
     def ship_return(
         self,
         *,
@@ -361,16 +390,21 @@ class PurchaseReturnService:
                 "logistics_company": payload.logistics_company,
                 "tracking_no": payload.tracking_no,
             },
+            record_audit=False,
         )
         items = db.session.scalars(
-            select(PurchaseReturnItem).where(
+            select(PurchaseReturnItem)
+            .where(
                 PurchaseReturnItem.return_id == order.id,
                 PurchaseReturnItem.deleted_at == DELETED_AT_ZERO,
             )
+            # 固定按 batch_id 升序加行锁扣库，避免并发退供/报废涉及同批次时互相死锁。
+            .order_by(PurchaseReturnItem.batch_id.asc(), PurchaseReturnItem.id.asc())
         ).all()
         try:
+            outbound_batches: list[dict[str, Any]] = []
             for it in items:
-                self.inventory_service.return_to_supplier_outbound(
+                batch_info = self.inventory_service.return_to_supplier_outbound(
                     batch_id=int(it.batch_id),
                     qty=Decimal(it.stock_qty),
                     return_no=order.return_no,
@@ -378,11 +412,34 @@ class PurchaseReturnService:
                     reason=it.reason or payload.remark or "退供应商出库",
                     operator_id=operator_id,
                     commit=False,
+                    record_audit=False,
                 )
+                outbound_batches.append(
+                    {
+                        "batch_id": int(it.batch_id),
+                        "batch_no": str((batch_info or {}).get("batch_no") or ""),
+                        "qty": str(Decimal(it.stock_qty)),
+                        "reason": (it.reason or payload.remark or "退供应商出库")[:255],
+                    }
+                )
+            AuthService.record_audit(
+                operator_id=operator_id,
+                module="purchase",
+                action="return_ship",
+                biz_id=order.id,
+                detail={
+                    "return_no": order.return_no,
+                    "logistics_company": payload.logistics_company,
+                    "tracking_no": payload.tracking_no,
+                    "batches": outbound_batches,
+                },
+            )
             order.logistics_company = payload.logistics_company or ""
             order.tracking_no = payload.tracking_no or ""
             if payload.remark:
-                order.remark = (order.remark or "") + f"\n[出库备注] {payload.remark}"
+                # remark 列为 String(500)，追加前截断，避免多次出库备注把字段撑爆报 500。
+                appended = f"{order.remark or ''}\n[出库备注] {payload.remark}".strip()
+                order.remark = appended[:500]
             order.shipper_id = operator_id
             order.shipped_at = _now()
             db.session.commit()
@@ -522,11 +579,16 @@ class PurchaseReturnService:
                 PurchaseReturnOrder.created_at <= datetime.combine(query.end_date, time.max)
             )
         if query.keyword:
-            like = f"%{query.keyword}%"
+            like = escape_like(query.keyword)
+            po_sq = select(PurchaseOrder.id).where(
+                PurchaseOrder.purchase_no.ilike(like, escape="\\"),
+                PurchaseOrder.deleted_at == DELETED_AT_ZERO,
+            )
             stmt = stmt.where(
-                PurchaseReturnOrder.return_no.ilike(like)
-                | PurchaseReturnOrder.tracking_no.ilike(like)
-                | PurchaseReturnOrder.remark.ilike(like)
+                PurchaseReturnOrder.return_no.ilike(like, escape="\\")
+                | PurchaseReturnOrder.tracking_no.ilike(like, escape="\\")
+                | PurchaseReturnOrder.remark.ilike(like, escape="\\")
+                | PurchaseReturnOrder.purchase_order_id.in_(po_sq)
             )
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
@@ -621,6 +683,7 @@ class PurchaseReturnService:
         return_id: int | None,
         po_id: int | None,
     ) -> None:
+        return_po_id: int | None = None
         if return_id is not None:
             ret = db.session.scalars(
                 select(PurchaseReturnOrder).where(
@@ -632,6 +695,15 @@ class PurchaseReturnService:
                 raise NotFoundError(f"关联退货单 #{return_id} 不存在")
             if int(ret.supplier_id) != int(supplier_id):
                 raise BusinessError("退货单供应商与索赔供应商不一致")
+            if ret.status in (
+                PurchaseReturnStatus.CANCELLED.value,
+                PurchaseReturnStatus.REJECTED.value,
+            ):
+                raise BusinessError(
+                    f"关联退货单已{('取消' if ret.status == PurchaseReturnStatus.CANCELLED.value else '驳回')}，"
+                    "不能作为索赔依据"
+                )
+            return_po_id = int(ret.purchase_order_id) if ret.purchase_order_id else None
         if po_id is not None:
             po = db.session.scalars(
                 select(PurchaseOrder).where(
@@ -643,6 +715,10 @@ class PurchaseReturnService:
                 raise NotFoundError(f"关联采购单 #{po_id} 不存在")
             if int(po.supplier_id) != int(supplier_id):
                 raise BusinessError("采购单供应商与索赔供应商不一致")
+            if int(po.status) == int(PurchaseStatus.CANCELLED):
+                raise BusinessError("关联采购单已取消，不能作为索赔依据")
+            if return_po_id is not None and return_po_id != int(po_id):
+                raise BusinessError("关联退货单与采购单不是同一采购单")
 
     def create_claim(
         self,
@@ -726,9 +802,14 @@ class PurchaseReturnService:
                 SupplierClaim.created_at <= datetime.combine(query.end_date, time.max)
             )
         if query.keyword:
-            like = f"%{query.keyword}%"
+            like = escape_like(query.keyword)
+            settle_sq = select(SupplierClaimSettlement.claim_id).where(
+                SupplierClaimSettlement.ref_no.ilike(like, escape="\\")
+            )
             stmt = stmt.where(
-                SupplierClaim.claim_no.ilike(like) | SupplierClaim.reason.ilike(like)
+                SupplierClaim.claim_no.ilike(like, escape="\\")
+                | SupplierClaim.reason.ilike(like, escape="\\")
+                | SupplierClaim.id.in_(settle_sq)
             )
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
@@ -846,16 +927,65 @@ class PurchaseReturnService:
                 f"本次核销 {amount} 超过未核销余额 {outstanding.quantize(_Q2)}"
             )
 
+        # 核销幂等：显式键重试直接返回最新索赔；无键时用请求指纹短窗拦截双击/重试，
+        # 避免在索赔余额充足时重复插入核销流水造成重复扣款。
+        from app.services.idempotency_service import IdempotencyService
+
+        explicit_key = IdempotencyService.resolve_explicit_key(
+            getattr(payload, "idempotency_key", "") or ""
+        )
+        settle_fingerprint = {
+            "claim_id": claim.id,
+            "amount": str(amount),
+            "method": payload.method.value,
+            "ref_no": (payload.ref_no or "").strip(),
+        }
+        settle_request_fingerprint = IdempotencyService.build_auto_key(
+            biz_type="claim_settle",
+            fingerprint_payload=settle_fingerprint,
+        )
+        if explicit_key:
+            idem_key, existing_id, is_explicit = IdempotencyService.check_key(
+                biz_type="claim_settle",
+                explicit_key=explicit_key,
+                conflict_label="索赔核销",
+            )
+            if existing_id is not None:
+                if not IdempotencyService.fingerprint_matches(
+                    biz_type="claim_settle",
+                    effective_key=idem_key,
+                    expected_fingerprint=settle_request_fingerprint,
+                ):
+                    raise ConflictError(
+                        f"索赔核销幂等键「{idem_key}」已用于另一笔不同索赔或不同金额，已拦截重复提交"
+                    )
+                return self.get_claim(claim_id=claim.id)
+        else:
+            idem_key, _, is_explicit = IdempotencyService.check_key(
+                biz_type="claim_settle",
+                explicit_key="",
+                fingerprint_payload=settle_fingerprint,
+                conflict_label="索赔核销",
+            )
+
         try:
-            db.session.add(
-                SupplierClaimSettlement(
-                    claim_id=claim.id,
-                    amount=amount,
-                    method=payload.method.value,
-                    ref_no=payload.ref_no or "",
-                    remark=payload.remark or "",
-                    operator_id=operator_id,
-                )
+            settlement = SupplierClaimSettlement(
+                claim_id=claim.id,
+                amount=amount,
+                method=payload.method.value,
+                ref_no=payload.ref_no or "",
+                remark=payload.remark or "",
+                operator_id=operator_id,
+            )
+            db.session.add(settlement)
+            db.session.flush()
+            IdempotencyService.record_key(
+                biz_type="claim_settle",
+                effective_key=idem_key,
+                biz_id=settlement.id,
+                is_explicit=is_explicit,
+                conflict_label="索赔核销幂等键",
+                request_fingerprint=settle_request_fingerprint,
             )
             new_settled = (Decimal(claim.settled_amount) + amount).quantize(_Q2)
             claim.settled_amount = new_settled
@@ -885,13 +1015,24 @@ class PurchaseReturnService:
             raise
         return self.get_claim(claim_id=claim.id)
 
+    @transactional
     def cancel_claim(self, *, claim_id: int, operator_id: int | None = None) -> dict[str, Any]:
-        claim = db.session.scalars(
-            select(SupplierClaim).where(
-                SupplierClaim.id == claim_id,
-                SupplierClaim.deleted_at == DELETED_AT_ZERO,
+        conditions = (
+            SupplierClaim.id == claim_id,
+            SupplierClaim.deleted_at == DELETED_AT_ZERO,
+        )
+        stmt = select(SupplierClaim).where(*conditions)
+        # 与 settle_claim 相同的加锁顺序/方言处理，防止核销与作废并发把已核销索赔覆写为 CANCELLED。
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(
+                update(SupplierClaim)
+                .where(*conditions)
+                .values(updated_at=SupplierClaim.updated_at)
+                .execution_options(synchronize_session=False)
             )
-        ).first()
+        else:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        claim = db.session.scalars(stmt).first()
         if claim is None:
             raise NotFoundError("索赔单不存在")
         if Decimal(claim.settled_amount or 0) > 0 or claim.status not in (

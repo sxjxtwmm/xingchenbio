@@ -259,10 +259,12 @@ def test_refund_only_reduces_return_cap_and_sku_velocity_deducts_return_revenue(
 
     vel = client.get("/api/v1/reports/sku-velocity", headers=auth_headers).get_json()["data"]
     row = next(r for r in vel if r["sku_id"] == m["sku"]["id"])
-    # o1 had 200 sales / 120 cost; o2 was 100% returned & restocked -> net sales 200, net cost 120, profit 80
-    assert Decimal(str(row["sales_amount"])) == Decimal("200.00")
+    # o1 全额仅退款不退货：净销售额 0，但货未退回成本 120 仍在；
+    # o2 全额退货并入库（良品回库）：销售额与成本均冲减。
+    # 合计净销售额 0、净成本 120、毛利 -120（仅退款口径已与 COGS 统一为 status != REJECTED）。
+    assert Decimal(str(row["sales_amount"])) == Decimal("0.00")
     assert Decimal(str(row["cost_amount"])) == Decimal("120.00")
-    assert Decimal(str(row["gross_profit"])) == Decimal("80.00")
+    assert Decimal(str(row["gross_profit"])) == Decimal("-120.00")
 
 
 def test_credit_summary_no_refund_double_count_and_draft_statement_blocked(client, auth_headers):

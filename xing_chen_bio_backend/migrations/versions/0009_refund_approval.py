@@ -18,6 +18,7 @@ Create Date: 2026-12-23
 from __future__ import annotations
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import mysql
 from alembic import op
 
 revision = "0009_refund_approval"
@@ -25,13 +26,24 @@ down_revision = "0008_refund_kind"
 branch_labels = None
 depends_on = None
 
+_UBIGINT = (
+    sa.BigInteger()
+    .with_variant(mysql.BIGINT(unsigned=True), "mysql")
+    .with_variant(sa.Integer, "sqlite")
+)
+
 
 def upgrade() -> None:
-    op.add_column("refund", sa.Column("reviewed_by", sa.BigInteger(), nullable=True))
-    op.add_column("refund", sa.Column("reviewed_at", sa.DateTime(), nullable=True))
-    op.add_column(
-        "refund", sa.Column("review_remark", sa.String(length=255), nullable=True)
-    )
+    bind = op.get_bind()
+    cols = {c["name"] for c in sa.inspect(bind).get_columns("refund")}
+    if "reviewed_by" not in cols:
+        op.add_column("refund", sa.Column("reviewed_by", _UBIGINT, nullable=True))
+    if "reviewed_at" not in cols:
+        op.add_column("refund", sa.Column("reviewed_at", sa.DateTime(), nullable=True))
+    if "review_remark" not in cols:
+        op.add_column(
+            "refund", sa.Column("review_remark", sa.String(length=255), nullable=True)
+        )
 
 
 def downgrade() -> None:

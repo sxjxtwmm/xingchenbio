@@ -32,10 +32,20 @@ fi
 mkdir -p "$BACKUP_DIR"
 STAMP="$(date +%Y%m%d_%H%M%S)"
 OUT_FILE="${BACKUP_DIR}/${MYSQL_DATABASE}_${STAMP}.sql.gz"
+TMP_FILE="${OUT_FILE}.tmp"
+trap 'rm -f "$TMP_FILE"' EXIT
 
 docker exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$CONTAINER_NAME" \
   mysqldump -u root --single-transaction --routines --triggers --set-gtid-purged=OFF "$MYSQL_DATABASE" \
-  | gzip > "$OUT_FILE"
+  | gzip > "$TMP_FILE"
+
+if [[ ! -s "$TMP_FILE" ]] || ! gzip -t "$TMP_FILE" 2>/dev/null; then
+  echo "[ERROR] 备份产物为空或损坏，已中止并保留历史备份" >&2
+  exit 1
+fi
+
+mv "$TMP_FILE" "$OUT_FILE"
+trap - EXIT
 
 # 删除超过 KEEP_DAYS 天的旧备份
 find "$BACKUP_DIR" -type f -name "${MYSQL_DATABASE}_*.sql.gz" -mtime +"$KEEP_DAYS" -delete

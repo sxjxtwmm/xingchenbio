@@ -64,6 +64,7 @@ from app.schemas.customer import (
 from app.services.auth_service import AuthService
 from app.utils.codegen import next_doc_no, today_cn
 from app.utils.date_util import business_now, today_business
+from app.utils.query_util import escape_like
 
 
 class CustomerService:
@@ -195,6 +196,8 @@ class CustomerService:
     ) -> None:
         if cls._can_view_all_customers(ctx):
             return
+        if cls._is_public_customer(customer):
+            raise PermissionDeniedError(f"公海客户不可直接{action_label}，请先认领到所属店铺后再操作")
         shop_ids = cls._resolve_user_shop_ids(ctx)
         if customer.owner_shop_id is not None and int(customer.owner_shop_id) in shop_ids:
             return
@@ -301,6 +304,14 @@ class CustomerService:
 
     # --- Customer ---
 
+    @staticmethod
+    def _can_manage_credit(ctx: RequestContext | None) -> bool:
+        return (
+            ctx is None
+            or ctx.is_super_admin
+            or ctx.has_permission("finance:write")
+        )
+
     def create_customer(
         self,
         *,
@@ -308,6 +319,14 @@ class CustomerService:
         ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         resolved_ctx = self._resolve_ctx(ctx)
+        if not self._can_manage_credit(resolved_ctx):
+            if (
+                payload.settlement_type == SettlementType.MONTHLY
+                or Decimal(payload.credit_limit or Decimal("0.00")) > Decimal("0.00")
+            ):
+                raise PermissionDeniedError(
+                    "仅管理员或财务（finance:write）可为客户开通月结或设置授信额度"
+                )
         duplicates = self.customer_repo.find_duplicates(
             customer_name=payload.customer_name,
             credit_code=payload.credit_code,
@@ -534,13 +553,13 @@ class CustomerService:
         stmt = self.customer_repo.base_query()
         stmt = self._apply_customer_visibility(stmt, ctx=resolved_ctx)
         if query.keyword:
-            like = f"%{query.keyword}%"
+            like = escape_like(query.keyword)
             stmt = stmt.where(
-                Customer.customer_name.ilike(like)
-                | Customer.license_name.ilike(like)
-                | Customer.phone.ilike(like)
-                | Customer.credit_code.ilike(like)
-                | Customer.interested_products.ilike(like)
+                Customer.customer_name.ilike(like, escape="\\")
+                | Customer.license_name.ilike(like, escape="\\")
+                | Customer.phone.ilike(like, escape="\\")
+                | Customer.credit_code.ilike(like, escape="\\")
+                | Customer.interested_products.ilike(like, escape="\\")
             )
         if query.customer_type is not None:
             if query.customer_type == int(CustomerType.PUBLIC_POOL):
@@ -573,6 +592,11 @@ class CustomerService:
             today_start = datetime.combine(now_naive.date(), time.min)
             today_end = datetime.combine(now_naive.date(), time.max)
             closed_stages = [CustomerFollowStage.WON.value, CustomerFollowStage.LOST.value]
+            if fs in {"OVERDUE", "DUE_TODAY", "STALE_7D", "NO_FOLLOW"}:
+                stmt = stmt.where(
+                    or_(Customer.is_public_pool == 0, Customer.is_public_pool.is_(None)),
+                    Customer.customer_type != int(CustomerType.PUBLIC_POOL),
+                )
             if fs == "OVERDUE":
                 stmt = stmt.where(
                     Customer.next_follow_at.is_not(None),
@@ -664,6 +688,26 @@ class CustomerService:
             )
 
         updates = payload.model_dump(exclude_none=True)
+        if not self._can_manage_credit(resolved_ctx):
+            cur_settlement = str(customer.settlement_type or SettlementType.PREPAID.value)
+            cur_due_day = int(customer.monthly_due_day or 15)
+            cur_credit = Decimal(customer.credit_limit or Decimal("0.00"))
+            new_settlement = (
+                updates["settlement_type"].value
+                if hasattr(updates.get("settlement_type"), "value")
+                else updates.get("settlement_type")
+            )
+            if (
+                (new_settlement is not None and str(new_settlement) != cur_settlement)
+                or ("monthly_due_day" in updates and int(updates["monthly_due_day"]) != cur_due_day)
+                or (
+                    "credit_limit" in updates
+                    and Decimal(str(updates["credit_limit"])) != cur_credit
+                )
+            ):
+                raise PermissionDeniedError(
+                    "仅管理员或财务（finance:write）可开通月结或调整授信额度/结清日"
+                )
         for k, v in updates.items():
             if k == "customer_type":
                 setattr(customer, k, int(v))
@@ -1201,14 +1245,14 @@ class CustomerService:
                 CustomerFollowUp.created_at <= datetime.combine(query.end_date, time.max)
             )
         if query.keyword:
-            like = f"%{query.keyword}%"
+            like = escape_like(query.keyword)
             matched_cust_ids = select(Customer.id).where(
                 Customer.deleted_at == DELETED_AT_ZERO,
-                Customer.customer_name.ilike(like),
+                Customer.customer_name.ilike(like, escape="\\"),
             )
             stmt = stmt.where(
-                CustomerFollowUp.content.ilike(like)
-                | CustomerFollowUp.next_plan.ilike(like)
+                CustomerFollowUp.content.ilike(like, escape="\\")
+                | CustomerFollowUp.next_plan.ilike(like, escape="\\")
                 | CustomerFollowUp.customer_id.in_(matched_cust_ids)
             )
 
@@ -1717,11 +1761,18 @@ class CustomerService:
         customer_id: int,
         include_brush: bool = False,
     ) -> dict[str, Any]:
+        ctx = self._resolve_ctx()
+        if ctx is not None and not (
+            ctx.is_super_admin
+            or ctx.data_scope == DataScope.COMPANY.value
+            or ctx.has_permission("report:read")
+        ):
+            raise PermissionDeniedError("跨店消费统计仅限全公司数据范围或具备报表查看权限的人员查阅")
         customer = self.customer_repo.get_by_id(customer_id, )
         if customer is None:
             raise NotFoundError("客户不存在")
         self._assert_customer_visible(
-            customer=customer, ctx=self._resolve_ctx()
+            customer=customer, ctx=ctx
         )
         shops = self.order_repo.customer_cross_shop_matrix(
             customer_id=customer_id,
@@ -1780,6 +1831,8 @@ class CustomerService:
                     OrderInfo.deleted_at == DELETED_AT_ZERO,
                     OrderInfo.is_exclude_stat == 0,
                     OrderInfo.order_status != OrderStatus.CANCELLED.value,
+                    OrderInfo.source_order_id.is_(None),
+                    OrderInfo.source_return_id.is_(None),
                 )
             )
             target.order_count = int(order_cnt or 0)
@@ -1822,12 +1875,12 @@ class CustomerService:
             Supplier.deleted_at == DELETED_AT_ZERO,
         )
         if query.keyword:
-            like = f"%{query.keyword}%"
+            like = escape_like(query.keyword)
             stmt = stmt.where(
-                Supplier.supplier_code.ilike(like)
-                | Supplier.supplier_name.ilike(like)
-                | Supplier.credit_code.ilike(like)
-                | Supplier.contact_phone.ilike(like)
+                Supplier.supplier_code.ilike(like, escape="\\")
+                | Supplier.supplier_name.ilike(like, escape="\\")
+                | Supplier.credit_code.ilike(like, escape="\\")
+                | Supplier.contact_phone.ilike(like, escape="\\")
             )
         if query.taxpayer_type is not None:
             stmt = stmt.where(Supplier.taxpayer_type == query.taxpayer_type.value)
@@ -1878,7 +1931,7 @@ class CustomerService:
             )
         ).first()
         if sup is None:
-            raise NotFoundError("租户私有供应商不存在（全局共享供应商禁止跨租户修改）")
+            raise NotFoundError("供应商不存在或已删除")
         if payload.supplier_code is not None and payload.supplier_code != sup.supplier_code:
             dup = db.session.scalars(
                 select(Supplier).where(
@@ -1909,7 +1962,7 @@ class CustomerService:
             )
         ).first()
         if sup is None:
-            raise NotFoundError("租户私有供应商不存在（全局共享供应商禁止跨租户删除）")
+            raise NotFoundError("供应商不存在或已删除")
 
         remaining_stock = db.session.scalar(
             select(func.coalesce(func.sum(InventoryBatch.stock_qty), 0)).where(
@@ -2076,10 +2129,10 @@ class CustomerService:
         if query.sku_id is not None:
             stmt = stmt.where(SupplierQuote.sku_id == query.sku_id)
         if query.keyword:
-            like = f"%{query.keyword.strip()}%"
+            like = escape_like(query.keyword.strip())
             stmt = stmt.where(
-                SupplierQuote.quote_no.ilike(like)
-                | SupplierQuote.remark.ilike(like)
+                SupplierQuote.quote_no.ilike(like, escape="\\")
+                | SupplierQuote.remark.ilike(like, escape="\\")
             )
         if query.active_only:
             today = today_business()
@@ -2125,9 +2178,19 @@ class CustomerService:
             )
         ).first()
         if quote is None:
-            raise NotFoundError("租户私有报价不存在（全局报价禁止跨租户修改）")
-        for k, v in payload.model_dump(exclude_none=True).items():
+            raise NotFoundError("供应商报价不存在或已删除")
+        updates = payload.model_dump(exclude_none=True)
+        new_start = updates.get("valid_start_date", quote.valid_start_date)
+        if "valid_end_date" in payload.model_fields_set:
+            new_end = payload.valid_end_date
+        else:
+            new_end = quote.valid_end_date
+        if new_start is not None and new_end is not None and new_end < new_start:
+            raise BusinessError("报价截止日期不能早于生效日期")
+        for k, v in updates.items():
             setattr(quote, k, v)
+        if "valid_end_date" in payload.model_fields_set and payload.valid_end_date is None:
+            quote.valid_end_date = None
         db.session.commit()
         return quote.to_dict()
 
@@ -2139,7 +2202,7 @@ class CustomerService:
             )
         ).first()
         if quote is None:
-            raise NotFoundError("租户私有报价不存在（全局报价禁止跨租户作废）")
+            raise NotFoundError("供应商报价不存在或已删除")
         quote.status = 0
         db.session.commit()
         return quote.to_dict()

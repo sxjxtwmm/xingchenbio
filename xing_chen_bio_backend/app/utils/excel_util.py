@@ -12,6 +12,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 _MONEY_FMT = "#,##0.00"
+_UNIT_PRICE_FMT = "#,##0.0000"
 
 
 def _display_width(text: str) -> int:
@@ -39,6 +40,7 @@ def export_rows_to_excel_bytes(
     *,
     sheet_title: str = "Sheet1",
     money_cols: Sequence[int] = (),
+    unit_price_cols: Sequence[int] = (),
     summary_row: Sequence[Any] | None = None,
 ) -> bytes:
     """Render tabular data into an in-memory .xlsx byte payload with financial formatting."""
@@ -51,6 +53,7 @@ def export_rows_to_excel_bytes(
     center = Alignment(horizontal="center", vertical="center")
     right = Alignment(horizontal="right", vertical="center")
     money_col_set = set(money_cols)
+    unit_price_col_set = set(unit_price_cols)
 
     ws.append([sanitize_excel_cell(h) for h in headers])
     for cell in ws[1]:
@@ -65,6 +68,11 @@ def export_rows_to_excel_bytes(
             if 1 <= col_idx <= len(headers):
                 c = ws.cell(row=cur_row, column=col_idx)
                 c.number_format = _MONEY_FMT
+                c.alignment = right
+        for col_idx in unit_price_col_set:
+            if 1 <= col_idx <= len(headers):
+                c = ws.cell(row=cur_row, column=col_idx)
+                c.number_format = _UNIT_PRICE_FMT
                 c.alignment = right
 
     if summary_row is not None:
@@ -81,6 +89,9 @@ def export_rows_to_excel_bytes(
             if col_idx in money_col_set:
                 c.number_format = _MONEY_FMT
                 c.alignment = right
+            elif col_idx in unit_price_col_set:
+                c.number_format = _UNIT_PRICE_FMT
+                c.alignment = right
 
     # Auto-fit column widths with CJK-aware visual width
     for col_idx, column_cells in enumerate(ws.columns, start=1):
@@ -88,7 +99,10 @@ def export_rows_to_excel_bytes(
         for c in column_cells:
             if c.value is None:
                 continue
-            if col_idx in money_col_set and isinstance(c.value, (int, float)):
+            if col_idx in unit_price_col_set and isinstance(c.value, (int, float)):
+                formatted = f"{c.value:,.4f}"
+                max_len = max(max_len, len(formatted))
+            elif col_idx in money_col_set and isinstance(c.value, (int, float)):
                 formatted = f"{c.value:,.2f}"
                 max_len = max(max_len, len(formatted))
             else:

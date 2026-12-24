@@ -25,6 +25,7 @@ from app.schemas.product import (
 )
 from app.services.cost_service import list_sku_cost_catalog, resolve_sku_current_cost
 from app.utils.unit_util import validate_sku_unit_config
+from app.utils.query_util import escape_like
 
 bp = Blueprint("product", __name__, url_prefix="/products")
 
@@ -45,34 +46,27 @@ def create_product():
 @validate_query(ProductQuerySchema)
 def list_products():
     query: ProductQuerySchema = g.query
-    scope_u = (query.scope or "").strip().upper()
-    if scope_u == "GLOBAL":
-        pass
-    elif scope_u == "PRIVATE":
-        pass
-    else:
-        pass
-
+    # 单租户架构：商品不再区分 GLOBAL/PRIVATE，scope 参数仅为旧前端兼容保留，不参与过滤。
     stmt = select(Product).where(
         Product.deleted_at == DELETED_AT_ZERO,
     )
     if query.keyword:
-        like = f"%{query.keyword}%"
+        like = escape_like(query.keyword)
         sku_kw_spu_ids = select(ProductSku.product_id).where(
             ProductSku.deleted_at == DELETED_AT_ZERO,
             (
-                ProductSku.sku_code.ilike(like)
-                | ProductSku.cas_no.ilike(like)
-                | ProductSku.mesh_size.ilike(like)
-                | ProductSku.product_color.ilike(like)
-                | ProductSku.package_size.ilike(like)
+                ProductSku.sku_code.ilike(like, escape="\\")
+                | ProductSku.cas_no.ilike(like, escape="\\")
+                | ProductSku.mesh_size.ilike(like, escape="\\")
+                | ProductSku.product_color.ilike(like, escape="\\")
+                | ProductSku.package_size.ilike(like, escape="\\")
             ),
         )
         stmt = stmt.where(
-            Product.product_name.ilike(like)
-            | Product.product_alias.ilike(like)
-            | Product.source.ilike(like)
-            | Product.category.ilike(like)
+            Product.product_name.ilike(like, escape="\\")
+            | Product.product_alias.ilike(like, escape="\\")
+            | Product.source.ilike(like, escape="\\")
+            | Product.category.ilike(like, escape="\\")
             | Product.id.in_(sku_kw_spu_ids)
         )
     if query.category:
@@ -179,7 +173,7 @@ def update_product(spu_id: int):
         )
     ).first()
     if spu is None:
-        raise NotFoundError("租户私有商品 SPU 不存在（全局共享商品禁止跨租户修改）")
+        raise NotFoundError("商品 SPU 不存在或已删除")
     for k, v in body.model_dump(exclude_none=True).items():
         setattr(spu, k, v)
     db.session.commit()
@@ -189,9 +183,21 @@ def update_product(spu_id: int):
 def _sku_ids_have_open_docs(*, sku_ids: list[int]) -> str | None:
     if not sku_ids:
         return None
-    from app.core.constants import OrderStatus, PurchaseStatus
+    from app.core.constants import (
+        OrderStatus,
+        PurchaseReturnStatus,
+        PurchaseStatus,
+        SampleStatus,
+    )
+    from app.models.partner import SupplierQuote
+    from app.models.fulfillment import SampleItem, SampleOrder
     from app.models.order import OrderInfo, OrderItem
-    from app.models.purchase import PurchaseOrder, PurchaseOrderItem
+    from app.models.purchase import (
+        PurchaseOrder,
+        PurchaseOrderItem,
+        PurchaseReturnItem,
+        PurchaseReturnOrder,
+    )
 
     open_po = db.session.scalar(
         select(func.count(PurchaseOrderItem.id))
@@ -222,6 +228,53 @@ def _sku_ids_have_open_docs(*, sku_ids: list[int]) -> str | None:
     )
     if open_ord:
         return "存在关联的未发货完销售订单，请先完成发货或取消订单后再删除"
+
+    open_sample = db.session.scalar(
+        select(func.count(SampleItem.id))
+        .join(SampleOrder, SampleOrder.id == SampleItem.sample_order_id)
+        .where(
+            SampleItem.sku_id.in_(sku_ids),
+            SampleOrder.deleted_at == DELETED_AT_ZERO,
+            SampleOrder.status.in_(
+                (
+                    SampleStatus.INIT.value,
+                    SampleStatus.PROCESSING.value,
+                    SampleStatus.SHIPPED.value,
+                )
+            ),
+        )
+    )
+    if open_sample:
+        return "存在关联的进行中打样单，请先完结或取消打样单后再删除"
+
+    open_pr = db.session.scalar(
+        select(func.count(PurchaseReturnItem.id))
+        .join(PurchaseReturnOrder, PurchaseReturnOrder.id == PurchaseReturnItem.return_id)
+        .where(
+            PurchaseReturnItem.sku_id.in_(sku_ids),
+            PurchaseReturnItem.deleted_at == DELETED_AT_ZERO,
+            PurchaseReturnOrder.deleted_at == DELETED_AT_ZERO,
+            PurchaseReturnOrder.status.in_(
+                (
+                    PurchaseReturnStatus.PENDING_APPROVAL.value,
+                    PurchaseReturnStatus.APPROVED.value,
+                    PurchaseReturnStatus.SHIPPED.value,
+                )
+            ),
+        )
+    )
+    if open_pr:
+        return "存在关联的在途采购退货单，请先结案或取消采购退货单后再删除"
+
+    active_quote = db.session.scalar(
+        select(func.count(SupplierQuote.id)).where(
+            SupplierQuote.sku_id.in_(sku_ids),
+            SupplierQuote.deleted_at == DELETED_AT_ZERO,
+            SupplierQuote.status == 1,
+        )
+    )
+    if active_quote:
+        return "存在生效中的供应商报价，请先作废相关报价后再删除"
     return None
 
 
@@ -236,7 +289,7 @@ def delete_product(spu_id: int):
         )
     ).first()
     if spu is None:
-        raise NotFoundError("租户私有商品 SPU 不存在（全局共享商品禁止跨租户删除）")
+        raise NotFoundError("商品 SPU 不存在或已删除")
     if _spu_has_stock(spu_id=spu_id):
         raise BusinessError("该商品仍有库存，请先清零或报废后再删除")
 
@@ -336,16 +389,16 @@ def list_skus():
     if query.status is not None:
         stmt = stmt.where(ProductSku.status == query.status)
     if query.keyword:
-        like = f"%{query.keyword}%"
+        like = escape_like(query.keyword)
         stmt = stmt.where(
-            ProductSku.sku_code.ilike(like)
-            | ProductSku.package_size.ilike(like)
-            | ProductSku.cas_no.ilike(like)
-            | ProductSku.mesh_size.ilike(like)
-            | ProductSku.product_color.ilike(like)
-            | ProductSku.extraction_method.ilike(like)
-            | ProductSku.grade.ilike(like)
-            | ProductSku.test_method.ilike(like)
+            ProductSku.sku_code.ilike(like, escape="\\")
+            | ProductSku.package_size.ilike(like, escape="\\")
+            | ProductSku.cas_no.ilike(like, escape="\\")
+            | ProductSku.mesh_size.ilike(like, escape="\\")
+            | ProductSku.product_color.ilike(like, escape="\\")
+            | ProductSku.extraction_method.ilike(like, escape="\\")
+            | ProductSku.grade.ilike(like, escape="\\")
+            | ProductSku.test_method.ilike(like, escape="\\")
         )
     total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     offset = (query.page - 1) * query.page_size
@@ -410,7 +463,7 @@ def update_sku(sku_id: int):
         )
     ).first()
     if sku is None:
-        raise NotFoundError("租户私有 SKU 不存在（全局共享 SKU 禁止跨租户修改）")
+        raise NotFoundError("商品 SKU 不存在或已删除")
 
     updates = body.model_dump(exclude_none=True)
     new_base = updates.get("base_unit", sku.base_unit)
@@ -460,7 +513,7 @@ def delete_sku(sku_id: int):
         )
     ).first()
     if sku is None:
-        raise NotFoundError("租户私有 SKU 不存在（全局共享 SKU 禁止跨租户删除）")
+        raise NotFoundError("商品 SKU 不存在或已删除")
     stock = db.session.scalar(
         select(func.coalesce(func.sum(InventoryBatch.stock_qty), 0)).where(
             InventoryBatch.sku_id == sku_id,

@@ -18,6 +18,10 @@ def _validate_strong_password(value: str) -> str:
     return value
 
 
+class IdempotencyTokenRequestSchema(AppSchema):
+    biz_type: str = Field(default="generic", max_length=64)
+
+
 class LoginRequest(AppSchema):
     username: str = Field(..., min_length=1, max_length=64)
     password: str = Field(..., min_length=1, max_length=128)

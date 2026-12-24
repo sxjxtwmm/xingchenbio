@@ -18,6 +18,7 @@ from app.schemas.auth import (
     AssignIdsSchema,
     AuditLogQuerySchema,
     ChangePasswordSchema,
+    IdempotencyTokenRequestSchema,
     LoginRequest,
     PermissionCreateSchema,
     RoleCreateSchema,
@@ -51,12 +52,21 @@ def refresh_token():
     return ok(AuthService.refresh(user_id=user_id, token_claims=get_jwt()))
 
 
+@bp.post("/logout")
+@require_auth
+def logout():
+    ctx = get_context()
+    AuthService.logout(user_id=ctx.user_id)
+    return ok(message="已退出登录")
+
+
 @bp.get("/me")
 @require_auth
 def current_user():
     ctx = get_context()
     return ok(
         {
+            "id": ctx.user_id,
             "user_id": ctx.user_id,
             "username": ctx.username,
             "employee_id": ctx.employee_id,
@@ -98,6 +108,13 @@ def list_users():
 def update_user(user_id: int):
     data = AuthService.update_user(user_id=user_id, payload=g.body)
     return ok(data)
+
+
+@bp.post("/users/<int:user_id>/unlock")
+@require_super_admin
+def unlock_user(user_id: int):
+    data = AuthService.unlock_user(user_id=user_id)
+    return ok(data, message="账号已解锁")
 
 
 @bp.delete("/users/<int:user_id>")
@@ -185,9 +202,9 @@ def list_audit_logs():
 
 @bp.post("/idempotency-token")
 @require_auth
+@validate_body(IdempotencyTokenRequestSchema)
 def issue_idempotency_token():
     ctx = get_context()
-    body = request.get_json(silent=True) or {}
-    biz_type = str(body.get("biz_type") or "generic")
+    biz_type = (g.body.biz_type or "generic").strip() or "generic"
     data = IdempotencyService.issue_token(user_id=ctx.user_id, biz_type=biz_type)
     return ok(data)

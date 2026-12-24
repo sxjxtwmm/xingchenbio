@@ -48,7 +48,7 @@ class BatchInboundSchema(AppSchema):
     production_date: date | None = None
     expire_date: date | None = None
     biz_date: date | None = None
-    ref_type: str = InventoryRefType.PURCHASE.value
+    ref_type: str = ""
     ref_id: int | None = None
     idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防止重试重复入库")
     remark: str = ""
@@ -78,7 +78,7 @@ class BatchInboundBatchSchema(AppSchema):
     inbound_type: InboundType = InboundType.CG
     inbound_no: str = Field(default="", max_length=64)
     biz_date: date | None = None
-    ref_type: str = InventoryRefType.PURCHASE.value
+    ref_type: str = ""
     idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防止批量入库重试")
     remark: str = Field(default="", max_length=500)
     items: list[BatchInboundLineInput] = Field(..., min_length=1)

@@ -543,14 +543,16 @@ class AuthService:
                 raise NotFoundError("所选角色不存在或不属于当前公司")
 
         if payload.employee_id is not None:
-            emp_exists = db.session.scalar(
-                select(Employee.id).where(
+            emp = db.session.scalars(
+                select(Employee).where(
                     Employee.id == payload.employee_id,
                     Employee.deleted_at == DELETED_AT_ZERO,
                 )
-            )
-            if emp_exists is None:
-                raise NotFoundError("关联员工不存在或不属于当前公司")
+            ).first()
+            if emp is None:
+                raise NotFoundError("关联员工不存在或已删除")
+            if int(emp.status or 0) != 1:
+                raise BusinessError("该员工已离职，无法绑定登录账号")
 
         user = UserAccount(
             username=payload.username,
@@ -592,15 +594,20 @@ class AuthService:
         role_map: dict[int, list[int]] = {uid: [] for uid in user_ids}
         if user_ids:
             for uid, rid in db.session.execute(
-                select(UserRole.user_id, UserRole.role_id).where(
+                select(UserRole.user_id, UserRole.role_id)
+                .join(Role, Role.id == UserRole.role_id)
+                .where(
                     UserRole.user_id.in_(user_ids),
+                    Role.deleted_at == DELETED_AT_ZERO,
                 )
             ).all():
                 role_map.setdefault(int(uid), []).append(int(rid))
+        now = datetime.now().replace(microsecond=0)
         result = []
         for r in rows:
             d = r.to_dict(exclude={"password_hash"})
             d["role_ids"] = role_map.get(r.id, [])
+            d["is_locked"] = bool(r.locked_until is not None and r.locked_until > now)
             result.append(d)
         return result
 
@@ -633,18 +640,29 @@ class AuthService:
                 raise BusinessError("不能停用最后一个超级管理员账号")
 
         bump_version = False
-        if payload.employee_id is not None:
-            emp_exists = db.session.scalar(
-                select(Employee.id).where(
-                    Employee.id == payload.employee_id,
-                    Employee.deleted_at == DELETED_AT_ZERO,
-                )
-            )
-            if emp_exists is None:
-                raise NotFoundError("关联员工不存在或不属于当前公司")
-            user.employee_id = payload.employee_id
+        if "employee_id" in payload.model_fields_set:
+            if payload.employee_id is None:
+                if user.employee_id is not None:
+                    user.employee_id = None
+                    bump_version = True
+            else:
+                emp = db.session.scalars(
+                    select(Employee).where(
+                        Employee.id == payload.employee_id,
+                        Employee.deleted_at == DELETED_AT_ZERO,
+                    )
+                ).first()
+                if emp is None:
+                    raise NotFoundError("关联员工不存在或已删除")
+                if int(emp.status or 0) != 1:
+                    raise BusinessError("该员工已离职，无法绑定登录账号")
+                if user.employee_id != payload.employee_id:
+                    user.employee_id = payload.employee_id
+                    bump_version = True
         if payload.data_scope is not None:
-            user.data_scope = payload.data_scope.value
+            if user.data_scope != payload.data_scope.value:
+                user.data_scope = payload.data_scope.value
+                bump_version = True
         if payload.status is not None:
             if payload.status == 0 and user.status != 0:
                 bump_version = True
@@ -669,7 +687,54 @@ class AuthService:
             },
         )
         db.session.commit()
-        return user.to_dict(exclude={"password_hash"})
+        d = user.to_dict(exclude={"password_hash"})
+        d["is_locked"] = bool(
+            user.locked_until is not None and user.locked_until > datetime.now().replace(microsecond=0)
+        )
+        return d
+
+    @classmethod
+    def unlock_user(cls, *, user_id: int) -> dict[str, Any]:
+        user = db.session.scalars(
+            select(UserAccount).where(
+                UserAccount.id == user_id,
+                UserAccount.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if user is None:
+            raise NotFoundError("账号不存在")
+        user.failed_login_count = 0
+        user.locked_until = None
+        cls.record_audit(
+            module="auth",
+            action="unlock_user",
+            biz_id=user.id,
+            detail={"username": user.username},
+        )
+        db.session.commit()
+        d = user.to_dict(exclude={"password_hash"})
+        d["is_locked"] = False
+        return d
+
+    @classmethod
+    def logout(cls, *, user_id: int) -> None:
+        user = db.session.scalars(
+            select(UserAccount).where(
+                UserAccount.id == user_id,
+                UserAccount.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if user is None:
+            return
+        user.token_version = int(user.token_version or 1) + 1
+        cls.record_audit(
+            operator_id=user.employee_id,
+            module="auth",
+            action="logout",
+            biz_id=user.id,
+            detail={"username": user.username},
+        )
+        db.session.commit()
 
     @classmethod
     def delete_user(cls, *, user_id: int) -> None:
@@ -772,8 +837,8 @@ class AuthService:
         db.session.commit()
         return role.to_dict()
 
-    @staticmethod
-    def delete_role(*, role_id: int) -> None:
+    @classmethod
+    def delete_role(cls, *, role_id: int) -> None:
         role = db.session.scalars(
             select(Role).where(
                 Role.id == role_id,
@@ -782,7 +847,16 @@ class AuthService:
         ).first()
         if role is None:
             raise NotFoundError("角色不存在")
+        affected_user_ids = cls._role_member_user_ids(role_id)
+        db.session.execute(delete(UserRole).where(UserRole.role_id == role_id))
         role.soft_delete()
+        cls._bump_token_versions(affected_user_ids)
+        cls.record_audit(
+            module="auth",
+            action="delete_role",
+            biz_id=role.id,
+            detail={"role_code": role.role_code, "affected_users": len(affected_user_ids)},
+        )
         db.session.commit()
 
     @staticmethod
@@ -892,19 +966,60 @@ class AuthService:
     def list_audit_logs(
         *, query: AuditLogQuerySchema
     ) -> tuple[list[dict[str, Any]], int]:
+        from app.utils.query_util import escape_like
+
         stmt = select(AuditLog).where()
         if query.module:
             stmt = stmt.where(AuditLog.module == query.module)
         if query.action:
-            stmt = stmt.where(AuditLog.action == query.action)
+            stmt = stmt.where(AuditLog.action.ilike(escape_like(query.action), escape="\\"))
         if query.biz_id:
             stmt = stmt.where(AuditLog.biz_id == query.biz_id)
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
-        rows = db.session.scalars(
-            stmt.order_by(AuditLog.id.desc()).offset(offset).limit(query.page_size)
-        ).all()
-        return [r.to_dict() for r in rows], total
+        rows = list(
+            db.session.scalars(
+                stmt.order_by(AuditLog.id.desc()).offset(offset).limit(query.page_size)
+            ).all()
+        )
+        emp_ids = {int(r.operator_id) for r in rows if r.operator_id is not None}
+        emp_name_map: dict[int, str] = {}
+        emp_username_map: dict[int, str] = {}
+        if emp_ids:
+            for eid, name in db.session.execute(
+                select(Employee.id, Employee.name).where(Employee.id.in_(emp_ids))
+            ).all():
+                emp_name_map[int(eid)] = str(name or "")
+            for eid, uname in db.session.execute(
+                select(UserAccount.employee_id, UserAccount.username).where(
+                    UserAccount.employee_id.in_(emp_ids),
+                    UserAccount.deleted_at == DELETED_AT_ZERO,
+                )
+            ).all():
+                if eid is not None and int(eid) not in emp_username_map:
+                    emp_username_map[int(eid)] = str(uname or "")
+
+        items = []
+        for r in rows:
+            d = r.to_dict()
+            op_id = int(r.operator_id) if r.operator_id is not None else None
+            if op_id is not None:
+                d["operator_name"] = emp_name_map.get(op_id, f"员工 #{op_id}")
+                d["operator_username"] = emp_username_map.get(op_id, "")
+            else:
+                # 无 employee_id 的超管或系统任务：尝试从 detail_json 识别 username，否则显式标记为“系统/未绑定管理员”
+                detail_user = ""
+                if r.detail_json:
+                    try:
+                        parsed = json.loads(r.detail_json)
+                        if isinstance(parsed, dict) and parsed.get("username"):
+                            detail_user = str(parsed["username"])
+                    except Exception:
+                        detail_user = ""
+                d["operator_username"] = detail_user
+                d["operator_name"] = f"管理员({detail_user})" if detail_user else "系统 / 未绑定账号"
+            items.append(d)
+        return items, total
 
     @staticmethod
     def apply_data_scope_filter(

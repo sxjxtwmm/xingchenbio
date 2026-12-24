@@ -14,6 +14,7 @@ from app.core.constants import (
     InboundType,
     InventoryRefType,
     PurchaseStatus,
+    SupplierClaimStatus,
 )
 from app.core.exceptions import BusinessError, ConflictError, NotFoundError
 from app.extensions import db
@@ -21,7 +22,7 @@ from app.models.inventory import InventoryBatch
 from app.models.org import Employee, Warehouse
 from app.models.partner import Supplier, SupplierQuote
 from app.models.product import Product, ProductSku
-from app.models.purchase import PurchaseOrder, PurchaseOrderItem
+from app.models.purchase import PurchaseOrder, PurchaseOrderItem, SupplierClaim
 from app.schemas.inventory import BatchInboundSchema
 from app.schemas.purchase import (
     PurchaseOrderCreateSchema,
@@ -34,6 +35,7 @@ from app.services.idempotency_service import IdempotencyService
 from app.services.inventory_service import InventoryService
 from app.utils.codegen import next_doc_no
 from app.utils.date_util import today_business
+from app.utils.query_util import escape_like
 from app.utils.unit_util import (
     normalize_weight_to_kg,
     resolve_stock_deduct_qty,
@@ -385,39 +387,29 @@ class PurchaseService:
         self,
         *,
         query: PurchaseOrderQuerySchema,
-    ) -> tuple[list[dict[str, Any]], int]:
-        stmt = select(PurchaseOrder).where(
+    ) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
+        dim_stmt = select(PurchaseOrder).where(
             PurchaseOrder.deleted_at == DELETED_AT_ZERO,
         )
         if query.supplier_id is not None:
-            stmt = stmt.where(PurchaseOrder.supplier_id == query.supplier_id)
+            dim_stmt = dim_stmt.where(PurchaseOrder.supplier_id == query.supplier_id)
         if query.warehouse_id is not None:
-            stmt = stmt.where(PurchaseOrder.warehouse_id == query.warehouse_id)
+            dim_stmt = dim_stmt.where(PurchaseOrder.warehouse_id == query.warehouse_id)
         if query.employee_id is not None:
-            stmt = stmt.where(PurchaseOrder.employee_id == query.employee_id)
-        if query.status is not None:
-            stmt = stmt.where(PurchaseOrder.status == query.status)
+            dim_stmt = dim_stmt.where(PurchaseOrder.employee_id == query.employee_id)
         if query.start_date is not None:
-            stmt = stmt.where(
+            dim_stmt = dim_stmt.where(
                 PurchaseOrder.created_at >= datetime.combine(query.start_date, time.min)
             )
         if query.end_date is not None:
-            stmt = stmt.where(
+            dim_stmt = dim_stmt.where(
                 PurchaseOrder.created_at <= datetime.combine(query.end_date, time.max)
             )
-        if query.overdue_only:
-            stmt = stmt.where(
-                PurchaseOrder.status.in_(
-                    (PurchaseStatus.PENDING_INBOUND.value, PurchaseStatus.PARTIAL_INBOUND.value)
-                ),
-                PurchaseOrder.expect_arrive_date.is_not(None),
-                PurchaseOrder.expect_arrive_date < today_business(),
-            )
         if query.keyword:
-            like = f"%{query.keyword}%"
+            like = escape_like(query.keyword)
             sup_match_ids = select(Supplier.id).where(
                 Supplier.deleted_at == DELETED_AT_ZERO,
-                (Supplier.supplier_name.ilike(like) | Supplier.supplier_code.ilike(like)),
+                (Supplier.supplier_name.ilike(like, escape="\\") | Supplier.supplier_code.ilike(like, escape="\\")),
             )
             sku_match_po_ids = (
                 select(PurchaseOrderItem.purchase_id)
@@ -426,19 +418,84 @@ class PurchaseService:
                 .where(
                     PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
                     (
-                        ProductSku.sku_code.ilike(like)
-                        | Product.product_name.ilike(like)
-                        | ProductSku.cas_no.ilike(like)
+                        ProductSku.sku_code.ilike(like, escape="\\")
+                        | Product.product_name.ilike(like, escape="\\")
+                        | ProductSku.cas_no.ilike(like, escape="\\")
                     ),
                 )
             )
-            stmt = stmt.where(
-                PurchaseOrder.purchase_no.ilike(like)
-                | PurchaseOrder.purchaser_name.ilike(like)
-                | PurchaseOrder.remark.ilike(like)
+            dim_stmt = dim_stmt.where(
+                PurchaseOrder.purchase_no.ilike(like, escape="\\")
+                | PurchaseOrder.purchaser_name.ilike(like, escape="\\")
+                | PurchaseOrder.remark.ilike(like, escape="\\")
                 | PurchaseOrder.supplier_id.in_(sup_match_ids)
                 | PurchaseOrder.id.in_(sku_match_po_ids)
             )
+
+        today = today_business()
+        stmt = dim_stmt
+        if query.status is not None:
+            stmt = stmt.where(PurchaseOrder.status == query.status)
+        if query.overdue_only:
+            stmt = stmt.where(
+                PurchaseOrder.status.in_(
+                    (PurchaseStatus.PENDING_INBOUND.value, PurchaseStatus.PARTIAL_INBOUND.value)
+                ),
+                PurchaseOrder.expect_arrive_date.is_not(None),
+                PurchaseOrder.expect_arrive_date < today,
+            )
+
+        # 维度级全局统计：跟随供应商/仓库/日期/关键词，不跟随状态/仅超期切页，避免切状态把兄弟 KPI 归零
+        dim_sub = dim_stmt.subquery()
+        pending_count = int(
+            db.session.scalar(
+                select(func.count(dim_sub.c.id)).where(
+                    dim_sub.c.status == PurchaseStatus.PENDING_INBOUND.value
+                )
+            )
+            or 0
+        )
+        partial_count = int(
+            db.session.scalar(
+                select(func.count(dim_sub.c.id)).where(
+                    dim_sub.c.status == PurchaseStatus.PARTIAL_INBOUND.value
+                )
+            )
+            or 0
+        )
+        overdue_count = int(
+            db.session.scalar(
+                select(func.count(dim_sub.c.id)).where(
+                    dim_sub.c.status.in_(
+                        (PurchaseStatus.PENDING_INBOUND.value, PurchaseStatus.PARTIAL_INBOUND.value)
+                    ),
+                    dim_sub.c.expect_arrive_date.is_not(None),
+                    dim_sub.c.expect_arrive_date < today,
+                )
+            )
+            or 0
+        )
+        total_amount = Decimal(
+            db.session.scalar(
+                select(
+                    func.coalesce(
+                        func.sum(
+                            func.coalesce(dim_sub.c.total_amount, Decimal("0.00"))
+                            + func.coalesce(dim_sub.c.shipping_fee, Decimal("0.00"))
+                        ),
+                        Decimal("0.00"),
+                    )
+                ).where(dim_sub.c.status != PurchaseStatus.CANCELLED.value)
+            )
+            or Decimal("0.00")
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        summary = {
+            "pending_count": pending_count,
+            "partial_count": partial_count,
+            "overdue_count": overdue_count,
+            "total_amount": str(total_amount),
+        }
+
         total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
         offset = (query.page - 1) * query.page_size
         rows = list(
@@ -446,7 +503,7 @@ class PurchaseService:
                 stmt.order_by(PurchaseOrder.id.desc()).offset(offset).limit(query.page_size)
             ).all()
         )
-        return self._enrich_purchase_orders(rows=rows), total
+        return self._enrich_purchase_orders(rows=rows), total, summary
 
     def get_purchase_detail(self, *, po_id: int) -> dict[str, Any]:
         po = db.session.scalars(
@@ -535,11 +592,18 @@ class PurchaseService:
                 ).first()
                 if warehouse is None:
                     raise NotFoundError(f"收货仓库 #{payload.warehouse_id} 不存在或已删除")
+                if int(warehouse.is_enable or 0) != 1:
+                    raise BusinessError(
+                        f"收货仓库「{warehouse.warehouse_name}」已停用，禁止改派为采购收货仓"
+                    )
         if payload.shipping_fee is not None and po.status == PurchaseStatus.PARTIAL_INBOUND.value:
             raise BusinessError("已部分入库的采购单不允许修改运费，以免批次分摊成本失真")
         updates = payload.model_dump(exclude_none=True)
         for k, v in updates.items():
             setattr(po, k, v)
+        if "expect_arrive_date" in payload.model_fields_set and payload.expect_arrive_date is None:
+            po.expect_arrive_date = None
+            updates["expect_arrive_date"] = None
         AuthService.record_audit(
             module="purchase",
             action="update",
@@ -549,10 +613,26 @@ class PurchaseService:
         db.session.commit()
         return po.to_dict()
 
+    def _assert_no_active_claim(self, *, po_id: int, action: str) -> None:
+        """采购单存在未作废的供应商索赔时禁止取消/删除，避免索赔单变成孤儿关联。"""
+        active_claim = db.session.scalar(
+            select(SupplierClaim.id).where(
+                SupplierClaim.purchase_order_id == po_id,
+                SupplierClaim.deleted_at == DELETED_AT_ZERO,
+                SupplierClaim.status != SupplierClaimStatus.CANCELLED.value,
+            )
+        )
+        if active_claim is not None:
+            raise BusinessError(
+                f"该采购单存在未作废的供应商索赔（#{active_claim}），不允许{action}；"
+                "请先作废或处理完索赔单"
+            )
+
     def cancel_purchase_order(self, *, po_id: int) -> dict[str, Any]:
         po = self._get_po_locked(po_id=po_id)
         if po.status != PurchaseStatus.PENDING_INBOUND.value:
             raise BusinessError("仅待入库状态的采购单可直接取消")
+        self._assert_no_active_claim(po_id=po.id, action="取消")
         po.status = PurchaseStatus.CANCELLED.value
         AuthService.record_audit(
             module="purchase",
@@ -567,6 +647,7 @@ class PurchaseService:
         po = self._get_po_locked(po_id=po_id)
         if po.status in {PurchaseStatus.PARTIAL_INBOUND.value, PurchaseStatus.ALL_INBOUND.value}:
             raise BusinessError("已有入库记录的采购单不允许删除")
+        self._assert_no_active_claim(po_id=po.id, action="删除")
         po.soft_delete()
         po_items = db.session.scalars(
             select(PurchaseOrderItem).where(

@@ -88,6 +88,8 @@ class InventoryRepository(BaseRepository[InventoryBatch]):
         self,
         *,
         warehouse_id: int | None = None,
+        exclude_expired: bool = False,
+        ref_date: date | None = None,
     ) -> list[dict[str, Any]]:
         stmt = (
             select(
@@ -103,4 +105,10 @@ class InventoryRepository(BaseRepository[InventoryBatch]):
         )
         if warehouse_id is not None:
             stmt = stmt.where(InventoryBatch.warehouse_id == warehouse_id)
+        if exclude_expired:
+            current = ref_date or today_business()
+            stmt = stmt.where(
+                (InventoryBatch.expire_date.is_(None))
+                | (InventoryBatch.expire_date >= current)
+            )
         return [dict(r) for r in db.session.execute(stmt).mappings().all()]
