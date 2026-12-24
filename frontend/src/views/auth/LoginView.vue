@@ -26,6 +26,16 @@
           <h1>山西星尘生物科技有限公司</h1>
         </div>
 
+        <el-alert
+          v-if="errorMsg"
+          :title="errorMsg"
+          type="error"
+          show-icon
+          closable
+          style="margin-bottom: 16px"
+          @close="errorMsg = ''"
+        />
+
         <el-form
           :model="loginForm"
           label-position="top"
@@ -41,6 +51,7 @@
               autocomplete="username"
               placeholder="员工用户名"
               clearable
+              @input="errorMsg = ''"
             />
           </el-form-item>
 
@@ -52,6 +63,7 @@
               autocomplete="current-password"
               show-password
               placeholder="登录密码"
+              @input="errorMsg = ''"
             />
           </el-form-item>
 
@@ -64,7 +76,6 @@
             {{ loading ? "正在登录" : "登录" }}
           </el-button>
         </el-form>
-
       </div>
 
       <footer class="login-footnote">
@@ -78,32 +89,70 @@
 import { reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
+import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
+import { ApiError } from "@/utils/request";
 import ThemeToggle from "@/components/ThemeToggle.vue";
 
 const route = useRoute();
 const router = useRouter();
+const appStore = useAppStore();
 const authStore = useAuthStore();
 
 const loading = ref(false);
+const errorMsg = ref("");
 
 const loginForm = reactive({
   username: "",
   password: "",
 });
 
+function resolveSafeRedirect(raw: unknown): string {
+  const fallback = "/dashboard";
+  if (typeof raw !== "string") return fallback;
+  const candidate = raw.trim();
+  // Only allow single-leading-slash relative app paths (blocks protocol-relative //evil.com, javascript:, etc.)
+  if (!/^\/(?!\/)/.test(candidate) || candidate.startsWith("/login")) {
+    return fallback;
+  }
+  const resolved = router.resolve(candidate);
+  if (!resolved.matched.length || resolved.name === "Login") {
+    return fallback;
+  }
+  const targetMeta = resolved.meta as {
+    perm?: string;
+    anyPerms?: string[];
+    superAdminOnly?: boolean;
+  };
+  if (targetMeta?.superAdminOnly && !authStore.isSuperAdmin) return fallback;
+  if (targetMeta?.perm && !authStore.hasPerm(targetMeta.perm)) return fallback;
+  if (targetMeta?.anyPerms?.length && !authStore.hasAnyPerm(targetMeta.anyPerms)) return fallback;
+  return candidate;
+}
+
 async function handleLogin() {
   const username = loginForm.username.trim();
   if (!username || !loginForm.password) {
-    ElMessage.warning("请完整填写账号和密码");
+    errorMsg.value = "请完整填写账号和密码";
     return;
   }
   loading.value = true;
+  errorMsg.value = "";
   try {
+    appStore.reset();
     await authStore.login(username, loginForm.password);
     ElMessage.success("登录成功");
-    const redirect = (route.query.redirect as string) || "/dashboard";
-    router.replace(redirect);
+    const target = resolveSafeRedirect(route.query.redirect);
+    await router.replace(target);
+  } catch (err) {
+    loginForm.password = "";
+    if (err instanceof ApiError && err.message) {
+      errorMsg.value = err.message;
+    } else if (err instanceof Error && err.message) {
+      errorMsg.value = err.message;
+    } else {
+      errorMsg.value = "登录失败，请检查账号、密码或网络状态";
+    }
   } finally {
     loading.value = false;
   }
@@ -224,22 +273,6 @@ async function handleLogin() {
   color: var(--xc-text-muted);
 }
 
-.inline-action {
-  border: 0;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--xc-primary);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 150ms var(--xc-ease);
-}
-
-.inline-action:hover {
-  background: var(--xc-primary-soft);
-}
-
 .login-submit {
   width: 100%;
   height: 44px;
@@ -271,67 +304,10 @@ async function handleLogin() {
   background: #ffffff;
 }
 
-.card-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 24px;
-  padding-top: 16px;
-  border-top: 1px solid var(--xc-border);
-  font-size: 12px;
-  color: var(--xc-text-muted);
-}
-
-.tenant-indicator {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--xc-positive);
-}
-
-.tenant-indicator strong {
-  color: var(--xc-text);
-  font-weight: 500;
-}
-
-.switch-btn {
-  border: 0;
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--xc-text-secondary);
-  font: inherit;
-  font-weight: 500;
-  cursor: pointer;
-  transition: color 150ms var(--xc-ease), background-color 150ms var(--xc-ease);
-}
-
-.switch-btn:hover {
-  color: var(--xc-primary);
-  background: var(--xc-primary-soft);
-}
-
 .login-footnote {
   margin-top: 16px;
   font-size: 12px;
   color: var(--xc-text-muted);
-}
-
-.slide-fade-enter-active,
-.slide-fade-leave-active {
-  transition: opacity 180ms var(--xc-ease), transform 180ms var(--xc-ease);
-}
-
-.slide-fade-enter-from,
-.slide-fade-leave-to {
-  opacity: 0;
-  transform: translateY(-4px);
 }
 
 @keyframes card-enter {

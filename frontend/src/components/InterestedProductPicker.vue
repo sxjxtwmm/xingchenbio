@@ -26,7 +26,7 @@
 
     <el-dialog
       v-model="dialogOpen"
-      title="选择客户关注的商品（支持按品名分组筛选、多选 SKU 或自定义添加）"
+      title="选择客户关注的商品（支持全库检索、按品名分组筛选、多选 SKU 或自定义添加）"
       width="940px"
       top="6vh"
       append-to-body
@@ -38,12 +38,15 @@
         <el-input
           ref="searchInputRef"
           v-model="keyword"
-          placeholder="搜索原料名称 / 别名 / SKU 编码 / 规格 / 纯度 / CAS 号..."
+          placeholder="搜索原料名称 / 别名 / SKU 编码 / 规格 / 纯度 / CAS 号（支持服务端全量检索）..."
           clearable
           prefix-icon="Search"
           style="flex: 1"
+          @input="onKeywordInput"
         />
-        <span class="picker-count">匹配 {{ filteredSkus.length }} / {{ catalog.length }} 个 SKU</span>
+        <span class="picker-count">
+          {{ remoteSearching ? "检索中..." : `匹配 ${filteredSkus.length} / ${activeCatalog.length} 个 SKU` }}
+        </span>
       </div>
 
       <div class="picker-body">
@@ -86,9 +89,11 @@
         <div class="picker-table-wrap">
           <el-table
             :data="pagedSkus"
+            v-loading="remoteSearching"
             row-key="sku_id"
             size="small"
             height="360"
+            border
             stripe
             empty-text="没有找到符合条件的原料 SKU"
             @row-click="onRowClick"
@@ -126,7 +131,9 @@
             <el-table-column label="规格 / 纯度" min-width="140">
               <template #default="{ row }">
                 <el-tag size="small" effect="plain">{{ row.package_size || "-" }}</el-tag>
-                <span v-if="row.purity" class="sku-purity">{{ row.purity }}</span>
+                <span v-if="row.purity && Number(row.purity) > 0" class="sku-purity">
+                  {{ String(row.purity).includes("%") ? row.purity : `${row.purity}%` }}
+                </span>
               </template>
             </el-table-column>
 
@@ -138,7 +145,7 @@
                   size="small"
                   effect="light"
                 >
-                  {{ formatQty(row.available_qty) }} {{ row.base_unit || "" }}
+                  {{ formatQtyNumber(row.available_qty) }} {{ row.base_unit || "" }}
                 </el-tag>
                 <span v-else class="sku-no-stock">暂无库存</span>
               </template>
@@ -207,15 +214,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { ElMessage, type InputInstance } from "element-plus";
+import { productApi } from "@/api/product";
+import { useDebouncedFn, useLatestAsync } from "@/composables/useLatestAsync";
 import { useAppStore } from "@/stores/app";
 import type { SkuCostItem } from "@/types/api";
 import { cleanInterestedProductLabel } from "@/utils/format";
-
-function formatQty(val: unknown): string {
-  const n = Number(val || 0);
-  if (!Number.isFinite(n)) return "0";
-  return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/\.?0+$/, "");
-}
+import { formatQtyNumber } from "@/utils/unit";
 
 const props = defineProps<{
   modelValue: string[];
@@ -227,6 +231,7 @@ const emit = defineEmits<{
 }>();
 
 const appStore = useAppStore();
+const remoteSearchLoader = useLatestAsync();
 
 const dialogOpen = ref(false);
 const searchInputRef = ref<InputInstance>();
@@ -236,9 +241,55 @@ const currentPage = ref(1);
 const pageSize = 30;
 const customInput = ref("");
 const draftList = ref<string[]>([]);
+const remoteResults = ref<SkuCostItem[] | null>(null);
+const remoteSearching = ref(false);
 
 const draftSet = computed(() => new Set(draftList.value));
-const catalog = computed(() => appStore.skus || []);
+const activeCatalog = computed(() =>
+  remoteResults.value !== null ? remoteResults.value : appStore.skus || [],
+);
+
+async function runRemoteSearch(kw: string) {
+  const trimmed = kw.trim();
+  if (!trimmed) {
+    remoteSearchLoader.cancel();
+    remoteResults.value = null;
+    remoteSearching.value = false;
+    return;
+  }
+  remoteSearching.value = true;
+  const { seq, signal } = remoteSearchLoader.next();
+  try {
+    const list = await productApi.listSkuCostCatalog(
+      { keyword: trimmed, limit: 200 },
+      { silent: true, signal },
+    );
+    if (!remoteSearchLoader.isLatest(seq)) return;
+    remoteResults.value = list;
+  } catch {
+    if (!remoteSearchLoader.isLatest(seq)) return;
+    remoteResults.value = null;
+  } finally {
+    if (remoteSearchLoader.isLatest(seq)) {
+      remoteSearching.value = false;
+    }
+  }
+}
+
+const debouncedRemoteSearch = useDebouncedFn((kw: string) => {
+  runRemoteSearch(kw);
+}, 260);
+
+function onKeywordInput(val: string) {
+  if (!val.trim()) {
+    debouncedRemoteSearch.cancel();
+    remoteSearchLoader.cancel();
+    remoteResults.value = null;
+    remoteSearching.value = false;
+    return;
+  }
+  debouncedRemoteSearch.trigger(val);
+}
 
 function skuDisplayLabel(row: SkuCostItem): string {
   const name = (row.product_name || "未命名原料").trim();
@@ -253,8 +304,8 @@ function skuDisplayLabel(row: SkuCostItem): string {
 
 const catalogAfterSearch = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
-  if (!kw) return catalog.value;
-  return catalog.value.filter((s) => {
+  if (!kw || remoteResults.value !== null) return activeCatalog.value;
+  return activeCatalog.value.filter((s) => {
     const hay = [
       s.product_name,
       s.product_alias,
@@ -381,6 +432,9 @@ function openDialog() {
   activeProductId.value = null;
   currentPage.value = 1;
   customInput.value = "";
+  remoteResults.value = null;
+  remoteSearching.value = false;
+  remoteSearchLoader.cancel();
   dialogOpen.value = true;
 }
 

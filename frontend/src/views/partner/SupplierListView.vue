@@ -36,28 +36,16 @@
           </div>
         </div>
 
-        <el-table :data="suppliers" v-loading="loadingSuppliers" stripe size="small" empty-text="暂无供应商档案">
+        <ConfigurableTable table-key="supplier.list" :data="suppliers" v-loading="loadingSuppliers" stripe size="small" empty-text="暂无供应商档案">
           <el-table-column prop="id" label="ID" width="70" />
           <el-table-column prop="supplier_code" label="供应商编码" width="140" class-name="mono">
             <template #default="{ row }">{{ row.supplier_code || "-" }}</template>
           </el-table-column>
-          <el-table-column prop="supplier_name" label="供应商全称" min-width="200" />
+          <el-table-column prop="supplier_name" label="供应商全称" min-width="200" show-overflow-tooltip />
           <el-table-column label="纳税人资质" width="120">
             <template #default="{ row }">
-              <el-tag
-                v-if="row.taxpayer_type === 'GENERAL'"
-                type="primary"
-                size="small"
-              >
-                一般纳税人
-              </el-tag>
-              <el-tag
-                v-else-if="row.taxpayer_type === 'SMALL_SCALE'"
-                type="warning"
-                size="small"
-              >
-                小规模
-              </el-tag>
+              <el-tag v-if="row.taxpayer_type === 'GENERAL'" type="primary" size="small">一般纳税人</el-tag>
+              <el-tag v-else-if="row.taxpayer_type === 'SMALL_SCALE'" type="warning" size="small">小规模</el-tag>
               <span v-else>-</span>
             </template>
           </el-table-column>
@@ -65,22 +53,33 @@
           <el-table-column prop="contact_phone" label="联系电话" width="130" />
           <el-table-column prop="bank_name" label="开户行" width="150" show-overflow-tooltip />
           <el-table-column prop="credit_code" label="信用代码" width="160" class-name="mono" />
-          <el-table-column label="操作" width="185" fixed="right">
+          <el-table-column label="操作" :width="canWriteSupplier ? 185 : 95" fixed="right">
             <template #default="{ row }">
               <el-button v-perm="'supplier:write'" link type="primary" size="small" @click="openEditSupplier(row)">编辑</el-button>
               <el-button link type="info" size="small" @click="openSupplierContacts(row)">多联系人</el-button>
               <span v-perm="'supplier:write'" class="action-sep" aria-hidden="true" />
-              <el-button v-perm="'supplier:write'" link type="danger" size="small" @click="removeSupplier(row.id)">删除</el-button>
+              <el-button
+                v-perm="'supplier:write'"
+                link
+                type="danger"
+                size="small"
+                :loading="isLocked(`del-sup:${row.id}`)"
+                @click="removeSupplier(row.id)"
+              >
+                删除
+              </el-button>
             </template>
           </el-table-column>
-        </el-table>
+        </ConfigurableTable>
         <div class="page-pagination">
           <el-pagination
             v-model:current-page="supPage"
-            :page-size="20"
+            v-model:page-size="supPageSize"
+            :page-sizes="[20, 50, 100]"
             :total="supTotal"
-            layout="total, prev, pager, next"
+            layout="total, sizes, prev, pager, next"
             @current-change="loadSuppliers"
+            @size-change="searchSuppliers"
           />
         </div>
       </el-tab-pane>
@@ -128,10 +127,10 @@
             <el-checkbox v-model="activeOnly" @change="searchQuotes">仅看当前有效报价</el-checkbox>
             <el-button @click="searchQuotes">查询</el-button>
             <el-button
-              v-if="quoteKeyword || quoteSupplierFilter !== undefined || quoteSkuFilter !== undefined || !activeOnly"
+              v-if="quoteKeyword || quoteSupplierFilter !== undefined || quoteSkuFilter !== undefined || activeOnly"
               link
               type="info"
-              @click="quoteKeyword = ''; quoteSupplierFilter = undefined; quoteSkuFilter = undefined; activeOnly = true; searchQuotes()"
+              @click="quoteKeyword = ''; quoteSupplierFilter = undefined; quoteSkuFilter = undefined; activeOnly = false; searchQuotes()"
             >
               重置
             </el-button>
@@ -141,7 +140,7 @@
           </div>
         </div>
 
-        <el-table :data="quotes" v-loading="loadingQuotes" stripe size="small" empty-text="暂无供应商报价">
+        <ConfigurableTable table-key="supplier.quote" :data="quotes" v-loading="loadingQuotes" stripe size="small" empty-text="暂无供应商报价">
           <el-table-column prop="quote_no" label="报价单号" width="175" class-name="mono" />
           <el-table-column label="供应商" min-width="175" show-overflow-tooltip>
             <template #default="{ row }">{{ appStore.supplierName(row.supplier_id, row.supplier_name) }}</template>
@@ -170,25 +169,34 @@
           <el-table-column prop="remark" label="备注" min-width="120" show-overflow-tooltip>
             <template #default="{ row }">{{ row.remark || "-" }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="120" fixed="right">
+          <el-table-column v-if="canWriteSupplier" label="操作" width="120" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="row.status === 1" v-perm="'supplier:write'" link type="info" size="small" @click="openEditQuote(row)">
+              <el-button v-if="row.status === 1" link type="info" size="small" @click="openEditQuote(row)">
                 编辑
               </el-button>
-              <span v-if="row.status === 1" v-perm="'supplier:write'" class="action-sep" aria-hidden="true" />
-              <el-button v-if="row.status === 1" v-perm="'supplier:write'" link type="danger" size="small" @click="voidQuote(row.id)">
+              <span v-if="row.status === 1" class="action-sep" aria-hidden="true" />
+              <el-button
+                v-if="row.status === 1"
+                link
+                type="danger"
+                size="small"
+                :loading="isLocked(`void-quote:${row.id}`)"
+                @click="voidQuote(row.id)"
+              >
                 作废
               </el-button>
             </template>
           </el-table-column>
-        </el-table>
+        </ConfigurableTable>
         <div class="page-pagination">
           <el-pagination
             v-model:current-page="quotePage"
-            :page-size="20"
+            v-model:page-size="quotePageSize"
+            :page-sizes="[20, 50, 100]"
             :total="quoteTotal"
-            layout="total, prev, pager, next"
+            layout="total, sizes, prev, pager, next"
             @current-change="loadQuotes"
+            @size-change="searchQuotes"
           />
         </div>
       </el-tab-pane>
@@ -197,12 +205,12 @@
     <el-dialog
       v-model="supDialog"
       :title="editingSupplierId ? '编辑供应商' : '新增供应商'"
-      width="520px"
+      width="540px"
       @closed="supFormRef?.clearValidate()"
     >
       <el-form ref="supFormRef" :model="supForm" :rules="supRules" label-width="110px">
         <el-form-item label="供应商编码" prop="supplier_code">
-          <el-input v-model="supForm.supplier_code" placeholder="请输入供应商编码（必填)" />
+          <el-input v-model="supForm.supplier_code" placeholder="请输入供应商编码（必填）" />
         </el-form-item>
         <el-form-item label="供应商全称" prop="supplier_name">
           <el-input v-model="supForm.supplier_name" placeholder="请输入供应商全称（必填）" />
@@ -215,6 +223,8 @@
         </el-form-item>
         <el-form-item label="联系人"><el-input v-model="supForm.contact_person" /></el-form-item>
         <el-form-item label="联系电话"><el-input v-model="supForm.contact_phone" /></el-form-item>
+        <el-form-item label="联系地址"><el-input v-model="supForm.address" placeholder="选填，工厂或办公地址" /></el-form-item>
+        <el-form-item label="注册资本"><el-input v-model="supForm.registered_capital" placeholder="选填，如 500万元" /></el-form-item>
         <el-form-item label="开户银行"><el-input v-model="supForm.bank_name" /></el-form-item>
         <el-form-item label="对公账号"><el-input v-model="supForm.bank_account" /></el-form-item>
         <el-form-item label="联行号"><el-input v-model="supForm.bank_cnaps" /></el-form-item>
@@ -227,13 +237,13 @@
     </el-dialog>
 
     <el-dialog v-model="quoteDialog" title="登记供应商报价（支持一次登记多个 SKU）" width="900px">
-      <el-form :model="quoteForm" label-width="95px">
+      <el-form v-loading="loadingQuoteSkus" :model="quoteForm" label-width="95px">
         <el-row :gutter="12">
           <el-col :span="12">
             <el-form-item label="供应商" required>
               <el-select v-model="quoteForm.supplier_id" filterable placeholder="请选择供应商" style="width: 100%">
                 <el-option
-                  v-for="s in appStore.suppliers.length ? appStore.suppliers : suppliers"
+                  v-for="s in activeSupplierOptions"
                   :key="s.id"
                   :label="s.supplier_code ? `${s.supplier_code} · ${s.supplier_name}` : s.supplier_name"
                   :value="s.id"
@@ -361,12 +371,7 @@
           </el-table-column>
           <el-table-column width="54" align="center">
             <template #default="{ $index }">
-              <el-button
-                link
-                type="danger"
-                size="small"
-                @click="quoteForm.items.splice($index, 1)"
-              >
+              <el-button link type="danger" size="small" @click="quoteForm.items.splice($index, 1)">
                 删
               </el-button>
             </template>
@@ -389,15 +394,20 @@
     </el-dialog>
 
     <!-- Edit Single Quote Dialog -->
-    <el-dialog v-model="editQuoteDialog" :title="`编辑报价 - ${editQuoteForm.quote_no}`" width="480px">
-      <el-form :model="editQuoteForm" label-width="95px">
+    <el-dialog
+      v-model="editQuoteDialog"
+      :title="`编辑报价 - ${editQuoteForm.quote_no}`"
+      width="480px"
+      @closed="editQuoteFormRef?.clearValidate()"
+    >
+      <el-form ref="editQuoteFormRef" :model="editQuoteForm" :rules="editQuoteRules" label-width="95px">
         <el-form-item label="原料 SKU">
           <el-input :model-value="appStore.skuLabel(editQuoteForm.sku_id)" disabled />
         </el-form-item>
-        <el-form-item label="报价单价" required>
+        <el-form-item label="报价单价" prop="quote_price">
           <el-input-number v-model="editQuoteForm.quote_price" :min="0.0001" :precision="4" style="width: 100%" />
         </el-form-item>
-        <el-form-item label="最小起订量">
+        <el-form-item label="最小起订量" prop="min_order_qty">
           <el-input-number v-model="editQuoteForm.min_order_qty" :min="0.01" style="width: 100%" />
         </el-form-item>
         <el-form-item label="是否含税">
@@ -409,7 +419,7 @@
         <el-form-item label="生效日期">
           <el-date-picker v-model="editQuoteForm.valid_start_date" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
         </el-form-item>
-        <el-form-item label="截止日期">
+        <el-form-item label="截止日期" prop="valid_end_date">
           <el-date-picker v-model="editQuoteForm.valid_end_date" type="date" value-format="YYYY-MM-DD" placeholder="留空长期有效" style="width: 100%" />
         </el-form-item>
         <el-form-item label="备注">
@@ -427,13 +437,17 @@
       v-model="contactDrawer"
       :title="`供应商多联系人 - ${activeSupplier?.supplier_name || ''}`"
       size="620px"
+      @closed="contactFormRef?.clearValidate()"
     >
-      <div style="margin-bottom: 14px; padding: 12px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px">
+      <div
+        v-perm="'supplier:write'"
+        style="margin-bottom: 14px; padding: 12px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px"
+      >
         <div style="font-size: 13px; font-weight: 600; margin-bottom: 10px">新增联系人</div>
-        <el-form :model="contactForm" label-width="75px" size="small">
+        <el-form ref="contactFormRef" :model="contactForm" :rules="contactRules" label-width="75px" size="small">
           <el-row :gutter="10">
             <el-col :span="12">
-              <el-form-item label="姓名" required>
+              <el-form-item label="姓名" prop="contact_name">
                 <el-input v-model="contactForm.contact_name" placeholder="如：王经理" />
               </el-form-item>
             </el-col>
@@ -464,7 +478,7 @@
         </el-form>
       </div>
 
-      <el-table :data="supplierContacts" v-loading="loadingContacts" stripe size="small" empty-text="暂无多联系人记录">
+      <el-table :data="supplierContacts" v-loading="loadingContacts" border stripe size="small" empty-text="暂无多联系人记录">
         <el-table-column prop="contact_name" label="姓名" width="100">
           <template #default="{ row }">
             <span>{{ row.contact_name }}</span>
@@ -480,9 +494,17 @@
         <el-table-column prop="remark" label="备注" min-width="130" show-overflow-tooltip>
           <template #default="{ row }">{{ row.remark || "-" }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="70" fixed="right">
+        <el-table-column v-if="canWriteSupplier" label="操作" width="70" fixed="right">
           <template #default="{ row }">
-            <el-button link type="danger" size="small" @click="removeSupplierContact(row.id)">删除</el-button>
+            <el-button
+              link
+              type="danger"
+              size="small"
+              :loading="isLocked(`del-sc:${row.id}`)"
+              @click="removeSupplierContact(row.id)"
+            >
+              删除
+            </el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -500,29 +522,40 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import ConfigurableTable from "@/components/ConfigurableTable.vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, type FormInstance, type FormRules } from "element-plus";
 import { partnerApi } from "@/api/partner";
 import { productApi } from "@/api/product";
+import { SUPPLIER_SOURCE_VIEW_PERMS } from "@/constants/permissions";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
 import type { CompanyContact, SkuCostItem, Supplier, SupplierQuote, TaxpayerType } from "@/types/api";
 import { formatMoney } from "@/utils/format";
 import { confirmAction } from "@/utils/confirm";
 import SkuPickerDialog from "@/components/SkuPickerDialog.vue";
+import { isAbortError, useLatestAsync } from "@/composables/useLatestAsync";
+import { useActionLock } from "@/composables/useActionLock";
 
 const appStore = useAppStore();
 const authStore = useAuthStore();
-const canViewQuotes = computed(() =>
-  authStore.hasAnyPerm(["supplier:read", "supplier:write", "purchase:read", "purchase:write"]),
-);
+const { run: runSupLatest } = useLatestAsync();
+const { run: runQuoteLatest } = useLatestAsync();
+const { run: runContactLatest } = useLatestAsync();
+const { isBusy: isLocked, runLocked: withLock } = useActionLock();
+
+const canWriteSupplier = computed(() => authStore.hasPerm("supplier:write"));
+const canViewQuotes = computed(() => authStore.hasAnyPerm(SUPPLIER_SOURCE_VIEW_PERMS));
 const activeTab = ref("suppliers");
+const quotesLoaded = ref(false);
+
 const keyword = ref("");
 const taxpayerFilter = ref<TaxpayerType | "">("");
 const activeOnly = ref(false);
 
 const loadingSuppliers = ref(false);
 const supPage = ref(1);
+const supPageSize = ref(20);
 const supTotal = ref(0);
 const suppliers = ref<Supplier[]>([]);
 
@@ -531,9 +564,15 @@ const quoteKeyword = ref("");
 const quoteSupplierFilter = ref<number | undefined>(undefined);
 const quoteSkuFilter = ref<number | undefined>(undefined);
 const quotePage = ref(1);
+const quotePageSize = ref(20);
 const quoteTotal = ref(0);
 const quotes = ref<SupplierQuote[]>([]);
 const skuOptions = ref<SkuCostItem[]>([]);
+const loadingQuoteSkus = ref(false);
+
+const activeSupplierOptions = computed(() =>
+  appStore.activeSuppliers.length ? appStore.activeSuppliers : suppliers.value.filter((s) => s.status === 1),
+);
 
 const supDialog = ref(false);
 const savingSupplier = ref(false);
@@ -542,6 +581,7 @@ const editingSupplierId = ref<number | null>(null);
 const quoteDialog = ref(false);
 const savingQuote = ref(false);
 const editQuoteDialog = ref(false);
+const editQuoteFormRef = ref<FormInstance>();
 const savingEditQuote = ref(false);
 
 interface QuoteLineDraft {
@@ -555,6 +595,7 @@ interface QuoteLineDraft {
 const contactDrawer = ref(false);
 const loadingContacts = ref(false);
 const savingContact = ref(false);
+const contactFormRef = ref<FormInstance>();
 const activeSupplier = ref<Supplier | null>(null);
 const supplierContacts = ref<CompanyContact[]>([]);
 const contactForm = reactive({
@@ -570,11 +611,8 @@ const supRules: FormRules = {
     {
       required: true,
       validator: (_rule, value: string, callback) => {
-        if (!String(value || "").trim()) {
-          callback(new Error("请填写供应商编码"));
-        } else {
-          callback();
-        }
+        if (!String(value || "").trim()) callback(new Error("请填写供应商编码"));
+        else callback();
       },
       trigger: ["blur", "change"],
     },
@@ -583,15 +621,41 @@ const supRules: FormRules = {
     {
       required: true,
       validator: (_rule, value: string, callback) => {
-        if (!String(value || "").trim()) {
-          callback(new Error("请填写供应商全称"));
-        } else {
-          callback();
-        }
+        if (!String(value || "").trim()) callback(new Error("请填写供应商全称"));
+        else callback();
       },
       trigger: ["blur", "change"],
     },
   ],
+};
+
+const editQuoteRules: FormRules = {
+  quote_price: [
+    {
+      required: true,
+      validator: (_rule, val: number, cb) => {
+        if (!val || val <= 0) cb(new Error("报价单价必须大于 0"));
+        else cb();
+      },
+      trigger: ["blur", "change"],
+    },
+  ],
+  valid_end_date: [
+    {
+      validator: (_rule, val: string | undefined, cb) => {
+        if (editQuoteForm.valid_start_date && val && val < editQuoteForm.valid_start_date) {
+          cb(new Error("报价截止日期不能早于生效日期"));
+        } else {
+          cb();
+        }
+      },
+      trigger: "change",
+    },
+  ],
+};
+
+const contactRules: FormRules = {
+  contact_name: [{ required: true, whitespace: true, message: "请填写联系人姓名", trigger: "blur" }],
 };
 
 const supForm = reactive({
@@ -600,11 +664,14 @@ const supForm = reactive({
   taxpayer_type: "GENERAL" as TaxpayerType,
   contact_person: "",
   contact_phone: "",
+  address: "",
+  registered_capital: "",
   bank_name: "",
   bank_account: "",
   bank_cnaps: "",
   credit_code: "",
 });
+
 function makeQuoteLine(skuId?: number, taxIncluded = 1): QuoteLineDraft {
   return {
     sku_id: skuId,
@@ -724,14 +791,25 @@ function syncTaxToQuoteItems() {
 async function loadSuppliers() {
   loadingSuppliers.value = true;
   try {
-    const res = await partnerApi.listSuppliers({
-      page: supPage.value,
-      page_size: 20,
-      keyword: keyword.value.trim() || undefined,
-      taxpayer_type: taxpayerFilter.value || undefined,
-    });
-    suppliers.value = res.items;
-    supTotal.value = res.pagination.total;
+    const res = await runSupLatest((signal) =>
+      partnerApi.listSuppliers(
+        {
+          page: supPage.value,
+          page_size: supPageSize.value,
+          keyword: keyword.value.trim() || undefined,
+          taxpayer_type: taxpayerFilter.value || undefined,
+        },
+        { signal },
+      ),
+    );
+    if (res.latest && res.data) {
+      suppliers.value = res.data.items;
+      supTotal.value = res.data.pagination.total;
+    }
+  } catch (err) {
+    if (!isAbortError(err)) {
+      // Error toast handled by interceptor
+    }
   } finally {
     loadingSuppliers.value = false;
   }
@@ -745,16 +823,28 @@ function searchSuppliers() {
 async function loadQuotes() {
   loadingQuotes.value = true;
   try {
-    const res = await partnerApi.listQuotes({
-      page: quotePage.value,
-      page_size: 20,
-      keyword: quoteKeyword.value.trim() || undefined,
-      supplier_id: quoteSupplierFilter.value,
-      sku_id: quoteSkuFilter.value,
-      active_only: activeOnly.value,
-    });
-    quotes.value = res.items;
-    quoteTotal.value = res.pagination.total;
+    const res = await runQuoteLatest((signal) =>
+      partnerApi.listQuotes(
+        {
+          page: quotePage.value,
+          page_size: quotePageSize.value,
+          keyword: quoteKeyword.value.trim() || undefined,
+          supplier_id: quoteSupplierFilter.value,
+          sku_id: quoteSkuFilter.value,
+          active_only: activeOnly.value,
+        },
+        { signal },
+      ),
+    );
+    if (res.latest && res.data) {
+      quotes.value = res.data.items;
+      quoteTotal.value = res.data.pagination.total;
+      quotesLoaded.value = true;
+    }
+  } catch (err) {
+    if (!isAbortError(err)) {
+      // Error toast handled by interceptor
+    }
   } finally {
     loadingQuotes.value = false;
   }
@@ -765,13 +855,14 @@ function searchQuotes() {
   loadQuotes();
 }
 
-async function openQuoteDialog() {
-  try {
-    skuOptions.value = await productApi.listSkuCostCatalog();
-  } catch {
-    skuOptions.value = appStore.skus;
+watch(activeTab, (tab) => {
+  if (tab === "quotes" && canViewQuotes.value && !quotesLoaded.value) {
+    loadQuotes();
   }
-  const supList = appStore.suppliers.length ? appStore.suppliers : suppliers.value;
+});
+
+function openQuoteDialog() {
+  const supList = activeSupplierOptions.value;
   quoteForm.supplier_id = quoteSupplierFilter.value ?? supList[0]?.id;
   quoteForm.is_tax_included = 1;
   quoteForm.valid_start_date = undefined;
@@ -779,6 +870,20 @@ async function openQuoteDialog() {
   quoteForm.remark = "";
   quoteForm.items = [];
   quoteDialog.value = true;
+
+  skuOptions.value = appStore.skus;
+  loadingQuoteSkus.value = true;
+  productApi
+    .listSkuCostCatalog({ limit: 500 }, { silent: true })
+    .then((list) => {
+      skuOptions.value = list;
+    })
+    .catch(() => {
+      skuOptions.value = appStore.skus;
+    })
+    .finally(() => {
+      loadingQuoteSkus.value = false;
+    });
 }
 
 function openEditQuote(row: SupplierQuote) {
@@ -804,6 +909,8 @@ function openCreateSupplier() {
     taxpayer_type: "GENERAL" as TaxpayerType,
     contact_person: "",
     contact_phone: "",
+    address: "",
+    registered_capital: "",
     bank_name: "",
     bank_account: "",
     bank_cnaps: "",
@@ -820,6 +927,8 @@ function openEditSupplier(row: Supplier) {
     taxpayer_type: (row.taxpayer_type === "SMALL_SCALE" ? "SMALL_SCALE" : "GENERAL") as TaxpayerType,
     contact_person: row.contact_person || "",
     contact_phone: row.contact_phone || "",
+    address: row.address || "",
+    registered_capital: row.registered_capital || "",
     bank_name: row.bank_name || "",
     bank_account: row.bank_account || "",
     bank_cnaps: row.bank_cnaps || "",
@@ -835,6 +944,8 @@ async function submitSupplier() {
     ...supForm,
     supplier_code: supForm.supplier_code.trim(),
     supplier_name: supForm.supplier_name.trim(),
+    address: supForm.address.trim(),
+    registered_capital: supForm.registered_capital.trim(),
   };
   savingSupplier.value = true;
   try {
@@ -847,9 +958,9 @@ async function submitSupplier() {
     }
     supDialog.value = false;
     await loadSuppliers();
-    appStore.loadBaseOptions().catch(() => {});
+    appStore.refreshSuppliers().catch(() => {});
   } catch {
-    // 统一错误提示已由 axios 响应拦截器弹出
+    // Error toast handled by interceptor
   } finally {
     savingSupplier.value = false;
   }
@@ -857,10 +968,16 @@ async function submitSupplier() {
 
 async function removeSupplier(id: number) {
   if (!(await confirmAction("确认删除该供应商？", "删除供应商"))) return;
-  await partnerApi.deleteSupplier(id);
-  ElMessage.success("已删除");
-  await loadSuppliers();
-  appStore.loadBaseOptions().catch(() => {});
+  await withLock(`del-sup:${id}`, async () => {
+    try {
+      await partnerApi.deleteSupplier(id);
+      ElMessage.success("已删除");
+      await loadSuppliers();
+      appStore.refreshSuppliers().catch(() => {});
+    } catch {
+      // Error toast handled by interceptor
+    }
+  });
 }
 
 async function submitQuote() {
@@ -868,8 +985,22 @@ async function submitQuote() {
     ElMessage.warning("请选择供应商");
     return;
   }
+  if (
+    quoteForm.valid_start_date &&
+    quoteForm.valid_end_date &&
+    quoteForm.valid_end_date < quoteForm.valid_start_date
+  ) {
+    ElMessage.warning("报价截止日期不能早于生效日期");
+    return;
+  }
   const seenSku = new Set<number>();
-  const validItems: Array<Record<string, unknown>> = [];
+  const validItems: Array<{
+    sku_id: number;
+    quote_price: number;
+    min_order_qty: number;
+    is_tax_included: number;
+    remark: string;
+  }> = [];
   for (let i = 0; i < quoteForm.items.length; i += 1) {
     const line = quoteForm.items[i];
     if (!line.sku_id) {
@@ -910,6 +1041,9 @@ async function submitQuote() {
     quoteDialog.value = false;
     ElMessage.success(`已登记 ${res.count} 条报价（批次号：${res.batch_quote_no}）`);
     await loadQuotes();
+    appStore.refreshSkus().catch(() => {});
+  } catch {
+    // Error toast handled by interceptor
   } finally {
     savingQuote.value = false;
   }
@@ -917,10 +1051,8 @@ async function submitQuote() {
 
 async function submitEditQuote() {
   if (!editQuoteForm.id) return;
-  if (!editQuoteForm.quote_price || editQuoteForm.quote_price <= 0) {
-    ElMessage.warning("报价单价必须大于 0");
-    return;
-  }
+  const valid = await editQuoteFormRef.value?.validate().catch(() => false);
+  if (!valid) return;
   savingEditQuote.value = true;
   try {
     await partnerApi.updateQuote(editQuoteForm.id, {
@@ -928,12 +1060,15 @@ async function submitEditQuote() {
       min_order_qty: editQuoteForm.min_order_qty || 1,
       is_tax_included: editQuoteForm.is_tax_included,
       ...(editQuoteForm.valid_start_date ? { valid_start_date: editQuoteForm.valid_start_date } : {}),
-      ...(editQuoteForm.valid_end_date ? { valid_end_date: editQuoteForm.valid_end_date } : {}),
+      valid_end_date: editQuoteForm.valid_end_date || null,
       remark: editQuoteForm.remark.trim(),
     });
     editQuoteDialog.value = false;
     ElMessage.success("报价已更新");
     await loadQuotes();
+    appStore.refreshSkus().catch(() => {});
+  } catch {
+    // Error toast handled by interceptor
   } finally {
     savingEditQuote.value = false;
   }
@@ -941,15 +1076,27 @@ async function submitEditQuote() {
 
 async function voidQuote(id: number) {
   if (!(await confirmAction("确认作废该供应商报价？", "作废报价"))) return;
-  await partnerApi.voidQuote(id);
-  ElMessage.success("报价已作废");
-  await loadQuotes();
+  await withLock(`void-quote:${id}`, async () => {
+    try {
+      await partnerApi.voidQuote(id);
+      ElMessage.success("报价已作废");
+      await loadQuotes();
+      appStore.refreshSkus().catch(() => {});
+    } catch {
+      // Error toast handled by interceptor
+    }
+  });
 }
 
 async function loadSupplierContacts(supplierId: number) {
   loadingContacts.value = true;
   try {
-    supplierContacts.value = await partnerApi.listSupplierContacts(supplierId);
+    const res = await runContactLatest((signal) =>
+      partnerApi.listSupplierContacts(supplierId, { signal }),
+    );
+    if (res.latest && res.data) supplierContacts.value = res.data;
+  } catch (err) {
+    if (!isAbortError(err)) supplierContacts.value = [];
   } finally {
     loadingContacts.value = false;
   }
@@ -957,6 +1104,7 @@ async function loadSupplierContacts(supplierId: number) {
 
 async function openSupplierContacts(row: Supplier) {
   activeSupplier.value = row;
+  supplierContacts.value = [];
   Object.assign(contactForm, {
     contact_name: "",
     contact_phone: "",
@@ -970,10 +1118,8 @@ async function openSupplierContacts(row: Supplier) {
 
 async function submitSupplierContact() {
   if (!activeSupplier.value) return;
-  if (!contactForm.contact_name.trim()) {
-    ElMessage.warning("请填写联系人姓名");
-    return;
-  }
+  const valid = await contactFormRef.value?.validate().catch(() => false);
+  if (!valid) return;
   savingContact.value = true;
   try {
     await partnerApi.addSupplierContact(activeSupplier.value.id, {
@@ -992,6 +1138,8 @@ async function submitSupplierContact() {
       remark: "",
     });
     await loadSupplierContacts(activeSupplier.value.id);
+  } catch {
+    // Error toast handled by interceptor
   } finally {
     savingContact.value = false;
   }
@@ -1000,14 +1148,19 @@ async function submitSupplierContact() {
 async function removeSupplierContact(contactId: number) {
   if (!activeSupplier.value) return;
   if (!(await confirmAction("确认删除该联系人？", "删除联系人"))) return;
-  await partnerApi.deleteContact(contactId);
-  ElMessage.success("联系人已删除");
-  await loadSupplierContacts(activeSupplier.value.id);
+  await withLock(`del-sc:${contactId}`, async () => {
+    try {
+      await partnerApi.deleteContact(contactId);
+      ElMessage.success("联系人已删除");
+      if (activeSupplier.value) await loadSupplierContacts(activeSupplier.value.id);
+    } catch {
+      // Error toast handled by interceptor
+    }
+  });
 }
 
 onMounted(() => {
   loadSuppliers();
-  if (canViewQuotes.value) loadQuotes();
 });
 </script>
 

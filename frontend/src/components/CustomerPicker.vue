@@ -60,7 +60,7 @@
           clearable
           prefix-icon="Search"
           style="flex: 1"
-          @input="onKeywordInput"
+          @input="debouncedSearch.trigger()"
           @keyup.enter="searchNow"
         />
         <el-select
@@ -92,6 +92,7 @@
         v-loading="loading"
         size="small"
         height="400"
+        border
         stripe
         highlight-current-row
         empty-text="没有找到符合条件的客户"
@@ -125,7 +126,7 @@
             <div style="font-size: 11px; color: var(--xc-text-muted)">{{ row.phone || "-" }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="结算 / 欠款" width="155">
+        <el-table-column label="结算 / 欠款" width="155" align="right">
           <template #default="{ row }">
             <el-tag v-if="row.settlement_type === 'MONTHLY'" type="warning" size="small">
               月结 · 次月{{ row.monthly_due_day === 31 ? "底" : `${row.monthly_due_day || 15}日` }}
@@ -141,9 +142,16 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="76" align="center" fixed="right">
+        <el-table-column label="操作" width="90" align="center" fixed="right">
           <template #default="{ row }">
-            <el-button type="primary" link size="small" @click.stop="selectRow(row)">
+            <el-tooltip
+              v-if="isPublicRowBlocked(row)"
+              content="公海客户需先认领到本店后才能下单/寄样"
+              placement="left"
+            >
+              <el-button type="info" link size="small" disabled>需先认领</el-button>
+            </el-tooltip>
+            <el-button v-else type="primary" link size="small" @click.stop="selectRow(row)">
               {{ modelValue === row.id ? "当前" : "选择" }}
             </el-button>
           </template>
@@ -166,8 +174,9 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import type { InputInstance } from "element-plus";
+import { ElMessage, type InputInstance } from "element-plus";
 import { partnerApi } from "@/api/partner";
+import { useDebouncedFn, useLatestAsync } from "@/composables/useLatestAsync";
 import { useAppStore } from "@/stores/app";
 import type { Customer } from "@/types/api";
 import { cleanInterestedProductLabel, CUSTOMER_LEVEL_MAP, formatMoney } from "@/utils/format";
@@ -179,10 +188,14 @@ const props = withDefaults(
     clearable?: boolean;
     settlementFilter?: "PREPAID" | "MONTHLY";
     size?: "small" | "default";
+    defaultPoolScope?: "ALL" | "PRIVATE" | "PUBLIC";
+    disablePublic?: boolean;
   }>(),
   {
     clearable: true,
     size: "default",
+    defaultPoolScope: "ALL",
+    disablePublic: false,
   },
 );
 
@@ -192,30 +205,40 @@ const emit = defineEmits<{
 }>();
 
 const appStore = useAppStore();
+const listLoader = useLatestAsync();
+const detailLoader = useLatestAsync();
 
 const dialogOpen = ref(false);
 const searchInputRef = ref<InputInstance>();
 const loading = ref(false);
 const keyword = ref("");
-const poolScope = ref<"ALL" | "PRIVATE" | "PUBLIC">("ALL");
+const poolScope = ref<"ALL" | "PRIVATE" | "PUBLIC">(props.defaultPoolScope);
 const levelFilter = ref("");
 const page = ref(1);
 const total = ref(0);
 const rows = ref<Customer[]>([]);
 const selectedObj = ref<Customer | null>(null);
-let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 watch(
   () => props.modelValue,
-  (val) => {
+  async (val) => {
     if (!val) {
+      detailLoader.cancel();
       selectedObj.value = null;
       return;
     }
     if (selectedObj.value?.id === val) return;
-    const fromStore = appStore.customers.find((c) => c.id === val);
+    const fromStore = appStore.customerMap.get(val);
     if (fromStore) {
       selectedObj.value = fromStore;
+      return;
+    }
+    // Hydrate selected customer when outside the top-100 appStore cache
+    const res = await detailLoader
+      .run((signal) => partnerApi.getCustomer(val, { silent: true, signal }))
+      .catch(() => ({ latest: false as const, data: undefined }));
+    if (res.latest && res.data && props.modelValue === val) {
+      selectedObj.value = res.data;
     }
   },
   { immediate: true },
@@ -231,19 +254,28 @@ const displayLabel = computed(() => {
 
 async function loadRows() {
   loading.value = true;
+  const { seq, signal } = listLoader.next();
   try {
-    const res = await partnerApi.listCustomers({
-      page: page.value,
-      page_size: 20,
-      keyword: keyword.value.trim() || undefined,
-      pool_scope: poolScope.value === "ALL" ? undefined : poolScope.value,
-      level: levelFilter.value || undefined,
-      settlement_type: props.settlementFilter || undefined,
-    });
+    const res = await partnerApi.listCustomers(
+      {
+        page: page.value,
+        page_size: 20,
+        keyword: keyword.value.trim() || undefined,
+        pool_scope: poolScope.value === "ALL" ? undefined : poolScope.value,
+        level: levelFilter.value || undefined,
+        settlement_type: props.settlementFilter || undefined,
+      },
+      { signal },
+    );
+    if (!listLoader.isLatest(seq)) return;
     rows.value = res.items;
     total.value = res.pagination.total;
+  } catch {
+    // Aborted or handled by interceptor
   } finally {
-    loading.value = false;
+    if (listLoader.isLatest(seq)) {
+      loading.value = false;
+    }
   }
 }
 
@@ -252,18 +284,18 @@ function searchNow() {
   loadRows();
 }
 
-function onKeywordInput() {
-  if (debounceTimer) clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => {
-    searchNow();
-  }, 250);
-}
+const debouncedSearch = useDebouncedFn(searchNow, 250);
 
 function openDialog() {
   dialogOpen.value = true;
 }
 
+function isPublicRowBlocked(row: Customer): boolean {
+  return Boolean(props.disablePublic && (row.is_public_pool === 1 || row.customer_type === 3));
+}
+
 function onDialogOpen() {
+  poolScope.value = props.defaultPoolScope;
   page.value = 1;
   loadRows();
   nextTick(() => {
@@ -272,6 +304,10 @@ function onDialogOpen() {
 }
 
 function selectRow(row: Customer) {
+  if (isPublicRowBlocked(row)) {
+    ElMessage.warning("公海客户不可直接下单/寄样，请先在客户管理中认领后再操作");
+    return;
+  }
   selectedObj.value = row;
   emit("update:modelValue", row.id);
   emit("change", row);

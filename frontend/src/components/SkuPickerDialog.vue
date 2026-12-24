@@ -1,7 +1,7 @@
 <template>
   <el-dialog
     :model-value="modelValue"
-    :title="mode === 'multiple' ? '选择原料 (支持按品名筛选与批量勾选)' : '更换原料 SKU'"
+    :title="mode === 'multiple' ? '选择原料 (支持全库检索、按品名筛选与批量勾选)' : '更换原料 SKU'"
     width="940px"
     top="6vh"
     append-to-body
@@ -14,13 +14,16 @@
       <el-input
         ref="searchInputRef"
         v-model="keyword"
-        placeholder="搜索原料名称 / 别名 / SKU 编码 / 规格 / 纯度 / CAS 号..."
+        placeholder="搜索原料名称 / 别名 / SKU 编码 / 规格 / 纯度 / CAS 号（支持服务端全量检索）..."
         clearable
         prefix-icon="Search"
         style="flex: 1"
+        @input="onKeywordInput"
       />
       <el-checkbox v-model="onlyInStock" border>仅看有现货</el-checkbox>
-      <span class="picker-count">匹配 {{ filteredSkus.length }} / {{ catalog.length }} 个 SKU</span>
+      <span class="picker-count">
+        {{ remoteSearching ? "检索中..." : `匹配 ${filteredSkus.length} / ${activeCatalog.length} 个 SKU` }}
+      </span>
     </div>
 
     <div class="picker-body">
@@ -55,9 +58,11 @@
         <el-table
           ref="tableRef"
           :data="pagedSkus"
+          v-loading="remoteSearching"
           row-key="sku_id"
           size="small"
           height="420"
+          border
           stripe
           highlight-current-row
           empty-text="没有找到符合条件的原料 SKU"
@@ -73,7 +78,7 @@
             </template>
             <template #default="{ row }">
               <el-checkbox
-                :model-value="selectedIds.has(row.sku_id)"
+                :model-value="selectedMap.has(row.sku_id)"
                 @click.stop
                 @change="toggleRow(row)"
               />
@@ -104,7 +109,9 @@
           <el-table-column label="规格 / 纯度" min-width="135">
             <template #default="{ row }">
               <el-tag size="small" effect="plain">{{ row.package_size || "-" }}</el-tag>
-              <span v-if="row.purity" class="sku-purity">{{ row.purity }}</span>
+              <span v-if="row.purity && Number(row.purity) > 0" class="sku-purity">
+                {{ String(row.purity).includes("%") ? row.purity : `${row.purity}%` }}
+              </span>
             </template>
           </el-table-column>
 
@@ -123,7 +130,7 @@
                 size="small"
                 effect="light"
               >
-                {{ formatQty(row.available_qty) }} {{ row.base_unit || "" }}
+                {{ formatQtyNumber(row.available_qty) }} {{ row.base_unit || "" }}
               </el-tag>
               <span v-else class="sku-no-stock">暂无库存</span>
             </template>
@@ -159,9 +166,9 @@
       <div class="picker-footer">
         <div class="picker-footer-left">
           <template v-if="mode === 'multiple'">
-            <span>已勾选 <strong>{{ selectedIds.size }}</strong> 个 SKU</span>
+            <span>已勾选 <strong>{{ selectedMap.size }}</strong> 个 SKU</span>
             <el-button
-              v-if="selectedIds.size > 0"
+              v-if="selectedMap.size > 0"
               link
               type="danger"
               size="small"
@@ -178,10 +185,10 @@
           <el-button
             v-if="mode === 'multiple'"
             type="primary"
-            :disabled="selectedIds.size === 0"
+            :disabled="selectedMap.size === 0"
             @click="confirmMultiple"
           >
-            确认加入（{{ selectedIds.size }}）
+            确认加入（{{ selectedMap.size }}）
           </el-button>
         </div>
       </div>
@@ -192,8 +199,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import type { InputInstance } from "element-plus";
+import { productApi } from "@/api/product";
+import { useDebouncedFn, useLatestAsync } from "@/composables/useLatestAsync";
 import type { SkuCostItem } from "@/types/api";
-import { formatMoney } from "@/utils/format";
+import { COST_SOURCE_LABEL, formatMoney } from "@/utils/format";
+import { formatQtyNumber } from "@/utils/unit";
 
 const props = withDefaults(
   defineProps<{
@@ -215,36 +225,73 @@ const emit = defineEmits<{
   (e: "confirm", items: SkuCostItem[]): void;
 }>();
 
-const COST_SOURCE_LABEL: Record<string, string> = {
-  BATCH: "批次均价",
-  QUOTE: "供应商报价",
-  PURCHASE: "最近采购",
-  NONE: "暂无底价",
-};
-
 const searchInputRef = ref<InputInstance | null>(null);
 const keyword = ref("");
 const onlyInStock = ref(false);
 const activeProductId = ref<number | null>(null);
 const currentPage = ref(1);
 const pageSize = 50;
-const selectedIds = ref<Set<number>>(new Set());
+const selectedMap = ref<Map<number, SkuCostItem>>(new Map());
+const remoteResults = ref<SkuCostItem[] | null>(null);
+const remoteSearching = ref(false);
+
+const remoteSearchLoader = useLatestAsync();
 
 const existingSkuIdSet = computed(() => new Set(props.existingSkuIds));
 
-function formatQty(val: string | number | null | undefined): string {
-  const num = Number(val ?? 0);
-  if (Number.isNaN(num)) return "0";
-  return Number(num.toFixed(4)).toString();
+const activeCatalog = computed(() =>
+  remoteResults.value !== null ? remoteResults.value : props.catalog,
+);
+
+async function runRemoteSearch(kw: string) {
+  const trimmed = kw.trim();
+  if (!trimmed) {
+    remoteSearchLoader.cancel();
+    remoteResults.value = null;
+    remoteSearching.value = false;
+    return;
+  }
+  remoteSearching.value = true;
+  const { seq, signal } = remoteSearchLoader.next();
+  try {
+    const list = await productApi.listSkuCostCatalog(
+      { keyword: trimmed, limit: 200 },
+      { silent: true, signal },
+    );
+    if (!remoteSearchLoader.isLatest(seq)) return;
+    remoteResults.value = list;
+  } catch {
+    if (!remoteSearchLoader.isLatest(seq)) return;
+    remoteResults.value = null;
+  } finally {
+    if (remoteSearchLoader.isLatest(seq)) {
+      remoteSearching.value = false;
+    }
+  }
+}
+
+const debouncedRemoteSearch = useDebouncedFn((kw: string) => {
+  runRemoteSearch(kw);
+}, 260);
+
+function onKeywordInput(val: string) {
+  if (!val.trim()) {
+    debouncedRemoteSearch.cancel();
+    remoteSearchLoader.cancel();
+    remoteResults.value = null;
+    remoteSearching.value = false;
+    return;
+  }
+  debouncedRemoteSearch.trigger(val);
 }
 
 const catalogAfterSearchAndStock = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
-  return props.catalog.filter((item) => {
+  return activeCatalog.value.filter((item) => {
     if (onlyInStock.value && Number(item.available_qty || 0) <= 0) {
       return false;
     }
-    if (!kw) return true;
+    if (!kw || remoteResults.value !== null) return true;
     const haystack = [
       item.product_name,
       item.product_alias,
@@ -296,7 +343,6 @@ const filteredSkus = computed(() => {
     activeProductId.value === null
       ? catalogAfterSearchAndStock.value
       : catalogAfterSearchAndStock.value.filter((it) => (it.product_id || 0) === activeProductId.value);
-  // 现货优先，其次按品名与编码排序
   return [...list].sort((a, b) => {
     const aStock = Number(a.available_qty || 0) > 0 ? 1 : 0;
     const bStock = Number(b.available_qty || 0) > 0 ? 1 : 0;
@@ -323,36 +369,36 @@ watch(spuGroups, (groups) => {
 });
 
 const isAllPageSelected = computed(
-  () => pagedSkus.value.length > 0 && pagedSkus.value.every((r) => selectedIds.value.has(r.sku_id)),
+  () => pagedSkus.value.length > 0 && pagedSkus.value.every((r) => selectedMap.value.has(r.sku_id)),
 );
 
 const isPageIndeterminate = computed(() => {
-  const count = pagedSkus.value.filter((r) => selectedIds.value.has(r.sku_id)).length;
+  const count = pagedSkus.value.filter((r) => selectedMap.value.has(r.sku_id)).length;
   return count > 0 && count < pagedSkus.value.length;
 });
 
 function toggleRow(row: SkuCostItem) {
-  const next = new Set(selectedIds.value);
+  const next = new Map(selectedMap.value);
   if (next.has(row.sku_id)) {
     next.delete(row.sku_id);
   } else {
-    next.add(row.sku_id);
+    next.set(row.sku_id, row);
   }
-  selectedIds.value = next;
+  selectedMap.value = next;
 }
 
 function toggleSelectPage(checked: unknown) {
-  const next = new Set(selectedIds.value);
+  const next = new Map(selectedMap.value);
   if (checked) {
-    pagedSkus.value.forEach((r) => next.add(r.sku_id));
+    pagedSkus.value.forEach((r) => next.set(r.sku_id, r));
   } else {
     pagedSkus.value.forEach((r) => next.delete(r.sku_id));
   }
-  selectedIds.value = next;
+  selectedMap.value = next;
 }
 
 function clearSelection() {
-  selectedIds.value = new Set();
+  selectedMap.value = new Map();
 }
 
 function onRowClick(row: SkuCostItem) {
@@ -369,11 +415,7 @@ function selectSingle(row: SkuCostItem) {
 }
 
 function confirmMultiple() {
-  const byId = new Map(props.catalog.map((c) => [c.sku_id, c]));
-  const picked = Array.from(selectedIds.value)
-    .map((id) => byId.get(id))
-    .filter((item): item is SkuCostItem => Boolean(item));
-  emit("confirm", picked);
+  emit("confirm", Array.from(selectedMap.value.values()));
   close();
 }
 
@@ -386,7 +428,10 @@ async function onOpen() {
   onlyInStock.value = false;
   activeProductId.value = null;
   currentPage.value = 1;
-  selectedIds.value = new Set();
+  selectedMap.value = new Map();
+  remoteResults.value = null;
+  remoteSearching.value = false;
+  remoteSearchLoader.cancel();
   await nextTick();
   searchInputRef.value?.focus();
 }

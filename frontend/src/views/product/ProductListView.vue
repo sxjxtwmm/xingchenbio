@@ -1,14 +1,14 @@
 <template>
   <div class="product-page">
-    <!-- Compact Catalog KPI Strip -->
+    <!-- Compact Catalog KPI Strip (anchored to unfiltered catalog totals) -->
     <div class="catalog-kpi-strip">
-      <div class="kpi-tile" @click="activeTab = 'spu'">
+      <div class="kpi-tile is-clickable" @click="activeTab = 'spu'">
         <span class="kpi-tile-label">SPU 原料品种</span>
-        <strong class="kpi-tile-value tabular">{{ total }}</strong>
+        <strong class="kpi-tile-value tabular">{{ totalSpuKpi }}</strong>
       </div>
-      <div class="kpi-tile" @click="jumpCostFilter('ALL')">
+      <div class="kpi-tile is-clickable" @click="jumpCostFilter('ALL')">
         <span class="kpi-tile-label">在售 SKU 规格</span>
-        <strong class="kpi-tile-value tabular">{{ costCatalog.length }}</strong>
+        <strong class="kpi-tile-value tabular">{{ allCostCatalog.length }}</strong>
       </div>
       <div class="kpi-tile is-clickable" @click="jumpCostFilter('IN_STOCK')">
         <span class="kpi-tile-label">有现货 SKU</span>
@@ -28,15 +28,15 @@
       <el-tabs v-model="activeTab">
         <!-- Tab 1: SPU & SKU Catalog -->
         <el-tab-pane label="原料 SPU / SKU 档案" name="spu">
-          <div class="catalog-filter-bar">
-            <div class="filter-inputs">
+          <div class="page-toolbar">
+            <div class="page-toolbar-left">
               <el-input
                 v-model="keyword"
                 placeholder="搜原料名 / 别名 / SKU编码 / CAS号 / 目数 / 颜色"
                 clearable
                 prefix-icon="Search"
                 style="width: 300px"
-                @input="onSpuKeywordInput"
+                @input="debouncedSearchSpus"
                 @keyup.enter="searchSpus"
                 @clear="searchSpus"
               />
@@ -59,7 +59,7 @@
                 style="width: 115px"
                 @change="searchSpus"
               >
-                <el-option v-for="g in GRADE_OPTIONS" :key="g" :label="g" :value="g" />
+                <el-option v-for="g in gradeOptions" :key="g" :label="g" :value="g" />
               </el-select>
               <el-select
                 v-model="extractionFilter"
@@ -68,7 +68,7 @@
                 style="width: 110px"
                 @change="searchSpus"
               >
-                <el-option v-for="ex in EXTRACTION_OPTIONS" :key="ex" :label="ex" :value="ex" />
+                <el-option v-for="ex in extractionOptions" :key="ex" :label="ex" :value="ex" />
               </el-select>
               <el-select
                 v-model="testMethodFilter"
@@ -77,21 +77,21 @@
                 style="width: 110px"
                 @change="searchSpus"
               >
-                <el-option v-for="tm in TEST_METHOD_OPTIONS" :key="tm" :label="tm" :value="tm" />
+                <el-option v-for="tm in testMethodOptions" :key="tm" :label="tm" :value="tm" />
               </el-select>
               <el-button @click="searchSpus">查询</el-button>
               <el-button v-if="activeSpuFilterCount > 0" link type="info" @click="resetSpuFilters">
                 重置 ({{ activeSpuFilterCount }})
               </el-button>
             </div>
-            <div class="filter-actions">
+            <div class="page-toolbar-actions">
               <el-button v-perm="'product:write'" type="primary" icon="Plus" @click="openCreateSpu">
                 新增原料 SPU
               </el-button>
             </div>
           </div>
 
-          <el-table :data="spus" v-loading="loading" stripe size="small">
+          <ConfigurableTable table-key="product.spu" :data="spus" v-loading="loading" stripe size="small">
             <template #empty>
               <div class="catalog-empty">
                 <p class="catalog-empty-title">
@@ -128,6 +128,13 @@
             <el-table-column prop="category" label="分类" width="110" show-overflow-tooltip>
               <template #default="{ row }">{{ row.category || "-" }}</template>
             </el-table-column>
+            <el-table-column label="状态" width="76">
+              <template #default="{ row }">
+                <el-tag :type="row.status === 1 ? 'success' : 'info'" size="small">
+                  {{ row.status === 1 ? "启用" : "停用" }}
+                </el-tag>
+              </template>
+            </el-table-column>
             <el-table-column label="SKU 规格预览" min-width="320">
               <template #default="{ row }">
                 <div v-if="row.sku_preview && row.sku_preview.length" class="sku-preview-list">
@@ -157,7 +164,7 @@
                 <span v-else class="text-muted-sm">尚未配置 SKU</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="215" fixed="right">
+            <el-table-column label="操作" :width="canWriteProduct ? 215 : 120" fixed="right">
               <template #default="{ row }">
                 <div class="row-actions-inline">
                   <el-button link type="primary" size="small" @click="openSkuDrawer(row)">
@@ -167,72 +174,84 @@
                     编辑
                   </el-button>
                   <span v-perm="'product:write'" class="action-sep" aria-hidden="true" />
-                  <el-button v-perm="'product:write'" link type="danger" size="small" @click="removeSpu(row.id)">
+                  <el-button
+                    v-perm="'product:write'"
+                    link
+                    type="danger"
+                    size="small"
+                    :loading="isLocked(`del-spu:${row.id}`)"
+                    @click="removeSpu(row.id)"
+                  >
                     删除
                   </el-button>
                 </div>
               </template>
             </el-table-column>
-          </el-table>
+          </ConfigurableTable>
 
           <div class="page-pagination">
             <el-pagination
               v-model:current-page="page"
-              :page-size="20"
+              v-model:page-size="pageSize"
+              :page-sizes="[20, 50, 100]"
               :total="total"
-              layout="total, prev, pager, next"
+              layout="total, sizes, prev, pager, next"
               @current-change="loadSpus"
+              @size-change="searchSpus"
             />
           </div>
         </el-tab-pane>
 
         <!-- Tab 2: Sales Cost Catalog -->
         <el-tab-pane label="销售成本底价表" name="cost">
-          <div class="catalog-filter-bar">
-            <div class="filter-inputs">
+          <div class="page-toolbar">
+            <div class="page-toolbar-left">
               <el-input
                 v-model="costKeyword"
                 placeholder="搜 SKU编码 / 原料名 / 别名 / CAS号 / 颜色 / 目数"
                 clearable
                 prefix-icon="Search"
                 style="width: 300px"
-                @keyup.enter="loadCostCatalog"
+                @input="costPage = 1"
+                @keyup.enter="onCostSearchEnter"
               />
-              <el-select v-model="costSourceFilter" placeholder="底价来源" clearable style="width: 120px">
+              <el-select v-model="costSourceFilter" placeholder="底价来源" clearable style="width: 120px" @change="costPage = 1">
                 <el-option label="库存批次" value="BATCH" />
                 <el-option label="供应商报价" value="QUOTE" />
                 <el-option label="历史采购" value="PURCHASE" />
                 <el-option label="暂无底价" value="NONE" />
               </el-select>
-              <el-select v-model="costStockFilter" placeholder="库存状态" clearable style="width: 115px">
+              <el-select v-model="costStockFilter" placeholder="库存状态" clearable style="width: 115px" @change="costPage = 1">
                 <el-option label="仅有现货" value="IN_STOCK" />
                 <el-option label="暂无库存" value="OUT_OF_STOCK" />
               </el-select>
-              <el-select v-model="costGradeFilter" placeholder="等级" clearable style="width: 110px">
-                <el-option v-for="g in GRADE_OPTIONS" :key="g" :label="g" :value="g" />
+              <el-select v-model="costGradeFilter" placeholder="等级" clearable style="width: 110px" @change="costPage = 1">
+                <el-option v-for="g in gradeOptions" :key="g" :label="g" :value="g" />
               </el-select>
-              <el-select v-model="costExtractionFilter" placeholder="提取方式" clearable style="width: 105px">
-                <el-option v-for="ex in EXTRACTION_OPTIONS" :key="ex" :label="ex" :value="ex" />
+              <el-select v-model="costExtractionFilter" placeholder="提取方式" clearable style="width: 105px" @change="costPage = 1">
+                <el-option v-for="ex in extractionOptions" :key="ex" :label="ex" :value="ex" />
               </el-select>
-              <el-select v-model="costTestFilter" placeholder="检测方式" clearable style="width: 105px">
-                <el-option v-for="tm in TEST_METHOD_OPTIONS" :key="tm" :label="tm" :value="tm" />
+              <el-select v-model="costTestFilter" placeholder="检测方式" clearable style="width: 105px" @change="costPage = 1">
+                <el-option v-for="tm in testMethodOptions" :key="tm" :label="tm" :value="tm" />
               </el-select>
-              <el-button @click="loadCostCatalog">刷新底价</el-button>
+              <el-button @click="loadCostCatalog(true)">刷新底价</el-button>
               <el-button v-if="activeCostFilterCount > 0" link type="info" @click="resetCostFilters">
                 重置 ({{ activeCostFilterCount }})
               </el-button>
             </div>
-            <el-tooltip
-              content="底价自动取数优先级：在库批次加权均价 → 有效供应商报价 → 最近采购价（下单时固化快照）"
-              placement="top"
-            >
-              <el-tag type="info" effect="plain" style="cursor: help">
-                共 {{ filteredCostCatalog.length }} / {{ costCatalog.length }} 个 SKU
-              </el-tag>
-            </el-tooltip>
+            <div class="page-toolbar-actions">
+              <el-tooltip
+                content="底价自动取数优先级：在库批次加权均价 → 有效供应商报价 → 最近采购价（下单时固化快照）"
+                placement="top"
+              >
+                <el-tag type="info" effect="plain" style="cursor: help">
+                  共 {{ filteredCostCatalog.length }} / {{ allCostCatalog.length }} 个 SKU
+                </el-tag>
+              </el-tooltip>
+            </div>
           </div>
 
-          <el-table :data="filteredCostCatalog" v-loading="costLoading" stripe size="small">
+          <ConfigurableTable table-key="product.cost" :data="pagedCostCatalog" v-loading="costLoading" stripe size="small">
             <template #empty>
               <div class="catalog-empty">
                 <p class="catalog-empty-title">暂无匹配的 SKU 底价记录</p>
@@ -268,50 +287,103 @@
                 </span>
               </template>
             </el-table-column>
-            <el-table-column label="当前底价(成本)" width="130" align="right" class-name="tabular">
+            <el-table-column label="当前底价(成本)" width="135" align="right" class-name="tabular">
               <template #default="{ row }">
                 <strong style="color: var(--xc-positive)">{{ formatMoney(row.cost_price) }}</strong>/{{ row.base_unit }}
               </template>
             </el-table-column>
-            <el-table-column label="底价来源" width="100">
+            <el-table-column label="底价来源" width="135">
               <template #default="{ row }">
                 <el-tag :type="costSourceTag(row.cost_source).type" size="small">
                   {{ costSourceTag(row.cost_source).label }}
                 </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="试算加价 (+¥)" width="140">
-              <template #default="{ row }">
-                <el-input-number
-                  v-model="simMarkup[row.sku_id]"
+                <el-tag
+                  v-if="row.cost_source === 'QUOTE' && row.is_tax_included !== undefined"
                   size="small"
-                  :step="10"
-                  :precision="2"
-                  controls-position="right"
-                  style="width: 118px"
-                />
+                  effect="plain"
+                  :type="row.is_tax_included ? 'success' : 'warning'"
+                  style="margin-left: 4px"
+                >
+                  {{ row.is_tax_included ? "含税" : "未税" }}
+                </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="对外报价 / 毛利率" min-width="160" align="right" class-name="tabular">
+            <el-table-column label="报价试算" min-width="195" align="right" class-name="tabular">
               <template #default="{ row }">
-                <span>{{ formatMoney(Number(row.cost_price) + Number(simMarkup[row.sku_id] || 0)) }}</span>
-                <span style="color: var(--xc-text-muted); margin-left: 6px; font-size: 12px">
-                  ({{ calcMargin(Number(row.cost_price), Number(simMarkup[row.sku_id] || 0)) }})
-                </span>
+                <el-popover placement="left" :width="260" trigger="click">
+                  <template #reference>
+                    <el-button link type="primary" size="small">
+                      <template v-if="simMarkup[row.sku_id]">
+                        {{ formatMoney(Number(row.cost_price) + Number(simMarkup[row.sku_id] || 0)) }}
+                        ({{ calcMargin(Number(row.cost_price), Number(simMarkup[row.sku_id] || 0)) }})
+                      </template>
+                      <template v-else>试算加价</template>
+                    </el-button>
+                  </template>
+                  <div class="sim-popover">
+                    <div class="sim-row">
+                      <span>底价</span>
+                      <strong class="tabular">{{ formatMoney(row.cost_price) }} / {{ row.base_unit }}</strong>
+                    </div>
+                    <div class="sim-row">
+                      <span>加价 (+¥)</span>
+                      <el-input-number
+                        v-model="simMarkup[row.sku_id]"
+                        size="small"
+                        :step="10"
+                        :precision="2"
+                        controls-position="right"
+                        style="width: 130px"
+                      />
+                    </div>
+                    <div class="sim-row">
+                      <span>对外报价</span>
+                      <strong class="tabular" style="color: var(--xc-primary)">
+                        {{ formatMoney(Number(row.cost_price) + Number(simMarkup[row.sku_id] || 0)) }}
+                      </strong>
+                    </div>
+                    <div class="sim-row">
+                      <span>毛利率</span>
+                      <strong class="tabular">
+                        {{ calcMargin(Number(row.cost_price), Number(simMarkup[row.sku_id] || 0)) }}
+                      </strong>
+                    </div>
+                  </div>
+                </el-popover>
               </template>
             </el-table-column>
-          </el-table>
+          </ConfigurableTable>
+
+          <div v-if="filteredCostCatalog.length > costPageSize" class="page-pagination">
+            <el-pagination
+              v-model:current-page="costPage"
+              v-model:page-size="costPageSize"
+              :page-sizes="[20, 50, 100]"
+              :total="filteredCostCatalog.length"
+              layout="total, sizes, prev, pager, next"
+            />
+          </div>
         </el-tab-pane>
       </el-tabs>
     </div>
 
     <!-- Create / Edit SPU Dialog -->
-    <el-dialog v-model="spuDialog" :title="editingSpuId ? '编辑原料 SPU' : '新增原料 SPU'" width="520px">
-      <el-form :model="spuForm" label-width="100px">
-        <el-form-item label="原料名称" required><el-input v-model="spuForm.product_name" placeholder="请输入原料名称" /></el-form-item>
+    <el-dialog
+      v-model="spuDialog"
+      :title="editingSpuId ? '编辑原料 SPU' : '新增原料 SPU'"
+      width="520px"
+      @closed="spuFormRef?.clearValidate()"
+    >
+      <el-form ref="spuFormRef" :model="spuForm" :rules="spuRules" label-width="100px">
+        <el-form-item label="原料名称" prop="product_name">
+          <el-input v-model="spuForm.product_name" placeholder="请输入原料名称" />
+        </el-form-item>
         <el-form-item label="别名"><el-input v-model="spuForm.product_alias" /></el-form-item>
         <el-form-item label="原料来源"><el-input v-model="spuForm.source" /></el-form-item>
         <el-form-item label="一级分类"><el-input v-model="spuForm.category" /></el-form-item>
+        <el-form-item v-if="editingSpuId" label="状态">
+          <el-switch v-model="spuForm.status" :active-value="1" :inactive-value="0" active-text="启用" inactive-text="停用" />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="spuDialog = false">取消</el-button>
@@ -326,11 +398,14 @@
       size="1080px"
     >
       <div class="page-toolbar">
-        <el-button v-perm="'product:write'" type="primary" size="small" icon="Plus" @click="openCreateSku">
-          新增 SKU 规格
-        </el-button>
+        <div class="page-toolbar-left" />
+        <div class="page-toolbar-actions">
+          <el-button v-perm="'product:write'" type="primary" size="small" icon="Plus" @click="openCreateSku">
+            新增 SKU 规格
+          </el-button>
+        </div>
       </div>
-      <el-table :data="skus" stripe size="small" empty-text="暂无 SKU 规格">
+      <ConfigurableTable table-key="product.sku" :data="skus" v-loading="loadingSkus" stripe size="small" empty-text="暂无 SKU 规格">
         <el-table-column prop="id" label="SKU ID" width="70" />
         <el-table-column prop="sku_code" label="SKU编码" min-width="115" class-name="mono" />
         <el-table-column prop="cas_no" label="CAS号" width="110" class-name="mono">
@@ -371,19 +446,41 @@
         <el-table-column label="纯度%" width="80" align="right" class-name="tabular">
           <template #default="{ row }">{{ row.purity ?? "0.00" }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="120" fixed="right">
+        <el-table-column label="状态" width="76">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openEditSku(row)">编辑</el-button>
-            <el-button link type="danger" size="small" @click="removeSku(row.id)">删除</el-button>
+            <el-tag :type="row.status === 1 ? 'success' : 'info'" size="small">
+              {{ row.status === 1 ? "启用" : "停用" }}
+            </el-tag>
           </template>
         </el-table-column>
-      </el-table>
+        <el-table-column v-if="canWriteProduct" label="操作" width="120" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openEditSku(row)">编辑</el-button>
+            <el-button
+              link
+              type="danger"
+              size="small"
+              :loading="isLocked(`del-sku:${row.id}`)"
+              @click="removeSku(row.id)"
+            >
+              删除
+            </el-button>
+          </template>
+        </el-table-column>
+      </ConfigurableTable>
     </el-drawer>
 
     <!-- Create / Edit SKU Dialog -->
-    <el-dialog v-model="skuDialog" :title="editingSkuId ? '编辑 SKU 规格' : '新增 SKU 规格'" width="500px">
-      <el-form :model="skuForm" label-width="100px">
-        <el-form-item label="SKU编码" required><el-input v-model="skuForm.sku_code" placeholder="如 HA-200M-1KG" /></el-form-item>
+    <el-dialog
+      v-model="skuDialog"
+      :title="editingSkuId ? '编辑 SKU 规格' : '新增 SKU 规格'"
+      width="500px"
+      @closed="skuFormRef?.clearValidate()"
+    >
+      <el-form ref="skuFormRef" :model="skuForm" :rules="skuRules" label-width="100px">
+        <el-form-item label="SKU编码" prop="sku_code">
+          <el-input v-model="skuForm.sku_code" :disabled="Boolean(editingSkuId)" placeholder="如 HA-200M-1KG（创建后不可更改）" />
+        </el-form-item>
         <el-form-item label="CAS号"><el-input v-model="skuForm.cas_no" placeholder="选填，如 9067-32-7" /></el-form-item>
         <el-form-item label="目数"><el-input v-model="skuForm.mesh_size" placeholder="选填，如 200目" /></el-form-item>
         <el-form-item label="颜色"><el-input v-model="skuForm.product_color" placeholder="选填，如 棕黄色 / 类白色" /></el-form-item>
@@ -397,7 +494,7 @@
             default-first-option
             style="width: 100%"
           >
-            <el-option v-for="ex in EXTRACTION_OPTIONS" :key="ex" :label="ex" :value="ex" />
+            <el-option v-for="ex in extractionOptions" :key="ex" :label="ex" :value="ex" />
           </el-select>
         </el-form-item>
         <el-form-item label="等级">
@@ -410,7 +507,7 @@
             default-first-option
             style="width: 100%"
           >
-            <el-option v-for="g in GRADE_OPTIONS" :key="g" :label="g" :value="g" />
+            <el-option v-for="g in gradeOptions" :key="g" :label="g" :value="g" />
           </el-select>
         </el-form-item>
         <el-form-item label="检测方式">
@@ -423,14 +520,25 @@
             default-first-option
             style="width: 100%"
           >
-            <el-option v-for="tm in TEST_METHOD_OPTIONS" :key="tm" :label="tm" :value="tm" />
+            <el-option v-for="tm in testMethodOptions" :key="tm" :label="tm" :value="tm" />
           </el-select>
         </el-form-item>
-        <el-form-item label="包装规格" required><el-input v-model="skuForm.package_size" placeholder="如 1kg/铝箔袋" /></el-form-item>
-        <el-form-item label="基础单位"><el-input v-model="skuForm.base_unit" placeholder="kg/g/L/mL" /></el-form-item>
-        <el-form-item label="辅助单位"><el-input v-model="skuForm.aux_unit" placeholder="袋/桶/瓶" /></el-form-item>
-        <el-form-item label="换算系数"><el-input-number v-model="skuForm.unit_conversion" :min="0.0001" :step="1" style="width: 100%" /></el-form-item>
+        <el-form-item label="包装规格" prop="package_size">
+          <el-input v-model="skuForm.package_size" placeholder="如 1kg/铝箔袋" />
+        </el-form-item>
+        <el-form-item label="基础单位" prop="base_unit">
+          <el-input v-model="skuForm.base_unit" placeholder="kg/g/L/mL" />
+        </el-form-item>
+        <el-form-item label="辅助单位" prop="aux_unit">
+          <el-input v-model="skuForm.aux_unit" placeholder="袋/桶/瓶（留空表示仅用基础单位）" />
+        </el-form-item>
+        <el-form-item label="换算系数" prop="unit_conversion">
+          <el-input-number v-model="skuForm.unit_conversion" :min="0.0001" :step="1" style="width: 100%" />
+        </el-form-item>
         <el-form-item label="纯度(%)"><el-input-number v-model="skuForm.purity" :min="0" :max="100" :precision="2" style="width: 100%" /></el-form-item>
+        <el-form-item v-if="editingSkuId" label="状态">
+          <el-switch v-model="skuForm.status" :active-value="1" :inactive-value="0" active-text="启用" inactive-text="停用" />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="skuDialog = false">取消</el-button>
@@ -441,22 +549,47 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
-import { ElMessage } from "element-plus";
+import ConfigurableTable from "@/components/ConfigurableTable.vue";
+import { computed, onMounted, reactive, ref } from "vue";
+import { ElMessage, type FormInstance, type FormRules } from "element-plus";
+import { orgApi } from "@/api/org";
 import { productApi } from "@/api/product";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
-import type { Product, ProductSku, SkuCostItem } from "@/types/api";
-import { formatMoney } from "@/utils/format";
+import type { Product, ProductSku, SkuCostItem, SysDict } from "@/types/api";
+import { COST_SOURCE_LABEL, formatMoney } from "@/utils/format";
+import { validateSkuUnitConfig } from "@/utils/unit";
 import { confirmAction } from "@/utils/confirm";
+import { isAbortError, useDebouncedFn, useLatestAsync } from "@/composables/useLatestAsync";
+import { useActionLock } from "@/composables/useActionLock";
 
-const GRADE_OPTIONS = ["饲料级", "食品级", "化妆品级", "医药级"] as const;
-const EXTRACTION_OPTIONS = ["水提", "醇提"] as const;
-const TEST_METHOD_OPTIONS = ["UV", "HPLC"] as const;
+const DEFAULT_GRADES = ["饲料级", "食品级", "化妆品级", "医药级"];
+const DEFAULT_EXTRACTIONS = ["水提", "醇提"];
+const DEFAULT_TEST_METHODS = ["UV", "HPLC"];
 
 const appStore = useAppStore();
 const authStore = useAuthStore();
+const { run: runSpuLatest } = useLatestAsync();
+const { run: runCostLatest } = useLatestAsync();
+const { run: runSkuDetailLatest } = useLatestAsync();
+const { isBusy: isLocked, runLocked: withLock } = useActionLock();
+
+const canWriteProduct = computed(() => authStore.hasPerm("product:write"));
 const activeTab = ref("spu");
+
+// Dynamic dictionary options with safe fallbacks
+const sysDicts = ref<SysDict[]>([]);
+function dictValues(typeKey: string, fallback: string[]): string[] {
+  const matched = sysDicts.value
+    .filter((d) => d.dict_type === typeKey)
+    .sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+    .map((d) => d.dict_label || d.dict_code)
+    .filter(Boolean);
+  return matched.length ? matched : fallback;
+}
+const gradeOptions = computed(() => dictValues("product_grade", DEFAULT_GRADES));
+const extractionOptions = computed(() => dictValues("extraction_method", DEFAULT_EXTRACTIONS));
+const testMethodOptions = computed(() => dictValues("test_method", DEFAULT_TEST_METHODS));
 
 // --- Tab 1: SPU filters ---
 const loading = ref(false);
@@ -466,9 +599,10 @@ const gradeFilter = ref("");
 const extractionFilter = ref("");
 const testMethodFilter = ref("");
 const page = ref(1);
+const pageSize = ref(20);
 const total = ref(0);
+const totalSpuKpi = ref(0);
 const spus = ref<Product[]>([]);
-let spuDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 // --- Tab 2: Cost catalog filters ---
 const costLoading = ref(false);
@@ -478,7 +612,10 @@ const costStockFilter = ref("");
 const costGradeFilter = ref("");
 const costExtractionFilter = ref("");
 const costTestFilter = ref("");
-const costCatalog = ref<SkuCostItem[]>([]);
+const allCostCatalog = ref<SkuCostItem[]>([]);
+const costSearchOverride = ref<SkuCostItem[] | null>(null);
+const costPage = ref(1);
+const costPageSize = ref(20);
 const simMarkup = reactive<Record<number, number>>({});
 
 const categoryOptions = computed(() => {
@@ -486,7 +623,7 @@ const categoryOptions = computed(() => {
   for (const s of spus.value) {
     if (s.category) set.add(s.category);
   }
-  for (const c of costCatalog.value) {
+  for (const c of allCostCatalog.value) {
     if (c.category) set.add(c.category);
   }
   return Array.from(set).sort();
@@ -514,16 +651,18 @@ const activeCostFilterCount = computed(() => {
 });
 
 const inStockSkuCount = computed(
-  () => costCatalog.value.filter((c) => Number(c.available_qty || 0) > 0).length,
+  () => allCostCatalog.value.filter((c) => Number(c.available_qty || 0) > 0).length,
 );
 
 const missingCostSkuCount = computed(
-  () => costCatalog.value.filter((c) => c.cost_source === "NONE").length,
+  () => allCostCatalog.value.filter((c) => c.cost_source === "NONE").length,
 );
+
+const activeCostSourceList = computed(() => costSearchOverride.value ?? allCostCatalog.value);
 
 const filteredCostCatalog = computed(() => {
   const kw = costKeyword.value.trim().toLowerCase();
-  return costCatalog.value.filter((row) => {
+  return activeCostSourceList.value.filter((row) => {
     if (costSourceFilter.value && row.cost_source !== costSourceFilter.value) return false;
     if (costStockFilter.value === "IN_STOCK" && Number(row.available_qty || 0) <= 0) return false;
     if (costStockFilter.value === "OUT_OF_STOCK" && Number(row.available_qty || 0) > 0) return false;
@@ -547,6 +686,11 @@ const filteredCostCatalog = computed(() => {
     }
     return true;
   });
+});
+
+const pagedCostCatalog = computed(() => {
+  const start = (costPage.value - 1) * costPageSize.value;
+  return filteredCostCatalog.value.slice(start, start + costPageSize.value);
 });
 
 function jumpCostFilter(mode: "ALL" | "IN_STOCK" | "NO_COST") {
@@ -575,29 +719,35 @@ function resetCostFilters() {
   costGradeFilter.value = "";
   costExtractionFilter.value = "";
   costTestFilter.value = "";
+  costSearchOverride.value = null;
+  costPage.value = 1;
 }
 
-function onSpuKeywordInput() {
-  if (spuDebounceTimer) clearTimeout(spuDebounceTimer);
-  spuDebounceTimer = setTimeout(() => {
-    searchSpus();
-  }, 300);
-}
+const { trigger: debouncedSearchSpus } = useDebouncedFn(() => {
+  searchSpus();
+}, 300);
 
 // --- SPU / SKU CRUD ---
 const spuDialog = ref(false);
 const savingSpu = ref(false);
+const spuFormRef = ref<FormInstance>();
 const editingSpuId = ref<number | null>(null);
 const spuForm = reactive({
   product_name: "",
   product_alias: "",
   source: "",
   category: "",
+  status: 1,
 });
+const spuRules: FormRules = {
+  product_name: [{ required: true, whitespace: true, message: "请填写原料名称", trigger: "blur" }],
+};
 
 const skuDrawer = ref(false);
+const loadingSkus = ref(false);
 const skuDialog = ref(false);
 const savingSku = ref(false);
+const skuFormRef = ref<FormInstance>();
 const editingSkuId = ref<number | null>(null);
 const currentSpu = ref<Product | null>(null);
 const skus = ref<ProductSku[]>([]);
@@ -614,13 +764,51 @@ const skuForm = reactive({
   aux_unit: "袋",
   unit_conversion: 1,
   purity: 0,
+  status: 1,
 });
 
+const skuRules: FormRules = {
+  sku_code: [{ required: true, whitespace: true, message: "请填写 SKU 编码", trigger: "blur" }],
+  package_size: [{ required: true, whitespace: true, message: "请填写包装规格", trigger: "blur" }],
+  base_unit: [
+    {
+      required: true,
+      validator: (_rule, _val, cb) => {
+        const err = validateSkuUnitConfig(skuForm);
+        if (err && !skuForm.base_unit.trim()) cb(new Error(err));
+        else cb();
+      },
+      trigger: ["blur", "change"],
+    },
+  ],
+  aux_unit: [
+    {
+      validator: (_rule, _val, cb) => {
+        const err = validateSkuUnitConfig(skuForm);
+        if (err) cb(new Error(err));
+        else cb();
+      },
+      trigger: ["blur", "change"],
+    },
+  ],
+  unit_conversion: [
+    {
+      validator: (_rule, _val, cb) => {
+        const err = validateSkuUnitConfig(skuForm);
+        if (err) cb(new Error(err));
+        else cb();
+      },
+      trigger: ["blur", "change"],
+    },
+  ],
+};
+
 function costSourceTag(src: string): { label: string; type: "success" | "primary" | "warning" | "info" } {
-  if (src === "BATCH") return { label: "库存批次", type: "success" };
-  if (src === "QUOTE") return { label: "供应商报价", type: "primary" };
-  if (src === "PURCHASE") return { label: "历史采购", type: "warning" };
-  return { label: "暂无底价", type: "info" };
+  const label = COST_SOURCE_LABEL[src] || "暂无底价";
+  if (src === "BATCH") return { label, type: "success" };
+  if (src === "QUOTE") return { label, type: "primary" };
+  if (src === "PURCHASE") return { label, type: "warning" };
+  return { label, type: "info" };
 }
 
 function calcMargin(cost: number, markup: number): string {
@@ -629,10 +817,42 @@ function calcMargin(cost: number, markup: number): string {
   return `${((markup / sell) * 100).toFixed(1)}%`;
 }
 
-async function loadCostCatalog() {
+async function loadCostCatalog(resetOverride = false) {
+  costLoading.value = true;
+  if (resetOverride) costSearchOverride.value = null;
+  try {
+    const list = await runCostLatest((signal) =>
+      productApi.listSkuCostCatalog({ limit: 500 }, { signal }),
+    );
+    if (list.latest && list.data) {
+      allCostCatalog.value = list.data;
+    }
+  } catch (err) {
+    if (!isAbortError(err)) {
+      // Error toast handled by interceptor
+    }
+  } finally {
+    costLoading.value = false;
+  }
+}
+
+async function onCostSearchEnter() {
+  const kw = costKeyword.value.trim();
+  costPage.value = 1;
+  if (!kw || allCostCatalog.value.length < 500) {
+    costSearchOverride.value = null;
+    return;
+  }
   costLoading.value = true;
   try {
-    costCatalog.value = await productApi.listSkuCostCatalog({ limit: 500 });
+    const list = await runCostLatest((signal) =>
+      productApi.listSkuCostCatalog({ limit: 500, keyword: kw }, { signal }),
+    );
+    if (list.latest && list.data) costSearchOverride.value = list.data;
+  } catch (err) {
+    if (!isAbortError(err)) {
+      // Error toast handled by interceptor
+    }
   } finally {
     costLoading.value = false;
   }
@@ -641,17 +861,32 @@ async function loadCostCatalog() {
 async function loadSpus() {
   loading.value = true;
   try {
-    const res = await productApi.listSpus({
-      page: page.value,
-      page_size: 20,
-      keyword: keyword.value.trim() || undefined,
-      category: categoryFilter.value || undefined,
-      grade: gradeFilter.value || undefined,
-      extraction_method: extractionFilter.value || undefined,
-      test_method: testMethodFilter.value || undefined,
-    });
-    spus.value = res.items;
-    total.value = res.pagination.total;
+    const isUnfiltered = activeSpuFilterCount.value === 0;
+    const res = await runSpuLatest((signal) =>
+      productApi.listSpus(
+        {
+          page: page.value,
+          page_size: pageSize.value,
+          keyword: keyword.value.trim() || undefined,
+          category: categoryFilter.value || undefined,
+          grade: gradeFilter.value || undefined,
+          extraction_method: extractionFilter.value || undefined,
+          test_method: testMethodFilter.value || undefined,
+        },
+        { signal },
+      ),
+    );
+    if (res.latest && res.data) {
+      spus.value = res.data.items;
+      total.value = res.data.pagination.total;
+      if (isUnfiltered) {
+        totalSpuKpi.value = res.data.pagination.total;
+      }
+    }
+  } catch (err) {
+    if (!isAbortError(err)) {
+      // Error toast handled by interceptor
+    }
   } finally {
     loading.value = false;
   }
@@ -669,6 +904,7 @@ function openCreateSpu() {
     product_alias: "",
     source: "",
     category: "",
+    status: 1,
   });
   spuDialog.value = true;
 }
@@ -680,15 +916,14 @@ function openEditSpu(row: Product) {
     product_alias: row.product_alias || "",
     source: row.source || "",
     category: row.category || "",
+    status: row.status ?? 1,
   });
   spuDialog.value = true;
 }
 
 async function submitSpu() {
-  if (!spuForm.product_name.trim()) {
-    ElMessage.warning("请填写原料名称");
-    return;
-  }
+  const valid = await spuFormRef.value?.validate().catch(() => false);
+  if (!valid) return;
   savingSpu.value = true;
   try {
     const payload = {
@@ -696,6 +931,7 @@ async function submitSpu() {
       product_alias: spuForm.product_alias.trim(),
       source: spuForm.source.trim(),
       category: spuForm.category.trim(),
+      ...(editingSpuId.value ? { status: spuForm.status } : {}),
     };
     if (editingSpuId.value) {
       await productApi.updateSpu(editingSpuId.value, payload);
@@ -705,8 +941,10 @@ async function submitSpu() {
       ElMessage.success("SPU 已创建");
     }
     spuDialog.value = false;
-    await Promise.all([loadSpus(), loadCostCatalog()]);
-    appStore.loadBaseOptions().catch(() => {});
+    await Promise.all([loadSpus(), loadCostCatalog(true)]);
+    appStore.refreshSkus().catch(() => {});
+  } catch {
+    // Error toast handled by interceptor
   } finally {
     savingSpu.value = false;
   }
@@ -714,17 +952,33 @@ async function submitSpu() {
 
 async function removeSpu(id: number) {
   if (!(await confirmAction("确认删除该原料 SPU？", "删除商品"))) return;
-  await productApi.deleteSpu(id);
-  ElMessage.success("SPU 已删除");
-  await Promise.all([loadSpus(), loadCostCatalog()]);
-  appStore.loadBaseOptions().catch(() => {});
+  await withLock(`del-spu:${id}`, async () => {
+    try {
+      await productApi.deleteSpu(id);
+      ElMessage.success("SPU 已删除");
+      await Promise.all([loadSpus(), loadCostCatalog(true)]);
+      appStore.refreshSkus().catch(() => {});
+    } catch {
+      // Error toast handled by interceptor
+    }
+  });
 }
 
 async function openSkuDrawer(spu: Product) {
   currentSpu.value = spu;
+  skus.value = [];
   skuDrawer.value = true;
-  const detail = await productApi.getSpu(spu.id);
-  skus.value = detail.skus || [];
+  loadingSkus.value = true;
+  try {
+    const detail = await runSkuDetailLatest((signal) => productApi.getSpu(spu.id, { signal }));
+    if (detail.latest && detail.data) {
+      skus.value = detail.data.skus || [];
+    }
+  } catch (err) {
+    if (!isAbortError(err)) skus.value = [];
+  } finally {
+    loadingSkus.value = false;
+  }
 }
 
 function openCreateSku() {
@@ -742,6 +996,7 @@ function openCreateSku() {
     aux_unit: "袋",
     unit_conversion: 1,
     purity: 0,
+    status: 1,
   });
   skuDialog.value = true;
 }
@@ -761,20 +1016,23 @@ function openEditSku(row: ProductSku) {
     aux_unit: row.aux_unit || "",
     unit_conversion: Number(row.unit_conversion || 1),
     purity: row.purity !== null && row.purity !== undefined ? Number(row.purity) : 0,
+    status: row.status ?? 1,
   });
   skuDialog.value = true;
 }
 
 async function submitSku() {
   if (!currentSpu.value) return;
-  if (!skuForm.sku_code.trim() || !skuForm.package_size.trim()) {
-    ElMessage.warning("请填写 SKU 编码和包装规格");
+  const valid = await skuFormRef.value?.validate().catch(() => false);
+  if (!valid) return;
+  const unitErr = validateSkuUnitConfig(skuForm);
+  if (unitErr) {
+    ElMessage.warning(unitErr);
     return;
   }
   savingSku.value = true;
   try {
-    const payload = {
-      sku_code: skuForm.sku_code.trim(),
+    const commonPayload = {
       cas_no: skuForm.cas_no.trim(),
       mesh_size: skuForm.mesh_size.trim(),
       product_color: skuForm.product_color.trim(),
@@ -788,19 +1046,25 @@ async function submitSku() {
       purity: skuForm.purity ?? 0,
     };
     if (editingSkuId.value) {
-      await productApi.updateSku(editingSkuId.value, payload);
+      await productApi.updateSku(editingSkuId.value, {
+        ...commonPayload,
+        status: skuForm.status,
+      });
       ElMessage.success("SKU 已更新");
     } else {
       await productApi.createSku({
-        ...payload,
+        ...commonPayload,
+        sku_code: skuForm.sku_code.trim(),
         product_id: currentSpu.value.id,
       });
       ElMessage.success("SKU 已添加");
     }
     skuDialog.value = false;
     await openSkuDrawer(currentSpu.value);
-    await Promise.all([loadSpus(), loadCostCatalog()]);
-    appStore.loadBaseOptions().catch(() => {});
+    await Promise.all([loadSpus(), loadCostCatalog(true)]);
+    appStore.refreshSkus().catch(() => {});
+  } catch {
+    // Error toast handled by interceptor
   } finally {
     savingSku.value = false;
   }
@@ -808,20 +1072,28 @@ async function submitSku() {
 
 async function removeSku(id: number) {
   if (!(await confirmAction("确认删除该 SKU？", "删除规格"))) return;
-  await productApi.deleteSku(id);
-  ElMessage.success("SKU 已删除");
-  if (currentSpu.value) await openSkuDrawer(currentSpu.value);
-  await Promise.all([loadSpus(), loadCostCatalog()]);
-  appStore.loadBaseOptions().catch(() => {});
+  await withLock(`del-sku:${id}`, async () => {
+    try {
+      await productApi.deleteSku(id);
+      ElMessage.success("SKU 已删除");
+      if (currentSpu.value) await openSkuDrawer(currentSpu.value);
+      await Promise.all([loadSpus(), loadCostCatalog(true)]);
+      appStore.refreshSkus().catch(() => {});
+    } catch {
+      // Error toast handled by interceptor
+    }
+  });
 }
 
 onMounted(() => {
   loadSpus();
   loadCostCatalog();
-});
-
-onUnmounted(() => {
-  if (spuDebounceTimer) clearTimeout(spuDebounceTimer);
+  orgApi
+    .listDicts(undefined, { silent: true })
+    .then((d) => {
+      sysDicts.value = d;
+    })
+    .catch(() => {});
 });
 </script>
 
@@ -886,28 +1158,6 @@ onUnmounted(() => {
   color: var(--xc-warning);
 }
 
-.catalog-filter-bar {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 14px;
-}
-
-.filter-inputs {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  flex: 1;
-  min-width: 0;
-}
-
-.filter-actions {
-  flex-shrink: 0;
-}
-
 .spu-name-cell {
   display: flex;
   flex-direction: column;
@@ -927,10 +1177,6 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.scope-badge {
-  flex-shrink: 0;
 }
 
 .spu-name-sub {
@@ -1011,6 +1257,20 @@ onUnmounted(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+}
+
+.sim-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.sim-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .text-muted-sm {

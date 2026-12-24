@@ -1,6 +1,6 @@
 <template>
   <div class="page-card">
-    <el-tabs v-model="activeTab">
+    <el-tabs v-model="activeTab" @tab-change="onTabChange">
       <!-- Deliveries -->
       <el-tab-pane label="发货单管理" name="deliveries">
         <div class="page-toolbar">
@@ -19,9 +19,7 @@
               style="width: 130px"
               @change="searchDeliveries"
             >
-              <el-option label="待发货" value="PENDING" />
-              <el-option label="已发货" value="SHIPPED" />
-              <el-option label="已签收" value="SIGNED" />
+              <el-option v-for="(cfg, key) in DELIVERY_STATUS_MAP" :key="key" :label="cfg.label" :value="key" />
             </el-select>
             <el-button @click="searchDeliveries">查询</el-button>
             <el-button
@@ -34,7 +32,14 @@
             </el-button>
           </div>
         </div>
-        <el-table :data="deliveries" v-loading="deliveryLoading" stripe size="small" empty-text="暂无发货单">
+        <ConfigurableTable
+          table-key="fulfillment.delivery"
+          :data="deliveries"
+          v-loading="deliveryLoading"
+          stripe
+          size="small"
+          empty-text="暂无发货单"
+        >
           <el-table-column prop="delivery_no" label="发货单号" min-width="150" class-name="mono" />
           <el-table-column label="关联订单" min-width="145" class-name="mono">
             <template #default="{ row }">{{ row.order_no || `#${row.order_id}` }}</template>
@@ -42,7 +47,7 @@
           <el-table-column label="客户" min-width="120" show-overflow-tooltip>
             <template #default="{ row }">{{ appStore.customerName(row.customer_id, row.customer_name) }}</template>
           </el-table-column>
-          <el-table-column label="发货方式" width="100">
+          <el-table-column label="发货方式" width="100" align="center">
             <template #default="{ row }">
               <el-tag :type="row.delivery_type === 'DROP_SHIP' ? 'warning' : 'primary'" size="small">
                 {{ row.delivery_type === "DROP_SHIP" ? "供应商代发" : "自仓发货" }}
@@ -71,29 +76,38 @@
           <el-table-column label="物流成本" width="95" align="right">
             <template #default="{ row }">{{ formatMoney(row.shipping_cost) }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="85">
+          <el-table-column label="状态" width="85" align="center">
             <template #default="{ row }">
               <el-tag :type="DELIVERY_STATUS_MAP[row.status]?.type || 'info'" size="small">
                 {{ DELIVERY_STATUS_MAP[row.status]?.label || row.status }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="140" fixed="right">
+          <el-table-column label="操作" width="145" fixed="right" align="center">
             <template #default="{ row }">
-              <el-button v-if="row.status !== 'SIGNED'" v-perm="'fulfillment:ship'" link type="primary" size="small" @click="signDelivery(row.id)">
+              <el-button
+                v-if="row.status === 'SHIPPED' && authStore.hasPerm('fulfillment:ship')"
+                link
+                type="primary"
+                size="small"
+                :loading="actionLock.isBusy(`sign-${row.id}`)"
+                @click="signDelivery(row)"
+              >
                 确认签收
               </el-button>
               <el-button link type="info" size="small" @click="openDeliveryDetail(row.id)">详情</el-button>
             </template>
           </el-table-column>
-        </el-table>
+        </ConfigurableTable>
         <div class="page-pagination">
           <el-pagination
             v-model:current-page="deliveryPage"
-            :page-size="20"
+            v-model:page-size="deliveryPageSize"
+            :page-sizes="[20, 50, 100]"
             :total="deliveryTotal"
-            layout="total, prev, pager, next"
+            layout="total, sizes, prev, pager, next"
             @current-change="loadDeliveries"
+            @size-change="searchDeliveries"
           />
         </div>
       </el-tab-pane>
@@ -116,11 +130,7 @@
               style="width: 130px"
               @change="searchReturns"
             >
-              <el-option label="申请中" value="APPLY" />
-              <el-option label="已签收" value="RECEIVED" />
-              <el-option label="已入库" value="STORED" />
-              <el-option label="已退款" value="REFUNDED" />
-              <el-option label="已拒绝" value="REJECTED" />
+              <el-option v-for="(cfg, key) in RETURN_STATUS_MAP" :key="key" :label="cfg.label" :value="key" />
             </el-select>
             <el-button @click="searchReturns">查询</el-button>
             <el-button
@@ -133,13 +143,23 @@
             </el-button>
           </div>
           <div class="page-toolbar-actions">
-            <el-button v-perm="'fulfillment:return'" type="primary" icon="Plus" @click="openReturnDialog">新建退货申请</el-button>
+            <el-button v-perm="'fulfillment:return'" type="primary" icon="Plus" @click="openReturnDialog">
+              新建退货申请
+            </el-button>
           </div>
         </div>
-        <el-table :data="returns" v-loading="returnLoading" stripe size="small" empty-text="暂无退货单">
+        <ConfigurableTable
+          table-key="fulfillment.return"
+          :data="returns"
+          v-loading="returnLoading"
+          stripe
+          size="small"
+          :action-default-width="230"
+          empty-text="暂无退货单"
+        >
           <el-table-column prop="return_no" label="退货单号" min-width="155" class-name="mono" />
           <el-table-column label="关联订单" min-width="160" class-name="mono" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.order_no || orderNoLabel(row.order_id) }}</template>
+            <template #default="{ row }">{{ row.order_no || `#${row.order_id}` }}</template>
           </el-table-column>
           <el-table-column label="客户" min-width="130" show-overflow-tooltip>
             <template #default="{ row }">{{ appStore.customerName(row.customer_id, row.customer_name) }}</template>
@@ -147,7 +167,7 @@
           <el-table-column prop="return_reason" label="退货原因" min-width="160" show-overflow-tooltip>
             <template #default="{ row }">{{ row.return_reason || "-" }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="95">
+          <el-table-column label="状态" width="95" align="center">
             <template #default="{ row }">
               <el-tag :type="RETURN_STATUS_MAP[row.status]?.type || 'info'" size="small">
                 {{ RETURN_STATUS_MAP[row.status]?.label || row.status }}
@@ -157,68 +177,74 @@
           <el-table-column label="申请时间" width="160">
             <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="230" fixed="right">
+          <el-table-column label="操作" width="230" fixed="right" align="center">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="openReturnDetail(row.id)">详情</el-button>
               <el-button
-                v-if="row.status === 'APPLY'"
-                v-perm="'fulfillment:return'"
+                v-if="row.status === 'APPLY' && !row.is_refund_only && authStore.hasPerm('fulfillment:return')"
                 link
                 type="warning"
                 size="small"
+                :loading="actionLock.isBusy(`ret-${row.id}`)"
                 @click="transitionReturn(row.id, 'RECEIVED', '确认仓库已签收该退货包裹？')"
               >
                 确认签收
               </el-button>
               <el-button
-                v-if="row.status === 'APPLY' || row.status === 'RECEIVED'"
-                v-perm="'fulfillment:return'"
+                v-if="(row.status === 'APPLY' || row.status === 'RECEIVED') && !row.is_refund_only && canInspectReturn"
                 link
                 type="success"
                 size="small"
-                @click="transitionReturn(row.id, 'STORED', '确认质检通过并执行退货入库回补库存？')"
+                @click="openInspect(row.id)"
               >
                 质检入库
               </el-button>
               <el-button
-                v-if="row.status === 'APPLY' || row.status === 'RECEIVED'"
-                v-perm="'fulfillment:return'"
+                v-if="(row.status === 'APPLY' || row.status === 'RECEIVED') && authStore.hasPerm('fulfillment:return')"
                 link
                 type="danger"
                 size="small"
+                :loading="actionLock.isBusy(`ret-${row.id}`)"
                 @click="transitionReturn(row.id, 'REJECTED', '确认驳回该退货申请？')"
               >
                 驳回
               </el-button>
               <el-button
-                v-if="row.status === 'STORED'"
-                v-perm="'fulfillment:return'"
+                v-if="(row.status === 'STORED' || (row.status === 'APPLY' && row.is_refund_only)) && authStore.hasPerm('fulfillment:return')"
                 link
                 type="primary"
                 size="small"
+                :loading="actionLock.isBusy(`ret-${row.id}`)"
                 @click="transitionReturn(row.id, 'REFUNDED', '确认该退货单已在财务模块足额退款并关闭？')"
               >
                 确认已退款
               </el-button>
             </template>
           </el-table-column>
-        </el-table>
+        </ConfigurableTable>
         <div class="page-pagination">
           <el-pagination
             v-model:current-page="returnPage"
-            :page-size="20"
+            v-model:page-size="returnPageSize"
+            :page-sizes="[20, 50, 100]"
             :total="returnTotal"
-            layout="total, prev, pager, next"
+            layout="total, sizes, prev, pager, next"
             @current-change="loadReturns"
+            @size-change="searchReturns"
           />
         </div>
       </el-tab-pane>
     </el-tabs>
 
-    <!-- Return Dialog -->
-    <el-dialog v-model="returnDialog" title="新建销售退货申请（审核/质检后入库）" width="560px">
-      <el-form :model="returnForm" label-width="105px">
-        <el-form-item label="选择原订单" required>
+    <!-- Return Dialog (Supports Multi-Item Return & Logistics Info; Quality Inspected at STORED Stage) -->
+    <el-dialog
+      v-model="returnDialog"
+      title="新建销售退货申请（质检结论于收货质检入库环节核定）"
+      width="780px"
+      @closed="returnFormRef?.clearValidate()"
+    >
+      <el-form ref="returnFormRef" :model="returnForm" :rules="returnRules" label-width="100px">
+        <el-form-item label="选择原订单" prop="order_id">
           <el-select
             v-model="returnForm.order_id"
             filterable
@@ -238,56 +264,84 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="退货类型" required>
-          <el-radio-group v-model="returnForm.return_type" @change="onReturnTypeChange">
-            <el-radio :value="1">退货退款（实物回库）</el-radio>
-            <el-radio :value="2">仅退款（不退实物）</el-radio>
-          </el-radio-group>
-        </el-form-item>
+
         <el-form-item label="退货商品明细" required>
-          <el-select
-            v-model="returnForm.order_item_id"
-            :loading="loadingOrderItems"
-            :disabled="!returnForm.order_id"
-            placeholder="请先选择原订单，再勾选退货商品"
+          <el-table
+            :data="returnLineDrafts"
+            v-loading="loadingOrderItems"
+            size="small"
+            border
             style="width: 100%"
-            @change="onReturnItemChange"
+            empty-text="请先选择原订单"
           >
-            <el-option
-              v-for="it in returnOrderItems"
-              :key="it.id"
-              :label="`${it.product_name || appStore.skuLabel(it.sku_id)}${it.package_size ? ` (${it.package_size})` : ''} · 下单 ${formatQty(it.quantity)}${it.unit || it.base_unit || ''} / 已发 ${formatQty(it.shipped_qty ?? 0)}`"
-              :value="it.id"
-            />
-          </el-select>
+            <el-table-column width="42" align="center">
+              <template #default="{ row }">
+                <el-checkbox v-model="row.selected" />
+              </template>
+            </el-table-column>
+            <el-table-column label="商品 / 规格" min-width="175">
+              <template #default="{ row }">
+                <div style="font-weight: 600">{{ row.label }}</div>
+                <div style="font-size: 11px; color: var(--xc-text-muted)">
+                  下单 {{ formatQtyNumber(row.order_qty) }}{{ row.unit }} · 已发 {{ formatQtyNumber(row.shipped_qty) }}{{ row.unit }}
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="退货类型" width="165">
+              <template #default="{ row }">
+                <el-select
+                  v-model="row.return_type"
+                  size="small"
+                  style="width: 100%"
+                  @change="onDraftReturnTypeChange(row)"
+                >
+                  <el-option :value="1" label="退货退款（实物回库）" :disabled="row.shipped_qty <= 0" />
+                  <el-option :value="2" label="仅退款（不退实物）" />
+                </el-select>
+              </template>
+            </el-table-column>
+            <el-table-column label="退货数量（订单单位）" width="160">
+              <template #default="{ row }">
+                <el-input-number
+                  v-model="row.return_qty"
+                  :disabled="!row.selected"
+                  :min="0.0001"
+                  :max="row.return_type === 1 ? Math.max(row.shipped_qty, 0.0001) : row.order_qty"
+                  :precision="4"
+                  :controls="false"
+                  size="small"
+                  style="width: 110px"
+                />
+                <span style="font-size: 11px; color: var(--xc-text-muted); margin-left: 4px">{{ row.unit }}</span>
+              </template>
+            </el-table-column>
+          </el-table>
         </el-form-item>
-        <el-form-item v-if="returnForm.return_type === 1" label="入库仓库">
-          <el-select
-            v-model="returnForm.warehouse_id"
-            clearable
-            placeholder="留空按原发货批次"
-            style="width: 100%"
-          >
-            <el-option v-for="w in appStore.warehouses" :key="w.id" :label="w.warehouse_name" :value="w.id" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="退货数量" required>
-          <div style="display: flex; align-items: center; gap: 8px; width: 100%">
-            <el-input-number v-model="returnForm.return_qty" :min="0.0001" :precision="4" style="flex: 1" />
-            <span v-if="selectedReturnItemUnit" style="font-size: 12px; color: var(--xc-text-muted); white-space: nowrap">
-              {{ selectedReturnItemUnit }}（订单单位）
-            </span>
-          </div>
-        </el-form-item>
-        <el-form-item v-if="returnForm.return_type === 1" label="质检处理结果">
-          <el-select v-model="returnForm.quality_status" style="width: 100%">
-            <el-option label="良品回原批次库（恢复可售）" :value="1" />
-            <el-option label="次品锁定隔离库（不可售）" :value="2" />
-            <el-option label="报损销毁（仅留审计记录）" :value="3" />
-          </el-select>
-        </el-form-item>
+
+        <el-row v-if="hasSelectedPhysicalReturn" :gutter="12">
+          <el-col :span="8">
+            <el-form-item label="入库仓库">
+              <el-select v-model="returnForm.warehouse_id" clearable placeholder="留空按原出库仓" style="width: 100%">
+                <el-option v-for="w in appStore.activeWarehouses" :key="w.id" :label="w.warehouse_name" :value="w.id" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+            <el-form-item label="退货物流">
+              <el-select v-model="returnForm.logistics_company" clearable placeholder="选填" style="width: 100%">
+                <el-option v-for="c in LOGISTICS_COMPANY_OPTIONS" :key="c" :label="c" :value="c" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+            <el-form-item label="退货运单号">
+              <el-input v-model="returnForm.tracking_no" maxlength="64" placeholder="选填" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+
         <el-form-item label="退货原因">
-          <el-input v-model="returnForm.return_reason" placeholder="选填，如包装破损、规格不符等" />
+          <el-input v-model="returnForm.return_reason" maxlength="255" placeholder="选填，如包装破损、规格不符等" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -297,188 +351,278 @@
     </el-dialog>
 
     <!-- Delivery Detail Drawer -->
-    <el-drawer v-model="deliveryDetailDrawer" :title="`发货单详情 - ${activeDelivery?.delivery_no || ''}`" size="720px">
-      <div v-if="activeDelivery">
-        <el-descriptions :column="2" border size="small" style="margin-bottom: 16px">
-          <el-descriptions-item label="发货单号">{{ activeDelivery.delivery_no }}</el-descriptions-item>
-          <el-descriptions-item label="关联订单号">{{ activeDelivery.order_no || `#${activeDelivery.order_id}` }}</el-descriptions-item>
-          <el-descriptions-item label="客户">
-            {{ appStore.customerName(activeDelivery.customer_id, activeDelivery.customer_name) }}
-          </el-descriptions-item>
-          <el-descriptions-item label="来源店铺">
-            {{ appStore.shopName(activeDelivery.shop_id, activeDelivery.shop_name) }}
-          </el-descriptions-item>
-          <el-descriptions-item label="发货方式">
-            <el-tag :type="activeDelivery.delivery_type === 'DROP_SHIP' ? 'warning' : 'primary'" size="small">
-              {{ activeDelivery.delivery_type === "DROP_SHIP" ? "供应商代发" : "自仓发货" }}
-            </el-tag>
-          </el-descriptions-item>
-          <el-descriptions-item :label="activeDelivery.delivery_type === 'DROP_SHIP' ? '代发供应商' : '出库仓库'">
-            {{
-              activeDelivery.delivery_type === "DROP_SHIP"
-                ? appStore.supplierName(activeDelivery.supplier_id, activeDelivery.supplier_name)
-                : appStore.warehouseName(activeDelivery.warehouse_id, activeDelivery.warehouse_name)
-            }}
-          </el-descriptions-item>
-          <el-descriptions-item label="物流公司">{{ activeDelivery.logistics_company || "-" }}</el-descriptions-item>
-          <el-descriptions-item label="快递单号">{{ activeDelivery.tracking_no || "-" }}</el-descriptions-item>
-          <el-descriptions-item label="物流成本">{{ formatMoney(activeDelivery.shipping_cost) }}</el-descriptions-item>
-          <el-descriptions-item label="发货时间">{{ formatDateTime(activeDelivery.ship_time) }}</el-descriptions-item>
-          <el-descriptions-item label="状态">
-            {{ DELIVERY_STATUS_MAP[activeDelivery.status]?.label || activeDelivery.status }}
-          </el-descriptions-item>
-          <el-descriptions-item label="备注">{{ activeDelivery.remark || "-" }}</el-descriptions-item>
-        </el-descriptions>
+    <el-drawer v-model="deliveryDetailDrawer" :title="`发货单详情 - ${activeDelivery?.delivery_no || ''}`" size="760px">
+      <div v-loading="deliveryDetailLoading">
+        <template v-if="activeDelivery">
+          <el-descriptions :column="2" border size="small" style="margin-bottom: 16px">
+            <el-descriptions-item label="发货单号">{{ activeDelivery.delivery_no }}</el-descriptions-item>
+            <el-descriptions-item label="关联订单号">{{ activeDelivery.order_no || `#${activeDelivery.order_id}` }}</el-descriptions-item>
+            <el-descriptions-item label="客户">
+              {{ appStore.customerName(activeDelivery.customer_id, activeDelivery.customer_name) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="来源店铺">
+              {{ appStore.shopName(activeDelivery.shop_id, activeDelivery.shop_name) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="发货方式">
+              <el-tag :type="activeDelivery.delivery_type === 'DROP_SHIP' ? 'warning' : 'primary'" size="small">
+                {{ activeDelivery.delivery_type === "DROP_SHIP" ? "供应商代发" : "自仓发货" }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item :label="activeDelivery.delivery_type === 'DROP_SHIP' ? '代发供应商' : '出库仓库'">
+              {{
+                activeDelivery.delivery_type === "DROP_SHIP"
+                  ? appStore.supplierName(activeDelivery.supplier_id, activeDelivery.supplier_name)
+                  : appStore.warehouseName(activeDelivery.warehouse_id, activeDelivery.warehouse_name)
+              }}
+            </el-descriptions-item>
+            <el-descriptions-item label="物流公司">{{ activeDelivery.logistics_company || "-" }}</el-descriptions-item>
+            <el-descriptions-item label="快递单号">{{ activeDelivery.tracking_no || "-" }}</el-descriptions-item>
+            <el-descriptions-item label="物流成本">{{ formatMoney(activeDelivery.shipping_cost) }}</el-descriptions-item>
+            <el-descriptions-item label="发货时间">{{ formatDateTime(activeDelivery.ship_time) }}</el-descriptions-item>
+            <el-descriptions-item label="状态">
+              {{ DELIVERY_STATUS_MAP[activeDelivery.status]?.label || activeDelivery.status }}
+            </el-descriptions-item>
+            <el-descriptions-item label="备注">{{ activeDelivery.remark || "-" }}</el-descriptions-item>
+          </el-descriptions>
 
-        <h4>本批发货商品明细（共 {{ activeDelivery.items?.length || 0 }} 行）</h4>
-        <el-table :data="activeDelivery.items || []" size="small" stripe border>
-          <el-table-column label="实发原料 / SKU" min-width="190">
-            <template #default="{ row }">
-              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
-                <strong>{{ row.product_name || `SKU #${row.sku_id}` }}</strong>
-                <el-tag v-if="row.is_substituted" type="warning" size="small">换规/自定</el-tag>
-              </div>
-              <div style="font-size: 11px; color: var(--xc-text-muted)">
-                {{ row.sku_code || "-" }} · {{ row.package_size || "-" }}
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="关联订单品" min-width="155" show-overflow-tooltip>
-            <template #default="{ row }">
-              <div>{{ row.order_product_name || `订单行 #${row.order_item_id}` }}</div>
-              <div style="font-size: 11px; color: var(--xc-text-muted)">
-                下单 {{ formatQty(row.order_item_quantity) }}{{ row.order_item_unit || "" }}
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="实发数量" width="110" align="right">
-            <template #default="{ row }">{{ formatQty(row.quantity) }} {{ row.unit || row.base_unit || "" }}</template>
-          </el-table-column>
-          <el-table-column :label="activeDelivery.delivery_type === 'DROP_SHIP' ? '代发单价' : '扣减批次'" min-width="135">
-            <template #default="{ row }">
-              <span v-if="activeDelivery.delivery_type === 'DROP_SHIP'">{{ formatMoney(row.drop_ship_cost_price) }}</span>
-              <span v-else class="mono">{{ row.batch_nos || "-" }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="remark" label="明细说明" min-width="130">
-            <template #default="{ row }">{{ row.remark || "-" }}</template>
-          </el-table-column>
-        </el-table>
+          <h4>本批发货商品明细（共 {{ activeDelivery.items?.length || 0 }} 行）</h4>
+          <DeliveryItemsTable :items="activeDelivery.items || []" show-remark />
+        </template>
       </div>
     </el-drawer>
 
     <!-- Return Detail Drawer -->
-    <el-drawer v-model="returnDetailDrawer" :title="`退货单详情 - ${activeReturn?.return_no || ''}`" size="660px">
-      <div v-if="activeReturn">
-        <el-descriptions :column="2" border size="small" style="margin-bottom: 16px">
-          <el-descriptions-item label="退货单号">{{ activeReturn.return_no }}</el-descriptions-item>
-          <el-descriptions-item label="关联订单">{{ activeReturn.order_no || orderNoLabel(activeReturn.order_id) }}</el-descriptions-item>
-          <el-descriptions-item label="客户">{{ appStore.customerName(activeReturn.customer_id, activeReturn.customer_name) }}</el-descriptions-item>
-          <el-descriptions-item label="状态">
-            <el-tag :type="RETURN_STATUS_MAP[activeReturn.status]?.type || 'info'" size="small">
-              {{ RETURN_STATUS_MAP[activeReturn.status]?.label || activeReturn.status }}
-            </el-tag>
-          </el-descriptions-item>
-          <el-descriptions-item label="入库仓库">{{ appStore.warehouseName(activeReturn.warehouse_id) }}</el-descriptions-item>
-          <el-descriptions-item label="申请时间">{{ formatDateTime(activeReturn.created_at) }}</el-descriptions-item>
-          <el-descriptions-item label="退货原因" :span="2">{{ activeReturn.return_reason || "-" }}</el-descriptions-item>
-        </el-descriptions>
+    <el-drawer v-model="returnDetailDrawer" :title="`退货单详情 - ${activeReturn?.return_no || ''}`" size="760px">
+      <div v-loading="returnDetailLoading">
+        <template v-if="activeReturn">
+          <el-descriptions :column="2" border size="small" style="margin-bottom: 16px">
+            <el-descriptions-item label="退货单号">{{ activeReturn.return_no }}</el-descriptions-item>
+            <el-descriptions-item label="关联订单">{{ activeReturn.order_no || `#${activeReturn.order_id}` }}</el-descriptions-item>
+            <el-descriptions-item label="客户">{{ appStore.customerName(activeReturn.customer_id, activeReturn.customer_name) }}</el-descriptions-item>
+            <el-descriptions-item label="状态">
+              <el-tag :type="RETURN_STATUS_MAP[activeReturn.status]?.type || 'info'" size="small">
+                {{ RETURN_STATUS_MAP[activeReturn.status]?.label || activeReturn.status }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="入库仓库">{{ appStore.warehouseName(activeReturn.warehouse_id) }}</el-descriptions-item>
+            <el-descriptions-item label="申请时间">{{ formatDateTime(activeReturn.created_at) }}</el-descriptions-item>
+            <el-descriptions-item label="退货物流">{{ activeReturn.logistics_company || "-" }}</el-descriptions-item>
+            <el-descriptions-item label="快递单号">
+              <span class="mono">{{ activeReturn.tracking_no || "-" }}</span>
+            </el-descriptions-item>
+            <el-descriptions-item label="退货原因" :span="2">{{ activeReturn.return_reason || "-" }}</el-descriptions-item>
+            <el-descriptions-item v-if="activeReturn.remark" label="质检/处理备注" :span="2">
+              {{ activeReturn.remark }}
+            </el-descriptions-item>
+          </el-descriptions>
 
-        <h4>退货明细（共 {{ activeReturn.items?.length || 0 }} 条）</h4>
-        <el-table :data="activeReturn.items || []" size="small" stripe border>
-          <el-table-column prop="order_item_id" label="原订单明细ID" width="110" />
-          <el-table-column label="退货类型" width="95">
-            <template #default="{ row }">
-              <el-tag :type="row.return_type === 2 ? 'info' : 'primary'" size="small">
-                {{ row.return_type === 2 ? "仅退款" : "退货退款" }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column prop="return_qty" label="申请退货量（订单单位）" width="150" align="right">
-            <template #default="{ row }">{{ formatQty(row.return_qty) }}</template>
-          </el-table-column>
-          <el-table-column prop="actual_qty" label="实际回库量（基准单位）" width="150" align="right">
-            <template #default="{ row }">{{ formatQty(row.actual_qty) }}</template>
-          </el-table-column>
-          <el-table-column label="质检处理结果" min-width="145">
-            <template #default="{ row }">
-              <el-tag :type="QUALITY_STATUS_MAP[row.quality_status]?.type || 'info'" size="small">
-                {{ QUALITY_STATUS_MAP[row.quality_status]?.label || row.quality_status }}
-              </el-tag>
-            </template>
-          </el-table-column>
-        </el-table>
-        <div
-          v-if="activeReturn.status === 'APPLY' || activeReturn.status === 'RECEIVED'"
-          style="margin-top: 16px; display: flex; gap: 8px; justify-content: flex-end"
-        >
-          <el-button
-            v-if="activeReturn.status === 'APPLY'"
-            v-perm="'fulfillment:return'"
-            type="warning"
-            @click="transitionReturn(activeReturn.id, 'RECEIVED', '确认仓库已签收该退货包裹？')"
+          <h4>退货明细（共 {{ activeReturn.items?.length || 0 }} 条）</h4>
+          <el-table :data="activeReturn.items || []" size="small" stripe border>
+            <el-table-column label="退货商品 / 批次" min-width="180">
+              <template #default="{ row }">
+                <div style="font-weight: 600">{{ row.product_name || `订单明细 #${row.order_item_id}` }}</div>
+                <div style="font-size: 11px; color: var(--xc-text-muted)">
+                  <span v-if="row.sku_code" class="mono">{{ row.sku_code }}</span>
+                  <span v-if="row.package_size"> · {{ row.package_size }}</span>
+                  <span v-if="row.batch_no"> · 批次 {{ row.batch_no }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="退货类型" width="95" align="center">
+              <template #default="{ row }">
+                <el-tag :type="RETURN_TYPE_MAP[row.return_type]?.type || 'info'" size="small">
+                  {{ RETURN_TYPE_MAP[row.return_type]?.label || (row.return_type === 2 ? "仅退款" : "退货退款") }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="申请退货量" width="125" align="right">
+              <template #default="{ row }">{{ formatQtyNumber(row.return_qty) }} {{ row.unit || "" }}</template>
+            </el-table-column>
+            <el-table-column label="实际回库量" width="125" align="right">
+              <template #default="{ row }">{{ formatQtyNumber(row.actual_qty) }} {{ row.unit || "" }}</template>
+            </el-table-column>
+            <el-table-column label="质检结论" min-width="135">
+              <template #default="{ row }">
+                <el-tag :type="QUALITY_STATUS_MAP[row.quality_status]?.type || 'info'" size="small">
+                  {{ QUALITY_STATUS_MAP[row.quality_status]?.label || row.quality_status }}
+                </el-tag>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <template v-if="activeReturn.dispositions?.length">
+            <h4 style="margin-top: 16px">质检拆分处置记录（共 {{ activeReturn.dispositions.length }} 段）</h4>
+            <el-table :data="activeReturn.dispositions" size="small" stripe border>
+              <el-table-column prop="return_item_id" label="退货行ID" width="90" />
+              <el-table-column label="处置结论" min-width="140">
+                <template #default="{ row }">
+                  <el-tag :type="QUALITY_STATUS_MAP[row.quality_status]?.type || 'info'" size="small">
+                    {{ QUALITY_STATUS_MAP[row.quality_status]?.label || row.quality_status }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="订单单位量" width="120" align="right">
+                <template #default="{ row }">
+                  {{ formatQtyNumber(row.order_qty) }} {{ returnItemUnit(row.return_item_id) }}
+                </template>
+              </el-table-column>
+              <el-table-column label="基准入库量" width="120" align="right">
+                <template #default="{ row }">
+                  {{ formatQtyNumber(row.stock_qty) }} {{ returnItemBaseUnit(row.return_item_id) }}
+                </template>
+              </el-table-column>
+              <el-table-column label="目标批次" width="95">
+                <template #default="{ row }">{{ row.target_batch_id ? `#${row.target_batch_id}` : "-" }}</template>
+              </el-table-column>
+              <el-table-column prop="remark" label="说明" min-width="120" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.remark || "-" }}</template>
+              </el-table-column>
+            </el-table>
+          </template>
+
+          <div
+            v-if="(activeReturn.status === 'APPLY' || activeReturn.status === 'RECEIVED') && !activeReturnRefundOnly"
+            style="margin-top: 16px; display: flex; gap: 8px; justify-content: flex-end"
           >
-            确认签收
-          </el-button>
-          <el-button
-            v-perm="'fulfillment:return'"
-            type="success"
-            @click="transitionReturn(activeReturn.id, 'STORED', '确认质检通过并执行退货入库回补库存？')"
+            <el-button
+              v-if="activeReturn.status === 'APPLY'"
+              v-perm="'fulfillment:return'"
+              type="warning"
+              :loading="actionLock.isBusy(`ret-${activeReturn.id}`)"
+              @click="transitionReturn(activeReturn.id, 'RECEIVED', '确认仓库已签收该退货包裹？')"
+            >
+              确认签收
+            </el-button>
+            <el-button v-if="canInspectReturn" type="success" @click="openInspect(activeReturn.id)">
+              质检确认入库
+            </el-button>
+            <el-button
+              v-perm="'fulfillment:return'"
+              type="danger"
+              plain
+              :loading="actionLock.isBusy(`ret-${activeReturn.id}`)"
+              @click="transitionReturn(activeReturn.id, 'REJECTED', '确认驳回该退货申请？')"
+            >
+              驳回申请
+            </el-button>
+          </div>
+          <div
+            v-else-if="activeReturn.status === 'STORED'"
+            style="margin-top: 16px; display: flex; gap: 8px; justify-content: flex-end; align-items: center"
           >
-            质检确认入库
-          </el-button>
-          <el-button
-            v-perm="'fulfillment:return'"
-            type="danger"
-            plain
-            @click="transitionReturn(activeReturn.id, 'REJECTED', '确认驳回该退货申请？')"
+            <el-alert
+              type="success"
+              :closable="false"
+              show-icon
+              title="实物已质检入库，财务登记足额退款后可点击确认已退款关闭退货单。"
+              style="flex: 1"
+            />
+            <el-button
+              v-perm="'fulfillment:return'"
+              type="primary"
+              :loading="actionLock.isBusy(`ret-${activeReturn.id}`)"
+              @click="transitionReturn(activeReturn.id, 'REFUNDED', '确认该退货单已在财务模块足额退款并关闭？')"
+            >
+              确认已退款
+            </el-button>
+          </div>
+          <div
+            v-else-if="activeReturn.status === 'APPLY' && activeReturnRefundOnly"
+            style="margin-top: 16px; display: flex; gap: 8px; justify-content: flex-end"
           >
-            驳回申请
-          </el-button>
-        </div>
+            <el-alert
+              type="info"
+              :closable="false"
+              show-icon
+              title="仅退款不退货：无实物签收/质检入库环节，财务登记足额退款后在此确认关闭。"
+              style="flex: 1"
+            />
+            <el-button
+              v-perm="'fulfillment:return'"
+              type="danger"
+              plain
+              :loading="actionLock.isBusy(`ret-${activeReturn.id}`)"
+              @click="transitionReturn(activeReturn.id, 'REJECTED', '确认驳回该退货申请？')"
+            >
+              驳回申请
+            </el-button>
+            <el-button
+              v-perm="'fulfillment:return'"
+              type="primary"
+              :loading="actionLock.isBusy(`ret-${activeReturn.id}`)"
+              @click="transitionReturn(activeReturn.id, 'REFUNDED', '确认该退货单已在财务模块足额退款并关闭？')"
+            >
+              确认已退款
+            </el-button>
+          </div>
+        </template>
       </div>
     </el-drawer>
+
+    <ReturnInspectDialog v-model="inspectVisible" :return-id="inspectReturnId" @success="onInspected" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { ElMessage, type FormInstance, type FormRules } from "element-plus";
 import { fulfillmentApi } from "@/api/fulfillment";
 import { orderApi } from "@/api/order";
+import ConfigurableTable from "@/components/ConfigurableTable.vue";
+import DeliveryItemsTable from "@/components/DeliveryItemsTable.vue";
+import { useActionLock } from "@/composables/useActionLock";
+import { useDebouncedFn, useLatestAsync } from "@/composables/useLatestAsync";
 import { useAppStore } from "@/stores/app";
-import type {
-  DeliveryNote,
-  OrderInfo,
-  OrderItem,
-  SalesReturnNote,
-} from "@/types/api";
+import { useAuthStore } from "@/stores/auth";
+import type { DeliveryNote, OrderInfo, SalesReturnNote } from "@/types/api";
+import { confirmAction } from "@/utils/confirm";
 import {
   DELIVERY_STATUS_MAP,
   formatDateTime,
   formatMoney,
+  LOGISTICS_COMPANY_OPTIONS,
   QUALITY_STATUS_MAP,
   RETURN_STATUS_MAP,
+  RETURN_TYPE_MAP,
 } from "@/utils/format";
+import { formatQtyNumber } from "@/utils/unit";
+import ReturnInspectDialog from "./ReturnInspectDialog.vue";
+
+interface ReturnLineDraft {
+  order_item_id: number;
+  label: string;
+  unit: string;
+  order_qty: number;
+  shipped_qty: number;
+  remaining_qty: number;
+  selected: boolean;
+  return_type: 1 | 2;
+  return_qty: number;
+}
 
 const appStore = useAppStore();
-const activeTab = ref("deliveries");
+const authStore = useAuthStore();
+const deliveryLoader = useLatestAsync();
+const returnLoader = useLatestAsync();
+const orderSearchLoader = useLatestAsync();
+const orderDetailLoader = useLatestAsync();
+const detailDrawerLoader = useLatestAsync();
+const actionLock = useActionLock();
 
-const orderOptions = ref<OrderInfo[]>([]);
-const orderMap = computed(() => {
-  const m = new Map<number, OrderInfo>();
-  orderOptions.value.forEach((o) => m.set(o.id, o));
-  return m;
-});
+const activeTab = ref<"deliveries" | "returns">("deliveries");
+const loadedTabs = reactive({ deliveries: false, returns: false });
 
-function orderNoLabel(orderId: number): string {
-  return orderMap.value.get(orderId)?.order_no || `订单 #${orderId}`;
-}
+const canInspectReturn = computed(
+  () =>
+    authStore.hasPerm("fulfillment:return") &&
+    authStore.hasAnyPerm(["fulfillment:ship", "inventory:write"]),
+);
 
 const deliveryLoading = ref(false);
 const deliveryKeyword = ref("");
 const deliveryStatusFilter = ref("");
 const deliveryPage = ref(1);
+const deliveryPageSize = ref(20);
 const deliveryTotal = ref(0);
 const deliveries = ref<DeliveryNote[]>([]);
 
@@ -486,151 +630,241 @@ const returnLoading = ref(false);
 const returnKeyword = ref("");
 const returnStatusFilter = ref("");
 const returnPage = ref(1);
+const returnPageSize = ref(20);
 const returnTotal = ref(0);
 const returns = ref<SalesReturnNote[]>([]);
 
+const orderOptions = ref<OrderInfo[]>([]);
 const returnDialog = ref(false);
+const returnFormRef = ref<FormInstance>();
 const submittingReturn = ref(false);
 const searchingOrders = ref(false);
 const loadingOrderItems = ref(false);
-const returnOrderItems = ref<OrderItem[]>([]);
-const returnDetailDrawer = ref(false);
-const activeReturn = ref<SalesReturnNote | null>(null);
+const returnLineDrafts = ref<ReturnLineDraft[]>([]);
+
 const returnForm = reactive({
   order_id: undefined as number | undefined,
-  order_item_id: undefined as number | undefined,
   warehouse_id: undefined as number | undefined,
-  return_type: 1 as 1 | 2,
-  return_qty: 1,
-  quality_status: 1,
+  logistics_company: "",
+  tracking_no: "",
   return_reason: "",
 });
+const returnRules: FormRules = {
+  order_id: [{ required: true, message: "请选择原订单", trigger: "change" }],
+};
 
-const selectedReturnItemUnit = computed(() => {
-  const it = returnOrderItems.value.find((x) => x.id === returnForm.order_item_id);
-  return it ? it.unit || it.base_unit || "" : "";
-});
+const hasSelectedPhysicalReturn = computed(() =>
+  returnLineDrafts.value.some((d) => d.selected && d.return_type === 1),
+);
 
 const deliveryDetailDrawer = ref(false);
+const deliveryDetailLoading = ref(false);
 const activeDelivery = ref<DeliveryNote | null>(null);
 
-function formatQty(val: string | number | null | undefined): string {
-  const num = Number(val ?? 0);
-  if (Number.isNaN(num)) return "0";
-  return Number(num.toFixed(4)).toString();
+const returnDetailDrawer = ref(false);
+const returnDetailLoading = ref(false);
+const activeReturn = ref<SalesReturnNote | null>(null);
+const activeReturnRefundOnly = computed(
+  () =>
+    Boolean(activeReturn.value?.is_refund_only) ||
+    (Boolean(activeReturn.value?.items?.length) &&
+      activeReturn.value!.items!.every((it) => Number(it.return_type) === 2)),
+);
+
+function returnItemUnit(returnItemId: number): string {
+  const item = activeReturn.value?.items?.find((x) => x.id === returnItemId);
+  return item?.unit || "";
+}
+
+function returnItemBaseUnit(returnItemId: number): string {
+  const item = activeReturn.value?.items?.find((x) => x.id === returnItemId);
+  if (!item?.sku_id) return item?.unit || "";
+  return appStore.skuMap.get(item.sku_id)?.base_unit || item.unit || "";
 }
 
 async function openDeliveryDetail(id: number) {
+  deliveryDetailDrawer.value = true;
+  deliveryDetailLoading.value = true;
+  activeDelivery.value = null;
+  const { seq, signal } = detailDrawerLoader.next();
   try {
-    activeDelivery.value = await fulfillmentApi.getDelivery(id);
-    deliveryDetailDrawer.value = true;
+    const res = await fulfillmentApi.getDelivery(id, { signal });
+    if (!detailDrawerLoader.isLatest(seq)) return;
+    activeDelivery.value = res;
   } catch {
-    // 统一错误提示已由 axios 响应拦截器弹出
+    if (detailDrawerLoader.isLatest(seq)) deliveryDetailDrawer.value = false;
+  } finally {
+    if (detailDrawerLoader.isLatest(seq)) deliveryDetailLoading.value = false;
+  }
+}
+
+async function openReturnDetail(id: number) {
+  returnDetailDrawer.value = true;
+  returnDetailLoading.value = true;
+  activeReturn.value = null;
+  const { seq, signal } = detailDrawerLoader.next();
+  try {
+    const res = await fulfillmentApi.getReturn(id, { signal });
+    if (!detailDrawerLoader.isLatest(seq)) return;
+    activeReturn.value = res;
+  } catch {
+    if (detailDrawerLoader.isLatest(seq)) returnDetailDrawer.value = false;
+  } finally {
+    if (detailDrawerLoader.isLatest(seq)) returnDetailLoading.value = false;
   }
 }
 
 async function loadOrderOptions(keyword?: string) {
   searchingOrders.value = true;
+  const { seq, signal } = orderSearchLoader.next();
   try {
-    const res = await orderApi
-      .list({ page: 1, page_size: 50, keyword: keyword?.trim() || undefined })
-      .catch(() => ({ items: [] as OrderInfo[] }));
-    orderOptions.value = res.items;
+    const res = await orderApi.list(
+      { page: 1, page_size: 50, keyword: keyword?.trim() || undefined },
+      { silent: true, signal },
+    );
+    if (!orderSearchLoader.isLatest(seq)) return;
+    orderOptions.value = res.items.filter((o) => o.order_status !== "CANCELLED");
+  } catch {
+    // Aborted or ignored
   } finally {
-    searchingOrders.value = false;
+    if (orderSearchLoader.isLatest(seq)) searchingOrders.value = false;
   }
 }
 
+const debouncedOrderSearch = useDebouncedFn((q: string) => {
+  loadOrderOptions(q);
+}, 260);
+
 function searchOrdersForReturn(query: string) {
-  loadOrderOptions(query);
+  debouncedOrderSearch.trigger(query);
 }
 
 async function openReturnDialog() {
-  await loadOrderOptions();
-  returnOrderItems.value = [];
+  returnLineDrafts.value = [];
   returnForm.order_id = undefined;
-  returnForm.order_item_id = undefined;
   returnForm.warehouse_id = undefined;
-  returnForm.return_type = 1;
-  returnForm.return_qty = 1;
-  returnForm.quality_status = 1;
+  returnForm.logistics_company = "";
+  returnForm.tracking_no = "";
   returnForm.return_reason = "";
   returnDialog.value = true;
+  loadOrderOptions();
 }
 
-function onReturnTypeChange() {
-  if (returnForm.order_item_id) {
-    onReturnItemChange(returnForm.order_item_id);
-  }
-}
-
-async function onReturnOrderChange(orderId: number) {
-  returnForm.order_item_id = undefined;
-  returnOrderItems.value = [];
+async function onReturnOrderChange(orderId: number | undefined) {
+  orderDetailLoader.cancel();
+  returnLineDrafts.value = [];
   if (!orderId) return;
   loadingOrderItems.value = true;
+  const { seq, signal } = orderDetailLoader.next();
   try {
-    const detail = await orderApi.get(orderId);
-    returnOrderItems.value = detail.items || [];
-    if (returnOrderItems.value.length === 1) {
-      returnForm.order_item_id = returnOrderItems.value[0].id;
-      onReturnItemChange(returnOrderItems.value[0].id);
-    }
-  } finally {
-    loadingOrderItems.value = false;
-  }
-}
-
-function onReturnItemChange(itemId: number) {
-  const it = returnOrderItems.value.find((x) => x.id === itemId);
-  if (!it) return;
-  if (returnForm.return_type === 2) {
-    const rem = Number(it.remaining_qty ?? it.quantity ?? 1);
-    returnForm.return_qty = rem > 0 ? rem : Number(it.quantity || 1);
-  } else {
-    const shipped = Number(it.shipped_qty ?? it.quantity ?? 1);
-    returnForm.return_qty = shipped > 0 ? shipped : Number(it.quantity || 1);
-  }
-}
-
-async function openReturnDetail(id: number) {
-  try {
-    activeReturn.value = await fulfillmentApi.getReturn(id);
-    returnDetailDrawer.value = true;
+    const detail = await orderApi.get(orderId, { signal });
+    if (!orderDetailLoader.isLatest(seq)) return;
+    const items = detail.items || [];
+    returnLineDrafts.value = items.map((it) => {
+      const orderQty = Number(it.quantity || 0);
+      const shippedQty = Number(it.shipped_qty ?? 0);
+      const remainingQty = Number(it.remaining_qty ?? Math.max(orderQty - shippedQty, 0));
+      const defaultType: 1 | 2 = shippedQty > 0 ? 1 : 2;
+      return {
+        order_item_id: it.id,
+        label: `${it.product_name || appStore.skuLabel(it.sku_id)}${it.package_size ? ` (${it.package_size})` : ""}`,
+        unit: it.unit || it.base_unit || "",
+        order_qty: orderQty,
+        shipped_qty: shippedQty,
+        remaining_qty: remainingQty,
+        selected: items.length === 1,
+        return_type: defaultType,
+        return_qty: defaultType === 1 ? shippedQty : Math.max(remainingQty || orderQty, 0.0001),
+      };
+    });
   } catch {
-    // 统一错误提示已由 axios 响应拦截器弹出
+    // Handled by interceptor
+  } finally {
+    if (orderDetailLoader.isLatest(seq)) loadingOrderItems.value = false;
+  }
+}
+
+function onDraftReturnTypeChange(row: ReturnLineDraft) {
+  if (row.return_type === 1) {
+    if (row.shipped_qty <= 0) {
+      ElMessage.warning("该商品尚未发货，请使用「仅退款（不退实物）」");
+      row.return_type = 2;
+      return;
+    }
+    row.return_qty = Math.min(row.return_qty || row.shipped_qty, row.shipped_qty);
+  } else {
+    row.return_qty = Math.min(row.return_qty || row.order_qty, row.order_qty);
+  }
+}
+
+const inspectVisible = ref(false);
+const inspectReturnId = ref<number | null>(null);
+
+function openInspect(id: number) {
+  inspectReturnId.value = id;
+  inspectVisible.value = true;
+}
+
+async function onInspected(id: number) {
+  await loadReturns();
+  if (returnDetailDrawer.value && activeReturn.value?.id === id) {
+    await openReturnDetail(id);
   }
 }
 
 async function loadDeliveries() {
   deliveryLoading.value = true;
+  const { seq, signal } = deliveryLoader.next();
   try {
-    const d = await fulfillmentApi.listDeliveries({
-      page: deliveryPage.value,
-      page_size: 20,
-      keyword: deliveryKeyword.value.trim() || undefined,
-      status: deliveryStatusFilter.value || undefined,
-    });
+    const d = await fulfillmentApi.listDeliveries(
+      {
+        page: deliveryPage.value,
+        page_size: deliveryPageSize.value,
+        keyword: deliveryKeyword.value.trim() || undefined,
+        status: deliveryStatusFilter.value || undefined,
+      },
+      { signal },
+    );
+    if (!deliveryLoader.isLatest(seq)) return;
     deliveries.value = d.items;
     deliveryTotal.value = d.pagination.total;
+    loadedTabs.deliveries = true;
+  } catch {
+    // Handled by interceptor or aborted
   } finally {
-    deliveryLoading.value = false;
+    if (deliveryLoader.isLatest(seq)) deliveryLoading.value = false;
   }
 }
 
 async function loadReturns() {
   returnLoading.value = true;
+  const { seq, signal } = returnLoader.next();
   try {
-    const r = await fulfillmentApi.listReturns({
-      page: returnPage.value,
-      page_size: 20,
-      keyword: returnKeyword.value.trim() || undefined,
-      status: returnStatusFilter.value || undefined,
-    });
+    const r = await fulfillmentApi.listReturns(
+      {
+        page: returnPage.value,
+        page_size: returnPageSize.value,
+        keyword: returnKeyword.value.trim() || undefined,
+        status: returnStatusFilter.value || undefined,
+      },
+      { signal },
+    );
+    if (!returnLoader.isLatest(seq)) return;
     returns.value = r.items;
     returnTotal.value = r.pagination.total;
+    loadedTabs.returns = true;
+  } catch {
+    // Handled by interceptor or aborted
   } finally {
-    returnLoading.value = false;
+    if (returnLoader.isLatest(seq)) returnLoading.value = false;
+  }
+}
+
+function onTabChange(name: string | number) {
+  if (name === "returns" && !loadedTabs.returns) {
+    loadReturns();
+  } else if (name === "deliveries" && !loadedTabs.deliveries) {
+    loadDeliveries();
   }
 }
 
@@ -638,94 +872,104 @@ function searchDeliveries() {
   deliveryPage.value = 1;
   loadDeliveries();
 }
+
 function searchReturns() {
   returnPage.value = 1;
   loadReturns();
 }
 
-async function loadAll() {
-  await Promise.all([loadOrderOptions(), loadDeliveries(), loadReturns()]);
-}
-
-async function signDelivery(id: number) {
-  try {
-    await fulfillmentApi.signDelivery(id);
-    ElMessage.success("发货单已签收");
-    await loadDeliveries();
-  } catch {
-    // 统一错误提示已由 axios 响应拦截器弹出
-  }
+async function signDelivery(row: DeliveryNote) {
+  await actionLock.runLocked(`sign-${row.id}`, async () => {
+    if (!(await confirmAction(`确认发货单 ${row.delivery_no} 已由客户签收？`, "确认签收"))) {
+      return;
+    }
+    try {
+      await fulfillmentApi.signDelivery(row.id);
+      ElMessage.success("发货单已签收");
+      await loadDeliveries();
+    } catch {
+      // Handled by interceptor
+    }
+  });
 }
 
 async function submitReturn() {
-  if (!returnForm.order_id) {
-    ElMessage.warning("请选择原订单");
+  const valid = await returnFormRef.value?.validate().catch(() => false);
+  if (!valid || !returnForm.order_id) return;
+
+  const picked = returnLineDrafts.value.filter((d) => d.selected);
+  if (!picked.length) {
+    ElMessage.warning("请至少勾选一条需要退货的商品明细");
     return;
   }
-  if (!returnForm.order_item_id) {
-    ElMessage.warning("请选择退货商品明细");
-    return;
+  for (const row of picked) {
+    if (!row.return_qty || row.return_qty <= 0) {
+      ElMessage.warning(`「${row.label}」退货数量必须大于 0`);
+      return;
+    }
+    if (row.return_type === 1 && row.shipped_qty <= 0) {
+      ElMessage.warning(`「${row.label}」尚未发货，不可发起实物退货，请改为仅退款`);
+      return;
+    }
+    if (row.return_type === 1 && row.return_qty > row.shipped_qty + 1e-6) {
+      ElMessage.warning(`「${row.label}」实物退货数量不能超过已发数量 ${formatQtyNumber(row.shipped_qty)}`);
+      return;
+    }
   }
-  if (!returnForm.return_qty || returnForm.return_qty <= 0) {
-    ElMessage.warning("退货数量必须大于 0");
-    return;
-  }
+
   submittingReturn.value = true;
   try {
     await fulfillmentApi.createReturn({
       order_id: returnForm.order_id,
-      warehouse_id: returnForm.return_type === 1 ? (returnForm.warehouse_id || 0) : 0,
+      warehouse_id: hasSelectedPhysicalReturn.value ? returnForm.warehouse_id || 0 : 0,
+      logistics_company: hasSelectedPhysicalReturn.value ? returnForm.logistics_company.trim() : "",
+      tracking_no: hasSelectedPhysicalReturn.value ? returnForm.tracking_no.trim() : "",
       return_reason: returnForm.return_reason.trim(),
-      items: [
-        {
-          order_item_id: returnForm.order_item_id,
-          return_qty: returnForm.return_qty,
-          return_type: returnForm.return_type,
-          quality_status: returnForm.return_type === 1 ? returnForm.quality_status : 1,
-        },
-      ],
+      items: picked.map((row) => ({
+        order_item_id: row.order_item_id,
+        return_qty: row.return_qty,
+        return_type: row.return_type,
+      })),
     });
     returnDialog.value = false;
     ElMessage.success(
-      returnForm.return_type === 2
-        ? "仅退款申请已提交"
-        : "退货申请已提交（待仓库签收与质检入库）",
+      hasSelectedPhysicalReturn.value
+        ? "退货申请已提交（待仓库签收与质检入库）"
+        : "仅退款申请已提交",
     );
     await loadReturns();
   } catch {
-    // 统一错误提示已由 axios 响应拦截器弹出
+    // Handled by interceptor
   } finally {
     submittingReturn.value = false;
   }
 }
 
 async function transitionReturn(id: number, targetStatus: string, confirmText: string) {
-  try {
-    await ElMessageBox.confirm(confirmText, "退货流程确认", { type: "warning" });
-  } catch {
-    return;
-  }
-  try {
-    const updated = (await fulfillmentApi.updateReturnStatus(id, targetStatus)) as SalesReturnNote & {
-      credit_memo?: { refund_no: string; refund_amount: string };
-    };
-    const labelMap: Record<string, string> = {
-      RECEIVED: "已确认签收",
-      STORED: updated?.credit_memo
-        ? `质检入库完成，已自动生成月结应收冲减 ${updated.credit_memo.refund_no}（¥${updated.credit_memo.refund_amount}）`
-        : "质检通过并已入库回补库存",
-      REFUNDED: "退货单已确认退款关闭",
-      REJECTED: "退货申请已驳回",
-    };
-    ElMessage.success(labelMap[targetStatus] || "状态已更新");
-    await loadReturns();
-    if (returnDetailDrawer.value && activeReturn.value?.id === id) {
-      activeReturn.value = await fulfillmentApi.getReturn(id);
+  await actionLock.runLocked(`ret-${id}`, async () => {
+    if (!(await confirmAction(confirmText, "退货流程确认"))) return;
+    try {
+      const updated = (await fulfillmentApi.updateReturnStatus(id, targetStatus)) as SalesReturnNote & {
+        credit_memo?: { refund_no: string; refund_amount: string };
+      };
+      const labelMap: Record<string, string> = {
+        RECEIVED: "已确认签收",
+        STORED: updated?.credit_memo
+          ? `质检入库完成，已自动生成月结应收冲减 ${updated.credit_memo.refund_no}（¥${updated.credit_memo.refund_amount}）`
+          : "质检通过并已入库回补库存",
+        REFUNDED: "退货单已确认退款关闭",
+        REJECTED: "退货申请已驳回",
+      };
+      ElMessage.success(labelMap[targetStatus] || "状态已更新");
+      await loadReturns();
+      if (returnDetailDrawer.value && activeReturn.value?.id === id) {
+        await openReturnDetail(id);
+      }
+    } catch {
+      // Handled by interceptor
     }
-  } catch {
-    // 统一错误提示已由 axios 响应拦截器弹出
-  }
+  });
 }
 
-onMounted(loadAll);
+onMounted(loadDeliveries);
 </script>

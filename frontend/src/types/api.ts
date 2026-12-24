@@ -49,6 +49,9 @@ export interface UserAccount {
   is_super_admin: number;
   data_scope: string;
   status: number;
+  failed_login_count?: number;
+  locked_until?: string | null;
+  is_locked?: boolean;
   last_login_at: string | null;
   created_at: string | null;
   role_ids?: number[];
@@ -74,6 +77,8 @@ export interface Permission {
 export interface AuditLog {
   id: number;
   operator_id: number | null;
+  operator_name?: string;
+  operator_username?: string;
   module: string;
   action: string;
   biz_id: string;
@@ -326,6 +331,7 @@ export interface MonthlyStatement {
   receivable_amount: string;
   paid_amount: string;
   unpaid_amount: string;
+  live_unpaid_amount?: string;
   due_date: string;
   status: "DRAFT" | "CONFIRMED" | "PARTIAL" | "SETTLED";
   is_overdue?: boolean;
@@ -349,6 +355,7 @@ export interface MonthlyStatementListResponse {
     page: number;
     page_size: number;
     total: number;
+    total_pages?: number;
   };
 }
 
@@ -508,6 +515,7 @@ export interface InventoryBatch {
   locked_qty: string;
   days_remaining?: number | null;
   is_expired?: boolean;
+  is_quarantined?: boolean;
 }
 
 export interface InventoryLog {
@@ -576,6 +584,17 @@ export interface PurchaseOrder {
   batches?: InventoryBatch[];
 }
 
+export interface PurchaseSummary {
+  pending_count: number;
+  partial_count: number;
+  overdue_count: number;
+  total_amount: string;
+}
+
+export interface PurchaseListResponse extends PaginatedData<PurchaseOrder> {
+  summary?: PurchaseSummary;
+}
+
 // --- Orders, Fulfillment & Finance ---
 
 export interface OrderItem {
@@ -599,6 +618,9 @@ export interface OrderItem {
   total_price: string;
   unit_markup?: string;
   snapshot_line_profit?: string;
+  line_type?: "NORMAL" | "GIFT" | "SAMPLE" | "COMP" | string;
+  line_reason?: string | null;
+  is_gift_line?: boolean;
 }
 
 export interface OrderInfo {
@@ -634,8 +656,25 @@ export interface OrderInfo {
   sign_progress?: "UNSIGNED" | "PARTIAL_SIGNED" | "ALL_SIGNED";
   ship_progress?: "UNSHIPPED" | "PARTIAL" | "FULL";
   warehouse_stock_map?: Record<string, Record<string, string>>;
+  warehouse_stock_sku_ids?: number[];
+  cash_paid_amount?: string;
+  cash_refunded_amount?: string;
+  credit_memo_amount?: string;
+  receivable_amount?: string;
+  net_paid_amount?: string;
+  unpaid_amount?: string;
+  cash_refundable_amount?: string;
+  ship_payment_risk_mode?: "off" | "audit" | "block" | string;
   snapshot_cost_total?: string;
   snapshot_profit_est?: string;
+  source_order_id?: number | null;
+  source_return_id?: number | null;
+  pay_time?: string | null;
+  delivery_time?: string | null;
+  finish_time?: string | null;
+  cancel_time?: string | null;
+  brush_cost?: BrushOrderCost | null;
+  batch_allocations?: Array<Record<string, unknown>>;
   items?: OrderItem[];
   deliveries?: DeliveryNote[];
   payments?: OrderPayment[];
@@ -671,10 +710,21 @@ export interface DeliveryItemDetail {
   order_item_quantity?: string | null;
   order_item_unit?: string;
   is_substituted?: boolean;
+  line_type?: string;
+  line_reason?: string;
+  is_gift_line?: boolean;
   remark?: string;
   batches?: DeliveryBatchSlice[];
   batch_nos?: string;
   drop_ship_cost_price?: string | null;
+}
+
+export interface ShipPaymentWarning {
+  mode: "off" | "audit" | "block" | string;
+  settlement_type: "PREPAID" | "MONTHLY" | string;
+  unpaid_amount: string;
+  can_override: boolean;
+  action: "warn" | "override" | "blocked" | string;
 }
 
 export interface DeliveryNote {
@@ -702,6 +752,10 @@ export interface DeliveryNote {
   item_count?: number;
   items_summary?: string;
   items?: DeliveryItemDetail[];
+  all_shipped?: boolean;
+  payment_warning?: ShipPaymentWarning | string | null;
+  order_status?: string;
+  ship_progress?: string;
 }
 
 export interface SalesReturnItem {
@@ -714,6 +768,12 @@ export interface SalesReturnItem {
   actual_qty: string;
   return_type: number;
   quality_status: number;
+  sku_id?: number | null;
+  sku_code?: string;
+  product_name?: string;
+  package_size?: string;
+  unit?: string;
+  batch_no?: string;
 }
 
 export interface SalesReturnNote {
@@ -733,6 +793,121 @@ export interface SalesReturnNote {
   remark: string;
   created_at: string;
   items?: SalesReturnItem[];
+  dispositions?: SalesReturnDisposition[];
+  /** 列表接口附带：明细全部为“仅退款不退货(REFUND_ONLY)”时为 true */
+  is_refund_only?: boolean;
+}
+
+export interface SalesReturnDisposition {
+  id?: number;
+  return_id: number;
+  return_item_id: number;
+  order_item_id?: number;
+  warehouse_id?: number;
+  batch_id?: number | null;
+  quality_status: 1 | 2 | 3 | 4; // 1良品回库 2次品隔离 3报废 4过期隔离
+  order_qty?: string;
+  stock_qty?: string;
+  target_batch_id?: number | null;
+  remark?: string;
+  created_at?: string;
+}
+
+// --- 采购退供应商 & 供应商索赔 ---
+
+export type PurchaseReturnStatus =
+  | "PENDING_APPROVAL"
+  | "APPROVED"
+  | "REJECTED"
+  | "SHIPPED"
+  | "RECEIVED"
+  | "CLOSED"
+  | "CANCELLED";
+
+export interface PurchaseReturnItem {
+  id?: number;
+  return_id?: number;
+  purchase_item_id?: number | null;
+  sku_id: number;
+  batch_id: number;
+  quantity: string;
+  stock_qty?: string;
+  unit?: string;
+  unit_cost?: string;
+  cost_amount?: string;
+  reason?: string;
+  sku_code?: string;
+  product_name?: string;
+  batch_no?: string;
+}
+
+export interface PurchaseReturnOrder {
+  id: number;
+  return_no: string;
+  supplier_id: number;
+  supplier_name?: string;
+  warehouse_id: number;
+  warehouse_name?: string;
+  purchase_order_id?: number | null;
+  purchase_no?: string;
+  status: PurchaseReturnStatus;
+  return_reason?: string;
+  logistics_company?: string;
+  tracking_no?: string;
+  receive_remark?: string;
+  status_remark?: string;
+  total_qty?: string;
+  total_cost_amount?: string;
+  approver_id?: number | null;
+  approved_at?: string | null;
+  shipper_id?: number | null;
+  shipped_at?: string | null;
+  receiver_id?: number | null;
+  received_at?: string | null;
+  closed_at?: string | null;
+  cancelled_at?: string | null;
+  remark?: string;
+  created_at?: string;
+  item_count?: number;
+  items?: PurchaseReturnItem[];
+  claims?: SupplierClaim[];
+}
+
+export type SupplierClaimType = "DEDUCT" | "CASH" | "OTHER";
+export type SupplierClaimStatus = "OPEN" | "PARTIAL" | "SETTLED" | "CANCELLED";
+export type ClaimSettleMethod = "PURCHASE_DEDUCT" | "CASH_RECEIVED" | "CREDIT_OFFSET";
+
+export interface SupplierClaimSettlement {
+  id?: number;
+  claim_id?: number;
+  amount: string;
+  method: ClaimSettleMethod | string;
+  ref_no?: string;
+  remark?: string;
+  operator_id?: number | null;
+  created_at?: string;
+}
+
+export interface SupplierClaim {
+  id: number;
+  claim_no: string;
+  supplier_id: number;
+  supplier_name?: string;
+  purchase_return_id?: number | null;
+  purchase_order_id?: number | null;
+  return_no?: string;
+  purchase_no?: string;
+  claim_type: SupplierClaimType;
+  amount: string;
+  settled_amount: string;
+  outstanding_amount?: string;
+  status: SupplierClaimStatus;
+  reason?: string;
+  remark?: string;
+  operator_id?: number | null;
+  settled_at?: string | null;
+  created_at?: string;
+  settlements?: SupplierClaimSettlement[];
 }
 
 export interface SampleItem {
@@ -753,6 +928,7 @@ export interface SampleItem {
 export interface SampleOrder {
   id: number;
   warehouse_id: number;
+  warehouse_name?: string;
   shop_id: number;
   shop_name?: string;
   sample_no: string;
@@ -778,31 +954,63 @@ export interface OrderPayment {
   id: number;
   pay_no: string;
   order_id: number;
+  order_no?: string;
+  customer_id?: number | null;
+  customer_name?: string;
   pay_amount: string;
   pay_method: string;
   pay_time: string | null;
   status: number;
-  third_party_no: string;
+  third_party_no: string | null;
+  settle_batch_no?: string | null;
   remark: string;
+  created_at?: string | null;
 }
+
+export type RefundStatus =
+  | "PROCESSING"
+  | "PENDING"
+  | "SUCCESS"
+  | "FAIL"
+  | "REJECTED";
+
+export type RefundKind =
+  | "RETURN_GOODS"
+  | "REFUND_ONLY_QTY"
+  | "PRICE_DIFF"
+  | "COMPENSATION"
+  | "BAD_DEBT"
+  | "OTHER";
 
 export interface Refund {
   id: number;
   refund_no: string;
   order_id: number;
+  order_no?: string;
+  customer_id?: number | null;
+  customer_name?: string;
   return_id: number | null;
+  return_no?: string;
   refund_amount: string;
   refund_method: string;
   refund_time: string | null;
-  status: "PROCESSING" | "SUCCESS" | "FAIL";
-  third_party_no: string;
+  status: RefundStatus;
+  refund_kind?: RefundKind | string;
+  third_party_no: string | null;
   remark: string;
+  created_at?: string | null;
+  reviewed_by?: number | null;
+  reviewed_at?: string | null;
+  review_remark?: string | null;
 }
 
 export interface BrushOrderCost {
   id: number;
   shop_id: number;
   order_id: number;
+  order_no?: string;
+  customer_id?: number | null;
+  customer_name?: string;
   principal_amount: string;
   commission_amount: string;
   shipping_cost: string;
@@ -810,6 +1018,7 @@ export interface BrushOrderCost {
   pay_status: number;
   settled_time: string | null;
   remark: string;
+  created_at?: string | null;
 }
 
 // --- Reports ---

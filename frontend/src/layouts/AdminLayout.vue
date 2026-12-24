@@ -143,9 +143,11 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
+import { NAV_GROUP_ORDER } from "@/router";
 import { useAuthStore } from "@/stores/auth";
 import { useAppStore } from "@/stores/app";
 import { confirmAction } from "@/utils/confirm";
+import { DATA_SCOPE_MAP } from "@/utils/format";
 import ThemeToggle from "@/components/ThemeToggle.vue";
 import GlobalWatermark from "@/components/GlobalWatermark.vue";
 
@@ -163,81 +165,44 @@ interface NavMenuItem {
   path: string;
   title: string;
   icon: string;
+  navGroup: string;
   perms?: string[];
+  superAdminOrPerm?: string;
 }
 
-const allMenuGroups: Array<{ title: string; items: NavMenuItem[] }> = [
-  {
-    title: "工作台",
-    items: [{ path: "/dashboard", title: "经营看板", icon: "DataAnalysis" }],
-  },
-  {
-    title: "交易与履约",
-    items: [
-      { path: "/orders", title: "订单与打样", icon: "Tickets" },
-      { path: "/samples", title: "客户打样", icon: "DocumentChecked" },
-      { path: "/fulfillment", title: "发退货管理", icon: "Van" },
-      { path: "/inventory", title: "批次库存与效期", icon: "Box" },
-      {
-        path: "/purchases",
-        title: "采购管理",
-        icon: "ShoppingCart",
-        perms: ["purchase:read", "purchase:write", "purchase:receive"],
-      },
-    ],
-  },
-  {
-    title: "基础资料",
-    items: [
-      { path: "/customers", title: "客户管理", icon: "UserFilled" },
-      { path: "/follow-ups", title: "客户跟进", icon: "ChatDotRound" },
-      {
-        path: "/suppliers",
-        title: "供应商与报价",
-        icon: "OfficeBuilding",
-        perms: ["supplier:read", "supplier:write"],
-      },
-      { path: "/products", title: "原料商品库", icon: "Goods" },
-    ],
-  },
-  {
-    title: "财务与系统",
-    items: [
-      {
-        path: "/finance",
-        title: "财务收退与刷单",
-        icon: "Wallet",
-        perms: ["finance:read", "finance:write"],
-      },
-      {
-        path: "/org",
-        title: "组织店铺与字典",
-        icon: "Setting",
-        perms: ["org:read", "org:write"],
-      },
-      {
-        path: "/system/rbac",
-        title: "账号权限与审计",
-        icon: "Lock",
-        perms: ["auth:manage", "auth:audit"],
-      },
-    ],
-  },
-];
-
-const menuGroups = computed(() =>
-  allMenuGroups
-    .map((group) => ({
-      title: group.title,
-      items: group.items.filter((item) => !item.perms || authStore.hasAnyPerm(item.perms)),
-    }))
-    .filter((group) => group.items.length > 0),
-);
+// Single source of truth: derive sidebar navigation directly from router meta
+const menuGroups = computed(() => {
+  const navItems: NavMenuItem[] = [];
+  for (const r of router.getRoutes()) {
+    const navGroup = r.meta?.navGroup as string | undefined;
+    const title = r.meta?.title as string | undefined;
+    const icon = r.meta?.icon as string | undefined;
+    if (!navGroup || !title || !icon) continue;
+    const perms = r.meta?.perms as string[] | undefined;
+    const superAdminOrPerm = r.meta?.superAdminOrPerm as string | undefined;
+    const allowed = superAdminOrPerm
+      ? Boolean(authStore.user?.is_super_admin) || authStore.hasPerm(superAdminOrPerm)
+      : !perms || authStore.hasAnyPerm(perms);
+    if (!allowed) continue;
+    navItems.push({
+      path: r.path,
+      title,
+      icon,
+      navGroup,
+      perms,
+      superAdminOrPerm,
+    });
+  }
+  return NAV_GROUP_ORDER.map((groupTitle) => ({
+    title: groupTitle,
+    items: navItems.filter((item) => item.navGroup === groupTitle),
+  })).filter((g) => g.items.length > 0);
+});
 
 const currentGroup = computed(
   () => menuGroups.value.find((group) => group.items.some((item) => item.path === route.path))?.title,
 );
-const pageTitle = computed(() => route.meta.title || "控制台");
+const pageTitle = computed(() => String(route.meta.title || "控制台"));
 const username = computed(() => authStore.user?.username || "用户");
 
 watch(
@@ -267,9 +232,7 @@ function closeMobileNav() {
 }
 
 function scopeLabel(scope?: string): string {
-  if (scope === "COMPANY") return "全公司";
-  if (scope === "SHOP") return "本店铺";
-  return "仅本人";
+  return DATA_SCOPE_MAP[scope || "SELF"] || "仅本人";
 }
 
 const pwdDialog = ref(false);
@@ -289,6 +252,10 @@ async function submitChangePassword() {
     ElMessage.warning("新密码至少 8 位，且必须同时包含字母和数字");
     return;
   }
+  if (pwdForm.new_password === pwdForm.old_password) {
+    ElMessage.warning("新密码不能与原密码相同");
+    return;
+  }
   if (pwdForm.new_password !== pwdForm.confirm_password) {
     ElMessage.warning("两次输入的新密码不一致");
     return;
@@ -298,6 +265,8 @@ async function submitChangePassword() {
     await authStore.changePassword(pwdForm.old_password, pwdForm.new_password);
     pwdDialog.value = false;
     ElMessage.success("密码已修改，其他设备登录已自动失效");
+  } catch {
+    // Error toast handled by interceptor
   } finally {
     savingPwd.value = false;
   }
@@ -306,21 +275,22 @@ async function submitChangePassword() {
 async function onUserCommand(cmd: string) {
   if (cmd === "logout") {
     if (!(await confirmAction("确认退出当前账号登录？", "退出登录"))) return;
-    authStore.logout();
+    await authStore.logout();
     appStore.reset();
     router.replace("/login");
   } else if (cmd === "password") {
     Object.assign(pwdForm, { old_password: "", new_password: "", confirm_password: "" });
     pwdDialog.value = true;
   } else if (cmd === "refresh") {
-    await Promise.all([authStore.fetchMe().catch(() => {}), appStore.loadBaseOptions()]);
+    await authStore.fetchMe().catch(() => {});
+    await appStore.loadBaseOptions(true);
     ElMessage.success("权限状态与基础字典缓存已刷新");
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   mobileViewport.addEventListener("change", closeMobileNav);
-  authStore.fetchMe().catch(() => {});
+  await authStore.ensureHydrated().catch(() => {});
   appStore.loadBaseOptions().catch(() => {});
 });
 

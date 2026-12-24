@@ -22,7 +22,7 @@
             @change="onCustomDateChange"
           />
           <el-select
-            v-if="summary?.can_view_all"
+            v-if="canViewAll"
             v-model="shopFilter"
             placeholder="全部店铺"
             clearable
@@ -30,7 +30,7 @@
             filterable
             size="small"
             style="width: 175px"
-            @change="reloadAll"
+            @change="onShopFilterChange"
           >
             <el-option v-for="s in appStore.shops" :key="s.id" :label="s.shop_name" :value="s.id" />
           </el-select>
@@ -82,7 +82,7 @@
       <div class="section-header">
         <div>
           <span class="section-title">
-            {{ summary?.can_view_all ? "员工跟进工作量督导汇总" : "我的跟进工作量统计" }}
+            {{ canViewAll ? "员工跟进工作量督导汇总" : "我的跟进工作量统计" }}
           </span>
           <span class="section-sub">
             统计周期：{{ summary?.start_date || "-" }} 至 {{ summary?.end_date || "-" }}
@@ -92,7 +92,8 @@
           清除员工筛选（查看全部动态）
         </el-button>
       </div>
-      <el-table
+      <ConfigurableTable
+        table-key="followup.employee-summary"
         :data="summary?.employees || []"
         v-loading="loadingSummary"
         stripe
@@ -131,14 +132,14 @@
             </el-button>
           </template>
         </el-table-column>
-      </el-table>
+      </ConfigurableTable>
     </div>
 
     <!-- Follow-Up Activity Feed -->
     <div class="page-card">
       <div class="section-header" style="margin-bottom: 10px">
         <span class="section-title">
-          {{ summary?.can_view_all ? "全员跟进动态流水" : "跟进动态流水" }}
+          {{ canViewAll ? "全员跟进动态流水" : "跟进动态流水" }}
         </span>
       </div>
       <div class="page-toolbar">
@@ -151,7 +152,7 @@
             @keyup.enter="searchFeed"
           />
           <el-select
-            v-if="summary?.can_view_all"
+            v-if="canViewAll"
             v-model="feedEmployeeFilter"
             placeholder="跟进员工"
             clearable
@@ -197,7 +198,7 @@
         </div>
       </div>
 
-      <el-table :data="feedRows" v-loading="loadingFeed" stripe size="small" empty-text="暂无跟进记录">
+      <ConfigurableTable table-key="followup.feed" :data="feedRows" v-loading="loadingFeed" stripe size="small" empty-text="暂无跟进记录">
         <el-table-column label="跟进时间" width="150">
           <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
         </el-table-column>
@@ -250,27 +251,30 @@
             <el-button link type="info" size="small" @click="openCustomerDrawer(row.customer_id, row.customer_name)">
               时间轴
             </el-button>
-            <span v-if="summary?.can_view_all" class="action-sep" aria-hidden="true" />
+            <span v-if="canViewAll && authStore.hasPerm('customer:write')" class="action-sep" aria-hidden="true" />
             <el-button
-              v-if="summary?.can_view_all"
+              v-if="canViewAll && authStore.hasPerm('customer:write')"
               link
               type="danger"
               size="small"
+              :loading="isLocked(`del-fu:${row.id}`)"
               @click="removeFollowUp(row.id)"
             >
               删除
             </el-button>
           </template>
         </el-table-column>
-      </el-table>
+      </ConfigurableTable>
 
       <div class="page-pagination">
         <el-pagination
           v-model:current-page="feedPage"
-          :page-size="20"
+          v-model:page-size="feedPageSize"
+          :page-sizes="[20, 50, 100]"
           :total="feedTotal"
-          layout="total, prev, pager, next"
+          layout="total, sizes, prev, pager, next"
           @current-change="loadFeed"
+          @size-change="searchFeed"
         />
       </div>
     </div>
@@ -298,19 +302,32 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import ConfigurableTable from "@/components/ConfigurableTable.vue";
+import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import CustomerFollowUpDrawer from "@/components/CustomerFollowUpDrawer.vue";
 import CustomerPicker from "@/components/CustomerPicker.vue";
 import { partnerApi } from "@/api/partner";
 import { useAppStore } from "@/stores/app";
+import { useAuthStore } from "@/stores/auth";
 import type { Customer, CustomerFollowUp, FollowUpSummaryResponse } from "@/types/api";
 import { confirmAction } from "@/utils/confirm";
-import { FOLLOW_STAGE_MAP, FOLLOW_TYPE_MAP, formatDateTime } from "@/utils/format";
+import {
+  FOLLOW_STAGE_MAP,
+  FOLLOW_TYPE_MAP,
+  formatDateTime,
+  isDateSpanExceedingDays,
+} from "@/utils/format";
+import { isAbortError, useLatestAsync } from "@/composables/useLatestAsync";
+import { useActionLock } from "@/composables/useActionLock";
 
 const router = useRouter();
 const appStore = useAppStore();
+const authStore = useAuthStore();
+const { run: runSummaryLatest } = useLatestAsync();
+const { run: runFeedLatest } = useLatestAsync();
+const { isBusy: isLocked, runLocked: withLock } = useActionLock();
 
 function formatYmd(d: Date): string {
   const y = d.getFullYear();
@@ -338,10 +355,12 @@ const shopFilter = ref<number | undefined>(undefined);
 
 const loadingSummary = ref(false);
 const summary = ref<FollowUpSummaryResponse | null>(null);
+const canViewAll = computed(() => summary.value?.can_view_all ?? authStore.canViewAllFollowUps);
 
 const loadingFeed = ref(false);
 const feedRows = ref<CustomerFollowUp[]>([]);
 const feedPage = ref(1);
+const feedPageSize = ref(20);
 const feedTotal = ref(0);
 const feedKeyword = ref("");
 const feedEmployeeFilter = ref<number | undefined>(undefined);
@@ -363,6 +382,16 @@ function currentDates(): { start_date?: string; end_date?: string } {
   return {};
 }
 
+function validateRange(): boolean {
+  if (dateRange.value && dateRange.value.length === 2) {
+    if (isDateSpanExceedingDays(dateRange.value[0], dateRange.value[1], 366)) {
+      ElMessage.warning("跟进督导统计跨度不能超过 366 天（含首尾），请缩小日期范围");
+      return false;
+    }
+  }
+  return true;
+}
+
 function onPresetChange() {
   if (datePreset.value !== "CUSTOM") {
     dateRange.value = getPresetRange(datePreset.value);
@@ -375,36 +404,65 @@ function onCustomDateChange(val: [string, string] | null) {
     datePreset.value = "LAST_7D";
     dateRange.value = getPresetRange("LAST_7D");
   }
+  if (!validateRange()) return;
+  reloadAll();
+}
+
+function onShopFilterChange() {
+  feedEmployeeFilter.value = undefined;
   reloadAll();
 }
 
 async function loadSummary() {
+  if (!validateRange()) return;
   loadingSummary.value = true;
   try {
-    summary.value = await partnerApi.getFollowUpSummary({
-      ...currentDates(),
-      shop_id: shopFilter.value || undefined,
-    });
+    const res = await runSummaryLatest((signal) =>
+      partnerApi.getFollowUpSummary(
+        {
+          ...currentDates(),
+          shop_id: shopFilter.value || undefined,
+        },
+        { signal },
+      ),
+    );
+    if (res.latest && res.data) summary.value = res.data;
+  } catch (err) {
+    if (!isAbortError(err)) {
+      // Error toast handled by interceptor
+    }
   } finally {
     loadingSummary.value = false;
   }
 }
 
 async function loadFeed() {
+  if (!validateRange()) return;
   loadingFeed.value = true;
   try {
-    const res = await partnerApi.listFollowUps({
-      page: feedPage.value,
-      page_size: 20,
-      ...currentDates(),
-      shop_id: shopFilter.value || undefined,
-      employee_id: feedEmployeeFilter.value || undefined,
-      follow_type: feedTypeFilter.value || undefined,
-      stage: feedStageFilter.value || undefined,
-      keyword: feedKeyword.value.trim() || undefined,
-    });
-    feedRows.value = res.items;
-    feedTotal.value = res.pagination.total;
+    const res = await runFeedLatest((signal) =>
+      partnerApi.listFollowUps(
+        {
+          page: feedPage.value,
+          page_size: feedPageSize.value,
+          ...currentDates(),
+          shop_id: shopFilter.value || undefined,
+          employee_id: feedEmployeeFilter.value || undefined,
+          follow_type: feedTypeFilter.value || undefined,
+          stage: feedStageFilter.value || undefined,
+          keyword: feedKeyword.value.trim() || undefined,
+        },
+        { signal },
+      ),
+    );
+    if (res.latest && res.data) {
+      feedRows.value = res.data.items;
+      feedTotal.value = res.data.pagination.total;
+    }
+  } catch (err) {
+    if (!isAbortError(err)) {
+      // Error toast handled by interceptor
+    }
   } finally {
     loadingFeed.value = false;
   }
@@ -416,6 +474,7 @@ function searchFeed() {
 }
 
 function reloadAll() {
+  if (!validateRange()) return;
   feedPage.value = 1;
   loadSummary();
   loadFeed();
@@ -469,9 +528,15 @@ function confirmQuickPick() {
 
 async function removeFollowUp(id: number) {
   if (!(await confirmAction("确认删除该条跟进记录？", "删除跟进记录"))) return;
-  await partnerApi.deleteFollowUp(id);
-  ElMessage.success("已删除");
-  reloadAll();
+  await withLock(`del-fu:${id}`, async () => {
+    try {
+      await partnerApi.deleteFollowUp(id);
+      ElMessage.success("已删除");
+      reloadAll();
+    } catch {
+      // Error toast handled by interceptor
+    }
+  });
 }
 
 onMounted(() => {

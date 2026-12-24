@@ -1,9 +1,16 @@
-import type { Directive, DirectiveBinding } from "vue";
+import { watchEffect, type Directive, type DirectiveBinding, type WatchStopHandle } from "vue";
 import { useAuthStore } from "@/stores/auth";
 
-function updateElementVisibility(el: HTMLElement, binding: DirectiveBinding<string | string[]>) {
+type PermElement = HTMLElement & {
+  _xcPermStop?: WatchStopHandle;
+  _xcPermValue?: string | string[];
+};
+
+function applyVisibility(el: PermElement, perms: string | string[]) {
   const authStore = useAuthStore();
-  const allowed = authStore.hasAnyPerm(binding.value);
+  // Read authStore.user explicitly so watchEffect re-runs when fetchMe() hydrates or updates permissions
+  void authStore.user;
+  const allowed = authStore.hasAnyPerm(perms);
   if (!allowed) {
     if (el.dataset.xcOrigDisplay === undefined) {
       el.dataset.xcOrigDisplay = el.style.display || "";
@@ -14,11 +21,27 @@ function updateElementVisibility(el: HTMLElement, binding: DirectiveBinding<stri
   }
 }
 
-export const permDirective: Directive<HTMLElement, string | string[]> = {
+function bindWatcher(el: PermElement, binding: DirectiveBinding<string | string[]>) {
+  el._xcPermStop?.();
+  el._xcPermValue = binding.value;
+  el._xcPermStop = watchEffect(() => {
+    applyVisibility(el, el._xcPermValue ?? binding.value);
+  });
+}
+
+export const permDirective: Directive<PermElement, string | string[]> = {
   mounted(el, binding) {
-    updateElementVisibility(el, binding);
+    bindWatcher(el, binding);
   },
   updated(el, binding) {
-    updateElementVisibility(el, binding);
+    if (el._xcPermValue !== binding.value) {
+      bindWatcher(el, binding);
+    } else {
+      applyVisibility(el, binding.value);
+    }
+  },
+  unmounted(el) {
+    el._xcPermStop?.();
+    delete el._xcPermStop;
   },
 };

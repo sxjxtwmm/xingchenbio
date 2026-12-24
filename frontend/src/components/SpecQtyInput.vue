@@ -3,7 +3,7 @@
     <div class="spec-qty-row">
       <el-input-number
         :model-value="quantity"
-        :min="0.0001"
+        :min="allowZero ? 0 : 0.0001"
         :step="step"
         :precision="4"
         size="small"
@@ -14,7 +14,7 @@
       <el-select
         :model-value="unit"
         filterable
-        allow-create
+        :allow-create="!isRestricted"
         default-first-option
         :reserve-keyword="false"
         size="small"
@@ -22,12 +22,12 @@
         style="width: 72px"
         @update:model-value="onUnitChange"
       >
-        <el-option v-for="u in UNIT_OPTIONS" :key="u" :label="u" :value="u" />
+        <el-option v-for="u in unitOptions" :key="u" :label="u" :value="u" />
       </el-select>
     </div>
-    <div class="spec-preset-row">
+    <div v-if="filteredPresets.length" class="spec-preset-row">
       <button
-        v-for="p in PRESETS"
+        v-for="p in filteredPresets"
         :key="p.label"
         type="button"
         class="preset-chip"
@@ -41,9 +41,12 @@
 </template>
 
 <script setup lang="ts">
-const UNIT_OPTIONS = ["g", "kg", "ml", "L", "袋", "瓶", "桶", "盒"];
+import { computed } from "vue";
+import { getCompatibleUnits, skuUnitScaleFactor, type SkuUnitMeta } from "@/utils/unit";
 
-const PRESETS: Array<{ label: string; qty: number; unit: string }> = [
+const DEFAULT_UNIT_OPTIONS = ["g", "kg", "ml", "L", "袋", "瓶", "桶", "盒"];
+
+const ALL_PRESETS: Array<{ label: string; qty: number; unit: string }> = [
   { label: "1g", qty: 1, unit: "g" },
   { label: "5g", qty: 5, unit: "g" },
   { label: "10g", qty: 10, unit: "g" },
@@ -65,9 +68,17 @@ const props = withDefaults(
     quantity: number;
     unit: string;
     step?: number;
+    allowZero?: boolean;
+    /** Optional SKU unit metadata to constrain choices to backend-convertible units. */
+    skuMeta?: SkuUnitMeta | null;
+    /** Explicitly lock unit options to `skuMeta` compatible units (auto-enabled when `skuMeta.base_unit` is set). */
+    restrictUnits?: boolean;
   }>(),
   {
     step: 1,
+    allowZero: false,
+    skuMeta: null,
+    restrictUnits: false,
   },
 );
 
@@ -76,7 +87,32 @@ const emit = defineEmits<{
   (e: "update:unit", value: string): void;
 }>();
 
+const isRestricted = computed(() =>
+  Boolean(props.restrictUnits || (props.skuMeta && props.skuMeta.base_unit)),
+);
+
+const unitOptions = computed(() => {
+  if (!isRestricted.value) return DEFAULT_UNIT_OPTIONS;
+  const compatible = getCompatibleUnits(props.skuMeta);
+  const current = (props.unit || "").trim();
+  if (current && !compatible.includes(current)) {
+    return [current, ...compatible];
+  }
+  return compatible;
+});
+
+const filteredPresets = computed(() => {
+  if (!isRestricted.value || !props.skuMeta?.base_unit) return ALL_PRESETS;
+  return ALL_PRESETS.filter(
+    (p) => skuUnitScaleFactor(p.unit, props.skuMeta!.base_unit, props.skuMeta) !== null,
+  );
+});
+
 function onQtyChange(val: number | undefined) {
+  if (props.allowZero && (val === 0 || val === undefined || val === null)) {
+    emit("update:quantity", 0);
+    return;
+  }
   emit("update:quantity", val && val > 0 ? val : 0.0001);
 }
 

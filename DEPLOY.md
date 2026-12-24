@@ -57,7 +57,7 @@ cd /你的路径/xingchenbio
 ./xing_chen_bio_backend/scripts/deploy.sh --no-pull
 ```
 
-脚本会自动完成：构建前后端镜像 → 启动 MySQL 并自动导入 `sql/00_schema_xing_chen_bio.sql`（39 张表） → 标记 Alembic 基线版本 → 启动服务并通过健康检查。
+脚本会自动完成：构建前后端镜像 → 启动 MySQL 并自动导入 `sql/00_schema_xing_chen_bio.sql`（44 张表） → 标记 Alembic 基线版本 → 启动服务并通过健康检查。
 
 随后初始化系统全局字典（首次建库执行一次即可）：
 ```bash
@@ -65,6 +65,11 @@ docker exec -it xingchen-api flask init-dicts
 ```
 
 浏览器访问 `http://<Mac mini IP>:8080` 验证页面正常打开。
+
+> **单租户基线说明（2026-12-22）**：当前 `sql/00_schema_xing_chen_bio.sql` 已按单租户 ORM 重新生成（无 `company_id`，44 张表），Alembic 唯一基线为 `0001_single_tenant`，旧的多租户迁移已移至 `migrations/archive_multitenant/`。
+> - 全新机器 / 空数据卷：按本文档正常启动即可，`deploy.sh` 会自动 `flask db stamp head`。
+> - 若机器上残留旧多租户数据卷（含 `company_id` 列），`deploy.sh` 会主动阻断。未上线可直接重建：`docker compose down -v`（**会清空数据库**）后重新执行部署；需保留数据时先在旧版本运行 `python scripts/migrate_single_tenant.py --apply`。
+> - 修改模型后可用 `python scripts/dump_mysql_schema.py -o sql/00_schema_xing_chen_bio.sql` 重新生成全量建库脚本（仅用于全新初始化，不替代增量迁移）。
 
 ---
 

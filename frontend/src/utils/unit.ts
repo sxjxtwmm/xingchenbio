@@ -149,3 +149,60 @@ export function formatQtyNumber(val: string | number | null | undefined): string
   if (Number.isNaN(num)) return "0";
   return Number(num.toFixed(4)).toString();
 }
+
+const DEFAULT_ALL_UNITS = ["mg", "g", "kg", "t", "ml", "L", "袋", "瓶", "桶", "盒"];
+
+/**
+ * Returns the list of units safely convertible to a SKU's `base_unit` (matching backend rules).
+ */
+export function getCompatibleUnits(meta?: SkuUnitMeta | null): string[] {
+  const base = normalizeUnitLabel(meta?.base_unit);
+  const aux = normalizeUnitLabel(meta?.aux_unit);
+  if (!base) return [...DEFAULT_ALL_UNITS];
+
+  const out: string[] = [];
+  const pushUnique = (u: string) => {
+    const clean = normalizeUnitLabel(u);
+    if (clean && !out.includes(clean)) out.push(clean);
+  };
+
+  pushUnique(base);
+  const lower = base.toLowerCase();
+  if (lower in WEIGHT_TO_G) {
+    ["mg", "g", "kg", "t"].forEach(pushUnique);
+  } else if (lower in VOL_TO_ML) {
+    ["ml", "L"].forEach(pushUnique);
+  }
+  const conv = Number(meta?.unit_conversion ?? 0);
+  if (aux && Number.isFinite(conv) && conv > 0) {
+    pushUnique(aux);
+  }
+  return out;
+}
+
+/**
+ * Validates SKU base_unit / aux_unit / unit_conversion consistency (mirrors backend `validate_sku_unit_config`).
+ * Returns error string if invalid, or empty string if valid.
+ */
+export function validateSkuUnitConfig(meta: SkuUnitMeta): string {
+  const base = (meta.base_unit || "").trim();
+  const aux = (meta.aux_unit || "").trim();
+  const conv = Number(meta.unit_conversion ?? 1);
+  if (!base) return "请填写基本计量单位（如 kg、g、L）";
+  if (aux) {
+    if (!Number.isFinite(conv) || conv <= 0) {
+      return "配置辅助单位时，换算系数必须大于 0";
+    }
+    if (isCrossDimension(aux, base)) {
+      return `辅助单位「${aux}」与基本单位「${base}」属于不同量纲（质量/体积不可互换）`;
+    }
+    if (isSameUnit(aux, base) && Math.abs(conv - 1) > 1e-6) {
+      return `辅助单位与基本单位相同（${base}）时，换算系数必须为 1`;
+    }
+    const mf = metricFactor(aux, base);
+    if (mf !== null && Math.abs(conv - mf) > 1e-6) {
+      return `公制单位「${aux}」与「${base}」固定换算系数应为 ${mf}，请勿填写冲突系数`;
+    }
+  }
+  return "";
+}

@@ -23,7 +23,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
 
@@ -31,48 +31,44 @@ const authStore = useAuthStore();
 const appStore = useAppStore();
 
 const overlayRef = ref<HTMLElement | null>(null);
-const isDark = ref(document.documentElement.classList.contains("dark"));
 const renderKey = ref(0);
-const nowText = ref(formatNow());
+const nowText = ref(formatMinuteNow());
 
-function formatNow(): string {
+function formatMinuteNow(): string {
   const d = new Date();
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
-  const ss = String(d.getSeconds()).padStart(2, "0");
-  return `${y}-${m}-${day} ${hh}:${mm}:${ss}`;
+  return `${y}-${m}-${day} ${hh}:${mm}`;
 }
 
 const employeeDisplay = computed(() => {
   const u = authStore.user;
   if (!u) return "";
   if (u.employee_id) {
-    const emp = appStore.employees.find((e) => e.id === u.employee_id);
+    const emp = appStore.employeeMap.get(u.employee_id);
     if (emp?.name) return `${emp.name} (${u.username})`;
   }
   return u.username;
 });
 
-const companyLabel = computed(() => "山西星尘生物");
-
 const watermarkLines = computed<string[]>(() => [
-  `${companyLabel.value} · ${employeeDisplay.value}`,
+  `山西星尘生物 · ${employeeDisplay.value}`,
   nowText.value,
 ]);
 
 const watermarkFont = computed(() => ({
-  color: isDark.value ? "rgba(255, 255, 255, 0.075)" : "rgba(23, 23, 23, 0.06)",
+  color: appStore.isDark ? "rgba(255, 255, 255, 0.075)" : "rgba(23, 23, 23, 0.06)",
   fontSize: 13,
   fontWeight: 500,
   fontFamily:
     '"PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif',
 }));
 
-let themeObserver: MutationObserver | null = null;
-let tamperObserver: MutationObserver | null = null;
+let bodyChildObserver: MutationObserver | null = null;
+let overlayAttrObserver: MutationObserver | null = null;
 let dateTimer: ReturnType<typeof setInterval> | null = null;
 
 function enforceOverlayStyle(el: HTMLElement) {
@@ -87,44 +83,51 @@ function enforceOverlayStyle(el: HTMLElement) {
   el.style.setProperty("opacity", "1", "important");
 }
 
-onMounted(() => {
-  themeObserver = new MutationObserver(() => {
-    isDark.value = document.documentElement.classList.contains("dark");
+function attachOverlayAttrObserver(el: HTMLElement | null) {
+  overlayAttrObserver?.disconnect();
+  overlayAttrObserver = null;
+  if (!el) return;
+  overlayAttrObserver = new MutationObserver(() => {
+    enforceOverlayStyle(el);
   });
-  themeObserver.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ["class"],
-  });
-
-  // Anti-tamper guard: restore overlay if removed or hidden via DevTools
-  tamperObserver = new MutationObserver((mutations) => {
-    const el = overlayRef.value;
-    for (const m of mutations) {
-      if (m.type === "childList" && el && !document.body.contains(el)) {
-        document.body.appendChild(el);
-        renderKey.value += 1;
-        return;
-      }
-      if (m.type === "attributes" && el && m.target === el) {
-        enforceOverlayStyle(el);
-      }
-    }
-  });
-  tamperObserver.observe(document.body, {
-    childList: true,
-    subtree: true,
+  overlayAttrObserver.observe(el, {
     attributes: true,
     attributeFilter: ["style", "class", "hidden"],
   });
+}
 
+watch(overlayRef, (el) => {
+  attachOverlayAttrObserver(el);
+});
+
+onMounted(() => {
+  // Watch direct children of body ONLY (subtree: false) to avoid firing on every app DOM update
+  bodyChildObserver = new MutationObserver(() => {
+    const el = overlayRef.value;
+    if (el && !document.body.contains(el)) {
+      document.body.appendChild(el);
+      renderKey.value += 1;
+    }
+  });
+  bodyChildObserver.observe(document.body, {
+    childList: true,
+    subtree: false,
+  });
+
+  attachOverlayAttrObserver(overlayRef.value);
+
+  // Minute-level redraw (60s) instead of every second
   dateTimer = setInterval(() => {
-    nowText.value = formatNow();
-  }, 1000);
+    const next = formatMinuteNow();
+    if (next !== nowText.value) {
+      nowText.value = next;
+    }
+  }, 60_000);
 });
 
 onUnmounted(() => {
-  themeObserver?.disconnect();
-  tamperObserver?.disconnect();
+  bodyChildObserver?.disconnect();
+  overlayAttrObserver?.disconnect();
   if (dateTimer) clearInterval(dateTimer);
 });
 </script>

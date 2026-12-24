@@ -213,16 +213,11 @@ const events = ref<CustomerTimelineEvent[]>([]);
 const canWrite = computed(() => authStore.hasPerm("customer:write"));
 const canDeleteFollowUp = computed(() => {
   const u = authStore.user;
-  if (!u) return false;
+  if (!u || !authStore.hasPerm("customer:write")) return false;
   if (u.is_super_admin || u.data_scope === "COMPANY") return true;
-  return (u.roles || []).some((r) => {
-    const low = String(r).toLowerCase();
-    return (
-      ["admin", "manager", "general_manager", "sales_manager"].includes(low) ||
-      String(r).includes("经理") ||
-      String(r).includes("管理员")
-    );
-  });
+  return (u.roles || []).some((r) =>
+    ["admin", "general_manager", "sales_manager"].includes(String(r).trim().toLowerCase()),
+  );
 });
 
 const form = reactive<{
@@ -298,6 +293,8 @@ async function submitFollowUp() {
     form.interested_products = [];
     await loadTimeline();
     emit("updated");
+  } catch {
+    // Error toast handled by interceptor
   } finally {
     submitting.value = false;
   }
@@ -305,10 +302,14 @@ async function submitFollowUp() {
 
 async function removeFollowUp(id: number) {
   if (!(await confirmAction("确认删除该条跟进记录？", "删除跟进记录"))) return;
-  await partnerApi.deleteFollowUp(id);
-  ElMessage.success("已删除");
-  await loadTimeline();
-  emit("updated");
+  try {
+    await partnerApi.deleteFollowUp(id);
+    ElMessage.success("已删除");
+    await loadTimeline();
+    emit("updated");
+  } catch {
+    // Error toast handled by interceptor
+  }
 }
 </script>
 

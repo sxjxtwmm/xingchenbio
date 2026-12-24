@@ -69,7 +69,7 @@
           v-if="keyword || customerTypeFilter !== undefined || ownerShopFilter !== undefined || levelFilter || followStageFilter || followStatusFilter"
           link
           type="info"
-          @click="keyword = ''; customerTypeFilter = undefined; ownerShopFilter = undefined; levelFilter = ''; followStageFilter = ''; followStatusFilter = ''; handleSearch()"
+          @click="resetFilters"
         >
           重置
         </el-button>
@@ -80,7 +80,7 @@
       </div>
     </div>
 
-    <el-table :data="customers" v-loading="loading" stripe size="small" empty-text="暂无客户档案">
+    <ConfigurableTable table-key="customer.list" :data="customers" v-loading="loading" stripe size="small" empty-text="暂无客户档案">
       <el-table-column prop="id" label="ID" width="65" />
       <el-table-column prop="customer_name" label="客户名称" min-width="175" show-overflow-tooltip />
       <el-table-column label="类型 / 公海" width="120">
@@ -117,17 +117,12 @@
       </el-table-column>
       <el-table-column label="关注商品" min-width="220">
         <template #default="{ row }">
-          <template v-if="row.interested_products && row.interested_products.length">
-            <el-popover
-              placement="top-start"
-              trigger="hover"
-              :width="290"
-              :show-after="120"
-            >
+          <template v-if="groupedInterestsByCustomer.get(row.id)?.length">
+            <el-popover placement="top-start" trigger="hover" :width="290" :show-after="120">
               <template #reference>
                 <div class="interest-cell">
                   <span
-                    v-for="grp in groupInterestedProducts(row.interested_products).slice(0, 2)"
+                    v-for="grp in (groupedInterestsByCustomer.get(row.id) || []).slice(0, 2)"
                     :key="grp.name"
                     class="interest-chip"
                   >
@@ -136,21 +131,21 @@
                     <span v-else-if="grp.shortSpec" class="interest-chip-meta">{{ grp.shortSpec }}</span>
                   </span>
                   <span
-                    v-if="groupInterestedProducts(row.interested_products).length > 2"
+                    v-if="(groupedInterestsByCustomer.get(row.id) || []).length > 2"
                     class="interest-more"
                   >
-                    +{{ groupInterestedProducts(row.interested_products).length - 2 }}
+                    +{{ (groupedInterestsByCustomer.get(row.id) || []).length - 2 }}
                   </span>
                 </div>
               </template>
               <div class="interest-pop">
                 <div class="interest-pop-head">
                   <span>关注商品明细</span>
-                  <span class="interest-pop-count">共 {{ row.interested_products.length }} 项</span>
+                  <span class="interest-pop-count">共 {{ row.interested_products?.length || 0 }} 项</span>
                 </div>
                 <div class="interest-pop-list">
                   <div
-                    v-for="grp in groupInterestedProducts(row.interested_products)"
+                    v-for="grp in groupedInterestsByCustomer.get(row.id) || []"
                     :key="grp.name"
                     class="interest-pop-group"
                   >
@@ -228,7 +223,7 @@
         </template>
       </el-table-column>
       <el-table-column prop="order_count" label="成交单数" width="80" align="right" class-name="tabular" />
-      <el-table-column label="操作" width="405" fixed="right">
+      <el-table-column label="操作" width="205" fixed="right">
         <template #default="{ row }">
           <div class="row-actions-inline">
             <el-button link type="primary" size="small" @click="openFollowUp(row)">跟进</el-button>
@@ -257,37 +252,58 @@
               link
               type="warning"
               size="small"
+              :loading="isLocked(`release:${row.id}`)"
               @click="releaseToPool(row)"
             >
               释放公海
             </el-button>
-            <el-button v-perm="'customer:write'" link type="info" size="small" @click="openEditCustomer(row)">编辑</el-button>
-            <el-button link type="info" size="small" @click="openContacts(row)">多联系人</el-button>
-            <el-button link type="info" size="small" @click="openCrossShop(row)">跨店统计</el-button>
-            <el-button v-perm="['report:read', 'finance:read', 'customer:write']" link type="info" size="small" @click="exportStatement(row.id)">对账单</el-button>
-            <span v-if="!isPublicRow(row) || canViewAllCustomers" v-perm="'customer:write'" class="action-sep" aria-hidden="true" />
-            <el-button
-              v-if="!isPublicRow(row) || canViewAllCustomers"
-              v-perm="'customer:write'"
-              link
-              type="danger"
-              size="small"
-              @click="removeCustomer(row.id)"
-            >
-              删除
-            </el-button>
+            <el-dropdown trigger="click" @command="(cmd: string) => handleRowCommand(cmd, row)">
+              <el-button link type="info" size="small" style="margin-left: 4px">
+                更多<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item
+                    v-if="authStore.hasPerm('customer:write') && (!isPublicRow(row) || canViewAllCustomers)"
+                    command="edit"
+                  >
+                    编辑档案
+                  </el-dropdown-item>
+                  <el-dropdown-item command="contacts">多联系人</el-dropdown-item>
+                  <el-dropdown-item v-if="authStore.canViewCrossShopStats" command="crossShop">
+                    跨店消费统计
+                  </el-dropdown-item>
+                  <el-dropdown-item
+                    v-if="authStore.hasAnyPerm(['report:read', 'finance:read', 'customer:write'])"
+                    command="statement"
+                  >
+                    导出客户对账单
+                  </el-dropdown-item>
+                  <el-dropdown-item
+                    v-if="authStore.hasPerm('customer:write') && (!isPublicRow(row) || canViewAllCustomers)"
+                    command="delete"
+                    divided
+                    style="color: var(--el-color-danger)"
+                  >
+                    删除客户
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
         </template>
       </el-table-column>
-    </el-table>
+    </ConfigurableTable>
 
     <div class="page-pagination">
       <el-pagination
         v-model:current-page="page"
-        :page-size="20"
+        v-model:page-size="pageSize"
+        :page-sizes="[20, 50, 100]"
         :total="total"
-        layout="total, prev, pager, next"
+        layout="total, sizes, prev, pager, next"
         @current-change="loadList"
+        @size-change="handleSearch"
       />
     </div>
 
@@ -301,17 +317,23 @@
       <el-form ref="createFormRef" :model="form" :rules="createRules" label-width="110px">
         <el-form-item label="客户类型">
           <el-radio-group v-model="form.customer_type" @change="onCustomerTypeChange">
-            <el-radio :value="1">工厂客户</el-radio>
-            <el-radio :value="2">个人客户</el-radio>
-            <el-radio :value="3">公海客户</el-radio>
+            <el-radio :value="1" :disabled="Boolean(editingCustomerId) && form.is_public_pool === 1 && form.customer_type === 3">
+              工厂客户
+            </el-radio>
+            <el-radio :value="2" :disabled="Boolean(editingCustomerId) && form.is_public_pool === 1 && form.customer_type === 3">
+              个人客户
+            </el-radio>
+            <el-radio :value="3" :disabled="Boolean(editingCustomerId)">公海客户</el-radio>
           </el-radio-group>
+          <div v-if="editingCustomerId" style="font-size: 11px; color: var(--xc-text-muted); margin-top: 2px">
+            公海入池 / 认领请使用列表中的「释放公海」或「认领」按钮，避免归属状态异常
+          </div>
         </el-form-item>
-        <el-form-item v-if="form.customer_type !== 3" label="归属店铺">
+        <el-form-item v-if="form.customer_type !== 3 && form.is_public_pool === 0" label="归属店铺">
           <el-select
             v-model="form.owner_shop_id"
-            placeholder="默认当前账号所属店铺"
-            :clearable="canViewAllCustomers"
-            :value-on-clear="undefined"
+            placeholder="请选择归属店铺"
+            :clearable="false"
             filterable
             style="width: 100%"
           >
@@ -349,15 +371,20 @@
           </el-select>
         </el-form-item>
         <el-form-item label="结算方式">
-          <el-radio-group v-model="form.settlement_type">
-            <el-radio value="PREPAID">现结</el-radio>
-            <el-radio value="MONTHLY">月结（按自然月对账）</el-radio>
-          </el-radio-group>
+          <div>
+            <el-radio-group v-model="form.settlement_type" :disabled="!canEditCredit">
+              <el-radio value="PREPAID">现结</el-radio>
+              <el-radio value="MONTHLY">月结（按自然月对账）</el-radio>
+            </el-radio-group>
+            <div v-if="!canEditCredit" style="font-size: 11px; color: var(--xc-text-muted); margin-top: 2px">
+              仅管理员或财务（finance:write）可开通月结或调整授信额度/结清日
+            </div>
+          </div>
         </el-form-item>
         <template v-if="form.settlement_type === 'MONTHLY'">
           <el-form-item label="次月结清日">
             <div style="display: flex; align-items: center; gap: 8px; width: 100%">
-              <el-input-number v-model="form.monthly_due_day" :min="1" :max="31" style="width: 140px" />
+              <el-input-number v-model="form.monthly_due_day" :min="1" :max="31" :disabled="!canEditCredit" style="width: 140px" />
               <span style="font-size: 12px; color: var(--xc-text-muted)">
                 {{ form.monthly_due_day === 31 ? "填 31 表示次月最后一天（次月底）" : `每月订单于次月 ${form.monthly_due_day} 日前结清` }}
               </span>
@@ -365,7 +392,7 @@
           </el-form-item>
           <el-form-item label="信用额度 (¥)">
             <div style="display: flex; align-items: center; gap: 8px; width: 100%">
-              <el-input-number v-model="form.credit_limit" :min="0" :step="5000" :precision="2" style="width: 180px" />
+              <el-input-number v-model="form.credit_limit" :min="0" :step="5000" :precision="2" :disabled="!canEditCredit" style="width: 180px" />
               <span style="font-size: 12px; color: var(--xc-text-muted)">0 表示不限额；超额或逾期将拦截业务员下单</span>
             </div>
           </el-form-item>
@@ -381,35 +408,53 @@
 
     <!-- Contacts Drawer -->
     <el-drawer v-model="contactDrawer" :title="`多采购联系人 - ${activeCustomer?.customer_name || ''}`" size="540px">
-      <el-form :model="contactForm" inline style="margin-bottom: 14px">
+      <el-form v-if="canEditActiveCustomerContacts" :model="contactForm" inline style="margin-bottom: 14px">
         <el-form-item><el-input v-model="contactForm.contact_name" placeholder="姓名（必填）" style="width: 115px" /></el-form-item>
         <el-form-item><el-input v-model="contactForm.contact_phone" placeholder="手机" style="width: 130px" /></el-form-item>
         <el-form-item><el-input v-model="contactForm.position" placeholder="职位" style="width: 110px" /></el-form-item>
         <el-form-item><el-button type="primary" :loading="savingContact" @click="addContact">添加</el-button></el-form-item>
       </el-form>
-      <el-table :data="contacts" size="small" stripe empty-text="暂无联系人">
+      <el-table :data="contacts" v-loading="loadingContacts" size="small" border stripe empty-text="暂无联系人">
         <el-table-column prop="contact_name" label="姓名" width="100" />
         <el-table-column prop="contact_phone" label="电话" width="130" />
         <el-table-column prop="position" label="职位" />
-        <el-table-column label="操作" width="75">
+        <el-table-column v-if="canEditActiveCustomerContacts" label="操作" width="75" fixed="right">
           <template #default="{ row }">
-            <el-button link type="danger" size="small" @click="deleteContact(row.id)">删除</el-button>
+            <el-button
+              link
+              type="danger"
+              size="small"
+              :loading="isLocked(`del-contact:${row.id}`)"
+              @click="deleteContact(row.id)"
+            >
+              删除
+            </el-button>
           </template>
         </el-table-column>
       </el-table>
     </el-drawer>
 
     <!-- Cross-Shop Matrix Dialog -->
-    <el-dialog v-model="crossShopDialog" :title="`跨店消费统计 - ${crossShopData?.customer_name || ''}`" width="640px">
-      <el-table :data="crossShopData?.shops || []" size="small" stripe empty-text="暂无跨店消费记录">
-        <el-table-column prop="shop_name" label="店铺名称" min-width="150" />
+    <el-dialog v-model="crossShopDialog" :title="`跨店消费统计 - ${crossShopCustomerName}`" width="720px">
+      <el-table
+        :data="crossShopData?.shops || []"
+        v-loading="loadingCrossShop"
+        size="small"
+        border
+        stripe
+        empty-text="暂无跨店消费记录"
+      >
+        <el-table-column prop="shop_name" label="店铺名称" min-width="150" show-overflow-tooltip />
         <el-table-column prop="platform" label="平台" width="90" />
-        <el-table-column prop="order_count" label="订单数" width="80" align="right" />
-        <el-table-column label="实付总额" align="right">
+        <el-table-column prop="order_count" label="订单数" width="80" align="right" class-name="tabular" />
+        <el-table-column label="实付总额" width="120" align="right" class-name="tabular">
           <template #default="{ row }">{{ formatMoney(row.gross_amount) }}</template>
         </el-table-column>
-        <el-table-column label="净消费额" align="right">
-          <template #default="{ row }">{{ formatMoney(row.net_amount) }}</template>
+        <el-table-column label="退款总额" width="120" align="right" class-name="tabular">
+          <template #default="{ row }">{{ formatMoney(row.refund_amount) }}</template>
+        </el-table-column>
+        <el-table-column label="净消费额" width="120" align="right" class-name="tabular">
+          <template #default="{ row }"><strong>{{ formatMoney(row.net_amount) }}</strong></template>
         </el-table-column>
       </el-table>
     </el-dialog>
@@ -428,7 +473,11 @@
           <el-select
             v-model="mergeForm.target_id"
             filterable
-            placeholder="搜索选择要保留的主客户"
+            remote
+            reserve-keyword
+            :remote-method="debouncedSearchMerge"
+            :loading="searchingMerge"
+            placeholder="输入名称 / 手机号远程搜索主客户"
             style="width: 100%"
             @change="onMergeTargetChange"
           >
@@ -445,7 +494,11 @@
             v-model="mergeForm.source_ids"
             multiple
             filterable
-            placeholder="搜索并多选要被合并掉的重复客户"
+            remote
+            reserve-keyword
+            :remote-method="debouncedSearchMerge"
+            :loading="searchingMerge"
+            placeholder="输入名称 / 手机号远程搜索待合并客户"
             style="width: 100%"
           >
             <el-option
@@ -497,6 +550,26 @@
       </template>
     </el-dialog>
 
+    <!-- Export Statement Period Dialog -->
+    <el-dialog v-model="statementDialog" :title="`导出客户对账单 - ${statementCustomer?.customer_name || ''}`" width="420px">
+      <el-form label-width="92px">
+        <el-form-item label="对账月份">
+          <el-date-picker
+            v-model="statementPeriod"
+            type="month"
+            value-format="YYYY-MM"
+            clearable
+            placeholder="留空导出全部历史对账单"
+            style="width: 100%"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="statementDialog = false">取消</el-button>
+        <el-button type="primary" :loading="exportingStatement" @click="submitExportStatement">导出 Excel</el-button>
+      </template>
+    </el-dialog>
+
     <CustomerFollowUpDrawer
       v-model="followUpDrawer"
       :customer-id="followUpCustomerId"
@@ -507,12 +580,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import ConfigurableTable from "@/components/ConfigurableTable.vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, type FormInstance, type FormRules } from "element-plus";
 import CustomerFollowUpDrawer from "@/components/CustomerFollowUpDrawer.vue";
 import InterestedProductPicker from "@/components/InterestedProductPicker.vue";
-import { partnerApi } from "@/api/partner";
+import { partnerApi, type CustomerWritePayload } from "@/api/partner";
 import { reportApi } from "@/api/report";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
@@ -523,12 +597,21 @@ import {
   formatDateTime,
   formatMoney,
   groupInterestedProducts,
+  type InterestedProductGroup,
 } from "@/utils/format";
 import { confirmAction } from "@/utils/confirm";
+import { isAbortError, useDebouncedFn, useLatestAsync } from "@/composables/useLatestAsync";
+import { useActionLock } from "@/composables/useActionLock";
 
 const route = useRoute();
 const appStore = useAppStore();
 const authStore = useAuthStore();
+const { run: runListLatest } = useLatestAsync();
+const { run: runMergeLatest } = useLatestAsync();
+const { run: runContactsLatest } = useLatestAsync();
+const { run: runCrossShopLatest } = useLatestAsync();
+const { isBusy: isLocked, runLocked: withLock } = useActionLock();
+
 const loading = ref(false);
 const poolScope = ref<"ALL" | "PRIVATE" | "PUBLIC">("ALL");
 const keyword = ref("");
@@ -538,8 +621,19 @@ const levelFilter = ref("");
 const followStageFilter = ref("");
 const followStatusFilter = ref("");
 const page = ref(1);
+const pageSize = ref(20);
 const total = ref(0);
 const customers = ref<Customer[]>([]);
+
+const groupedInterestsByCustomer = computed(() => {
+  const map = new Map<number, InterestedProductGroup[]>();
+  for (const row of customers.value) {
+    if (row.interested_products?.length) {
+      map.set(row.id, groupInterestedProducts(row.interested_products));
+    }
+  }
+  return map;
+});
 
 const followUpDrawer = ref(false);
 const followUpCustomerId = ref<number | null>(null);
@@ -551,18 +645,16 @@ function openFollowUp(row: Customer) {
   followUpDrawer.value = true;
 }
 
-const canViewAllCustomers = computed(() => {
-  const u = authStore.user;
-  if (!u) return false;
-  if (u.is_super_admin || u.data_scope === "COMPANY") return true;
-  return (u.roles || []).some((r) => {
-    const low = String(r).toLowerCase();
-    return (
-      ["admin", "manager", "general_manager", "sales_manager"].includes(low) ||
-      String(r).includes("经理") ||
-      String(r).includes("管理员")
-    );
-  });
+const canViewAllCustomers = computed(() => authStore.canManageAllCustomers);
+
+const canEditCredit = computed(
+  () => authStore.isSuperAdmin || authStore.hasPerm("finance:write"),
+);
+
+const canEditActiveCustomerContacts = computed(() => {
+  if (!authStore.hasPerm("customer:write")) return false;
+  if (!activeCustomer.value) return false;
+  return !isPublicRow(activeCustomer.value) || canViewAllCustomers.value;
 });
 
 const defaultUserShopId = computed<number | undefined>(() => {
@@ -571,14 +663,14 @@ const defaultUserShopId = computed<number | undefined>(() => {
 });
 
 const availableShopsForAssign = computed(() => {
-  if (canViewAllCustomers.value) return appStore.shops;
+  if (canViewAllCustomers.value) return appStore.activeShops;
   const ids = new Set(authStore.user?.shop_ids || []);
   if (!ids.size) return [];
-  return appStore.shops.filter((s) => ids.has(s.id));
+  return appStore.activeShops.filter((s) => ids.has(s.id));
 });
 
 const canClaimCustomers = computed(() => {
-  if (canViewAllCustomers.value) return appStore.shops.length > 0;
+  if (canViewAllCustomers.value) return appStore.activeShops.length > 0;
   return (authStore.user?.shop_ids || []).length > 0;
 });
 
@@ -592,6 +684,7 @@ const editingCustomerId = ref<number | null>(null);
 const createFormRef = ref<FormInstance>();
 const form = reactive({
   customer_type: 1,
+  is_public_pool: 0,
   owner_shop_id: undefined as number | undefined,
   interested_products: [] as string[],
   customer_name: "",
@@ -599,7 +692,7 @@ const form = reactive({
   credit_code: "",
   contact_person: "",
   phone: "",
-  level: "NORMAL",
+  level: "NORMAL" as "NORMAL" | "VIP" | "SVIP",
   settlement_type: "PREPAID" as "PREPAID" | "MONTHLY",
   monthly_due_day: 15,
   credit_limit: 0,
@@ -607,10 +700,15 @@ const form = reactive({
 
 function onCustomerTypeChange() {
   createFormRef.value?.clearValidate();
+  if (editingCustomerId.value) return;
   if (form.customer_type === 3) {
+    form.is_public_pool = 1;
     form.owner_shop_id = undefined;
-  } else if (!form.owner_shop_id && defaultUserShopId.value) {
-    form.owner_shop_id = defaultUserShopId.value;
+  } else {
+    form.is_public_pool = 0;
+    if (!form.owner_shop_id && defaultUserShopId.value) {
+      form.owner_shop_id = defaultUserShopId.value;
+    }
   }
 }
 
@@ -641,16 +739,20 @@ const createRules = computed<FormRules>(() => {
 });
 
 const contactDrawer = ref(false);
+const loadingContacts = ref(false);
 const savingContact = ref(false);
 const activeCustomer = ref<Customer | null>(null);
 const contacts = ref<CompanyContact[]>([]);
 const contactForm = reactive({ contact_name: "", contact_phone: "", position: "" });
 
 const crossShopDialog = ref(false);
+const loadingCrossShop = ref(false);
+const crossShopCustomerName = ref("");
 const crossShopData = ref<CrossShopStat | null>(null);
 
 const mergeDialog = ref(false);
 const merging = ref(false);
+const searchingMerge = ref(false);
 const mergeCustomerOptions = ref<Customer[]>([]);
 const mergeForm = reactive({
   target_id: undefined as number | undefined,
@@ -660,22 +762,38 @@ const mergeSourceOptions = computed(() =>
   mergeCustomerOptions.value.filter((c) => c.id !== mergeForm.target_id),
 );
 
+const statementDialog = ref(false);
+const exportingStatement = ref(false);
+const statementCustomer = ref<Customer | null>(null);
+const statementPeriod = ref("");
+
 async function loadList() {
   loading.value = true;
   try {
-    const res = await partnerApi.listCustomers({
-      page: page.value,
-      page_size: 20,
-      pool_scope: poolScope.value === "ALL" ? undefined : poolScope.value,
-      customer_type: customerTypeFilter.value || undefined,
-      owner_shop_id: ownerShopFilter.value || undefined,
-      keyword: keyword.value.trim() || undefined,
-      level: levelFilter.value || undefined,
-      follow_stage: followStageFilter.value || undefined,
-      follow_status: followStatusFilter.value || undefined,
-    });
-    customers.value = res.items;
-    total.value = res.pagination.total;
+    const res = await runListLatest((signal) =>
+      partnerApi.listCustomers(
+        {
+          page: page.value,
+          page_size: pageSize.value,
+          pool_scope: poolScope.value === "ALL" ? undefined : poolScope.value,
+          customer_type: customerTypeFilter.value || undefined,
+          owner_shop_id: ownerShopFilter.value || undefined,
+          keyword: keyword.value.trim() || undefined,
+          level: levelFilter.value || undefined,
+          follow_stage: followStageFilter.value || undefined,
+          follow_status: followStatusFilter.value || undefined,
+        },
+        { signal },
+      ),
+    );
+    if (res.latest && res.data) {
+      customers.value = res.data.items;
+      total.value = res.data.pagination.total;
+    }
+  } catch (err) {
+    if (!isAbortError(err)) {
+      // Error toast handled by interceptor
+    }
   } finally {
     loading.value = false;
   }
@@ -686,19 +804,38 @@ function handleSearch() {
   loadList();
 }
 
+function resetFilters() {
+  keyword.value = "";
+  customerTypeFilter.value = undefined;
+  ownerShopFilter.value = undefined;
+  levelFilter.value = "";
+  followStageFilter.value = "";
+  followStatusFilter.value = "";
+  handleSearch();
+}
+
+function handleRowCommand(cmd: string, row: Customer) {
+  if (cmd === "edit") openEditCustomer(row);
+  else if (cmd === "contacts") openContacts(row);
+  else if (cmd === "crossShop") openCrossShop(row);
+  else if (cmd === "statement") openExportStatement(row);
+  else if (cmd === "delete") removeCustomer(row.id);
+}
+
 function openCreateCustomer() {
   editingCustomerId.value = null;
   Object.assign(form, {
     customer_type: 1,
-    owner_shop_id: defaultUserShopId.value,
+    is_public_pool: 0,
+    owner_shop_id: defaultUserShopId.value ?? availableShopsForAssign.value[0]?.id,
     interested_products: [],
     customer_name: "",
     license_name: "",
     credit_code: "",
     contact_person: "",
     phone: "",
-    level: "NORMAL",
-    settlement_type: "PREPAID",
+    level: "NORMAL" as const,
+    settlement_type: "PREPAID" as const,
     monthly_due_day: 15,
     credit_limit: 0,
   });
@@ -709,6 +846,7 @@ function openEditCustomer(row: Customer) {
   editingCustomerId.value = row.id;
   Object.assign(form, {
     customer_type: row.customer_type || 1,
+    is_public_pool: isPublicRow(row) ? 1 : 0,
     owner_shop_id: row.owner_shop_id ?? undefined,
     interested_products: Array.isArray(row.interested_products) ? [...row.interested_products] : [],
     customer_name: row.customer_name || "",
@@ -716,8 +854,8 @@ function openEditCustomer(row: Customer) {
     credit_code: row.credit_code || "",
     contact_person: row.contact_person || "",
     phone: row.phone || "",
-    level: row.level || "NORMAL",
-    settlement_type: row.settlement_type || "PREPAID",
+    level: (row.level || "NORMAL") as "NORMAL" | "VIP" | "SVIP",
+    settlement_type: (row.settlement_type || "PREPAID") as "PREPAID" | "MONTHLY",
     monthly_due_day: row.monthly_due_day || 15,
     credit_limit: Number(row.credit_limit || 0),
   });
@@ -728,20 +866,35 @@ async function submitCreate() {
   const valid = await createFormRef.value?.validate().catch(() => false);
   if (!valid) return;
 
+  const isPublic = form.customer_type === 3 || (Boolean(editingCustomerId.value) && form.is_public_pool === 1);
+  if (!isPublic && !form.owner_shop_id && availableShopsForAssign.value.length > 0 && !editingCustomerId.value) {
+    ElMessage.warning("请选择归属店铺");
+    return;
+  }
+
   creating.value = true;
   try {
-    const isPublic = form.customer_type === 3;
-    const payload: Record<string, unknown> = {
-      ...form,
+    const payload: CustomerWritePayload = {
+      customer_type: form.customer_type,
       is_public_pool: isPublic ? 1 : 0,
-      owner_shop_id: isPublic ? (editingCustomerId.value ? 0 : undefined) : form.owner_shop_id || (editingCustomerId.value ? 0 : undefined),
+      owner_shop_id: isPublic
+        ? editingCustomerId.value
+          ? 0
+          : undefined
+        : form.owner_shop_id,
       interested_products: form.interested_products,
       customer_name: form.customer_name.trim(),
       license_name: form.license_name.trim(),
       credit_code: form.credit_code.trim(),
       contact_person: form.contact_person.trim(),
       phone: form.phone.trim(),
+      level: form.level,
     };
+    if (canEditCredit.value) {
+      payload.settlement_type = form.settlement_type;
+      payload.monthly_due_day = form.monthly_due_day;
+      payload.credit_limit = form.credit_limit;
+    }
     if (editingCustomerId.value) {
       await partnerApi.updateCustomer(editingCustomerId.value, payload);
       ElMessage.success("客户档案已更新");
@@ -751,9 +904,9 @@ async function submitCreate() {
     }
     createDialog.value = false;
     await loadList();
-    appStore.loadBaseOptions().catch(() => {});
+    appStore.refreshCustomers().catch(() => {});
   } catch {
-    // 统一错误提示已由 axios 响应拦截器弹出
+    // Error toast handled by interceptor
   } finally {
     creating.value = false;
   }
@@ -768,14 +921,16 @@ async function releaseToPool(row: Customer) {
   ) {
     return;
   }
-  try {
-    await partnerApi.releaseCustomer(row.id);
-    ElMessage.success("客户已释放至公海");
-    await loadList();
-    appStore.loadBaseOptions().catch(() => {});
-  } catch {
-    // 统一错误提示已由 axios 响应拦截器弹出
-  }
+  await withLock(`release:${row.id}`, async () => {
+    try {
+      await partnerApi.releaseCustomer(row.id);
+      ElMessage.success("客户已释放至公海");
+      await loadList();
+      appStore.refreshCustomers().catch(() => {});
+    } catch {
+      // Error toast handled by interceptor
+    }
+  });
 }
 
 function openClaimDialog(row: Customer) {
@@ -784,7 +939,9 @@ function openClaimDialog(row: Customer) {
     return;
   }
   claimingCustomer.value = row;
-  claimForm.shop_id = defaultUserShopId.value ?? (availableShopsForAssign.value.length === 1 ? availableShopsForAssign.value[0].id : undefined);
+  claimForm.shop_id =
+    defaultUserShopId.value ??
+    (availableShopsForAssign.value.length === 1 ? availableShopsForAssign.value[0].id : undefined);
   claimForm.customer_type = row.customer_type === 1 ? 1 : 2;
   claimDialog.value = true;
 }
@@ -804,9 +961,9 @@ async function submitClaim() {
     claimDialog.value = false;
     ElMessage.success("已认领到归属店铺");
     await loadList();
-    appStore.loadBaseOptions().catch(() => {});
+    appStore.refreshCustomers().catch(() => {});
   } catch {
-    // 统一错误提示已由 axios 响应拦截器弹出
+    // Error toast handled by interceptor
   } finally {
     claiming.value = false;
   }
@@ -814,21 +971,34 @@ async function submitClaim() {
 
 async function removeCustomer(id: number) {
   if (!(await confirmAction("确认删除该客户档案？", "删除客户"))) return;
-  try {
-    await partnerApi.deleteCustomer(id);
-    ElMessage.success("已删除");
-    await loadList();
-    appStore.loadBaseOptions().catch(() => {});
-  } catch {
-    // 统一错误提示已由 axios 响应拦截器弹出
-  }
+  await withLock(`del:${id}`, async () => {
+    try {
+      await partnerApi.deleteCustomer(id);
+      ElMessage.success("已删除");
+      await loadList();
+      appStore.refreshCustomers().catch(() => {});
+    } catch {
+      // Error toast handled by interceptor
+    }
+  });
 }
 
 async function openContacts(row: Customer) {
   activeCustomer.value = row;
+  contacts.value = [];
   Object.assign(contactForm, { contact_name: "", contact_phone: "", position: "" });
   contactDrawer.value = true;
-  contacts.value = await partnerApi.listCustomerContacts(row.id);
+  loadingContacts.value = true;
+  try {
+    const res = await runContactsLatest((signal) =>
+      partnerApi.listCustomerContacts(row.id, { signal }),
+    );
+    if (res.latest && res.data) contacts.value = res.data;
+  } catch (err) {
+    if (!isAbortError(err)) contacts.value = [];
+  } finally {
+    loadingContacts.value = false;
+  }
 }
 
 async function addContact() {
@@ -847,6 +1017,8 @@ async function addContact() {
     Object.assign(contactForm, { contact_name: "", contact_phone: "", position: "" });
     contacts.value = await partnerApi.listCustomerContacts(activeCustomer.value.id);
     ElMessage.success("联系人已添加");
+  } catch {
+    // Error toast handled by interceptor
   } finally {
     savingContact.value = false;
   }
@@ -854,30 +1026,101 @@ async function addContact() {
 
 async function deleteContact(contactId: number) {
   if (!(await confirmAction("确认删除该联系人？", "删除联系人"))) return;
-  await partnerApi.deleteContact(contactId);
-  ElMessage.success("联系人已删除");
-  if (activeCustomer.value) contacts.value = await partnerApi.listCustomerContacts(activeCustomer.value.id);
+  await withLock(`del-contact:${contactId}`, async () => {
+    try {
+      await partnerApi.deleteContact(contactId);
+      ElMessage.success("联系人已删除");
+      if (activeCustomer.value) {
+        contacts.value = await partnerApi.listCustomerContacts(activeCustomer.value.id);
+      }
+    } catch {
+      // Error toast handled by interceptor
+    }
+  });
 }
 
 async function openCrossShop(row: Customer) {
-  crossShopData.value = await partnerApi.getCrossShopStats(row.id);
+  crossShopCustomerName.value = row.customer_name;
+  crossShopData.value = null;
   crossShopDialog.value = true;
+  loadingCrossShop.value = true;
+  try {
+    const res = await runCrossShopLatest((signal) =>
+      partnerApi.getCrossShopStats(row.id, false, { signal }),
+    );
+    if (res.latest && res.data) crossShopData.value = res.data;
+  } catch (err) {
+    if (!isAbortError(err)) {
+      crossShopDialog.value = false;
+    }
+  } finally {
+    loadingCrossShop.value = false;
+  }
 }
 
-async function exportStatement(customerId: number) {
-  await reportApi.exportCustomerStatement(customerId);
+function openExportStatement(row: Customer) {
+  statementCustomer.value = row;
+  statementPeriod.value = "";
+  statementDialog.value = true;
 }
+
+async function submitExportStatement() {
+  if (!statementCustomer.value) return;
+  exportingStatement.value = true;
+  try {
+    await reportApi.exportCustomerStatement(
+      statementCustomer.value.id,
+      statementPeriod.value || undefined,
+    );
+    statementDialog.value = false;
+  } catch {
+    // Error toast handled by interceptor
+  } finally {
+    exportingStatement.value = false;
+  }
+}
+
+async function searchMergeCustomers(kw = "") {
+  searchingMerge.value = true;
+  try {
+    const res = await runMergeLatest((signal) =>
+      partnerApi.listCustomers(
+        {
+          page: 1,
+          page_size: 50,
+          keyword: kw.trim() || undefined,
+        },
+        { signal, silent: true },
+      ),
+    );
+    if (!res.latest || !res.data) return;
+    const selectedIds = new Set<number>([
+      ...(mergeForm.target_id ? [mergeForm.target_id] : []),
+      ...mergeForm.source_ids,
+    ]);
+    const preserved = mergeCustomerOptions.value.filter((c) => selectedIds.has(c.id));
+    const mergedMap = new Map<number, Customer>();
+    for (const c of [...preserved, ...res.data.items]) {
+      mergedMap.set(c.id, c);
+    }
+    mergeCustomerOptions.value = Array.from(mergedMap.values());
+  } catch {
+    // ignore
+  } finally {
+    searchingMerge.value = false;
+  }
+}
+
+const { trigger: debouncedSearchMerge } = useDebouncedFn((kw: string) => {
+  void searchMergeCustomers(kw);
+}, 250);
 
 async function openMergeDialog() {
-  try {
-    const res = await partnerApi.listCustomers({ page: 1, page_size: 100 });
-    mergeCustomerOptions.value = res.items;
-  } catch {
-    mergeCustomerOptions.value = customers.value;
-  }
   mergeForm.target_id = undefined;
   mergeForm.source_ids = [];
+  mergeCustomerOptions.value = [];
   mergeDialog.value = true;
+  await searchMergeCustomers("");
 }
 
 function onMergeTargetChange(targetId: number) {
@@ -916,7 +1159,9 @@ async function submitMerge() {
     mergeDialog.value = false;
     ElMessage.success("客户合并完成");
     await loadList();
-    appStore.loadBaseOptions().catch(() => {});
+    appStore.refreshCustomers().catch(() => {});
+  } catch {
+    // Error toast handled by interceptor
   } finally {
     merging.value = false;
   }
@@ -929,10 +1174,15 @@ function onPoolScopeChange() {
   handleSearch();
 }
 
-onMounted(() => {
+function applyRouteQuery() {
   if (!canViewAllCustomers.value) {
     poolScope.value = "PRIVATE";
+  } else {
+    poolScope.value = "ALL";
   }
+  ownerShopFilter.value = undefined;
+  followStatusFilter.value = "";
+
   if (
     typeof route.query.pool_scope === "string" &&
     ["ALL", "PRIVATE", "PUBLIC"].includes(route.query.pool_scope)
@@ -948,6 +1198,18 @@ onMounted(() => {
   if (typeof route.query.follow_status === "string" && route.query.follow_status) {
     followStatusFilter.value = route.query.follow_status;
   }
+}
+
+watch(
+  () => [route.query.pool_scope, route.query.owner_shop_id, route.query.follow_status],
+  () => {
+    applyRouteQuery();
+    handleSearch();
+  },
+);
+
+onMounted(() => {
+  applyRouteQuery();
   if (!appStore.shops.length || !appStore.skus.length) {
     appStore.loadBaseOptions().catch(() => {});
   }

@@ -1,0 +1,10 @@
+# Build artifacts & local dev files
+node_modules/
+dist/
+dev-server.log
+.env
+.env.*
+!.env.example
+.git/
+.DS_Store
+*.tsbuildinfo
