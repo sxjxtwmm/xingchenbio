@@ -72,6 +72,7 @@ class InventoryRefType(StrEnum):
     RETURN = "RETURN"
     SAMPLE = "SAMPLE"
     SCRAP = "SCRAP"
+    QUALITY_HOLD = "QUALITY_HOLD"  # 质检/待复核批次锁定冻结（非订单预占）
     PURCHASE_RETURN = "PURCHASE_RETURN"  # 退供应商出库
     TRANSFER = "TRANSFER"  # 调拨入库
     PRODUCTION = "PRODUCTION"  # 生产投料回库

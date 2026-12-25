@@ -913,12 +913,18 @@ class InventoryService:
         *,
         batch_id: int,
         qty: Decimal,
-        ref_type: str = InventoryRefType.ORDER.value,
+        ref_type: str = InventoryRefType.QUALITY_HOLD.value,
         ref_id: int | None = None,
         operator_id: int | None = None,
         remark: str = "",
         commit: bool = True,
     ) -> dict[str, Any]:
+        if Decimal(qty) <= Decimal("0"):
+            raise BusinessError("锁定数量必须大于 0")
+        norm_ref = (ref_type or "").strip().upper() or InventoryRefType.QUALITY_HOLD.value
+        if norm_ref == InventoryRefType.ORDER.value:
+            raise BusinessError("批次锁定仅用于质检/待复核冻结，不可用于销售订单预占")
+        ref_type = norm_ref
         if db.engine.dialect.name == "sqlite":
             db.session.execute(
                 update(InventoryBatch)
@@ -980,12 +986,18 @@ class InventoryService:
         *,
         batch_id: int,
         qty: Decimal,
-        ref_type: str = InventoryRefType.ORDER.value,
+        ref_type: str = InventoryRefType.QUALITY_HOLD.value,
         ref_id: int | None = None,
         operator_id: int | None = None,
         remark: str = "",
         commit: bool = True,
     ) -> dict[str, Any]:
+        if Decimal(qty) <= Decimal("0"):
+            raise BusinessError("解锁数量必须大于 0")
+        norm_ref = (ref_type or "").strip().upper() or InventoryRefType.QUALITY_HOLD.value
+        if norm_ref == InventoryRefType.ORDER.value:
+            raise BusinessError("批次解锁仅用于质检/待复核冻结解除，不可关联销售订单预占")
+        ref_type = norm_ref
         if db.engine.dialect.name == "sqlite":
             db.session.execute(
                 update(InventoryBatch)

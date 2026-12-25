@@ -89,6 +89,11 @@ class InventoryLog(BaseModel, CreatedOnlyMixin):
             "sku_id",
             "created_at",
         ),
+        CheckConstraint(
+            "before_qty >= 0 AND after_qty >= 0 "
+            "AND ABS(after_qty - (before_qty + change_qty)) < 0.00005",
+            name="chk_inv_log_qty",
+        ),
     )
 
     warehouse_id: Mapped[int] = mapped_column(UBigInt, nullable=False, default=0)

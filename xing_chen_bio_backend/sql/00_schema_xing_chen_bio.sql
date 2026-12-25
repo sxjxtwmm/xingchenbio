@@ -4,7 +4,7 @@
 --
 -- 本文件由 scripts/dump_mysql_schema.py 依据 app/models 当前 ORM 自动生成，
 -- 请勿手工修改；表/字段含义以模型定义与 docstring 为准。
--- 生成时间：2026-12-23 21:57:51
+-- 生成时间：2026-12-24 19:36:45
 --
 -- 软删除约定：deleted_at NOT NULL DEFAULT '1970-01-01 00:00:00'
 -- （deleted_at = 哨兵时间表示未删除）。
@@ -242,7 +242,8 @@ CREATE TABLE delivery_note (
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00', 
 	PRIMARY KEY (id), 
-	CONSTRAINT uk_dn_company_no UNIQUE (delivery_no, deleted_at)
+	CONSTRAINT uk_dn_company_no UNIQUE (delivery_no, deleted_at), 
+	CONSTRAINT chk_dn_type_wh CHECK (delivery_type IN ('SELF', 'DROP_SHIP') AND (delivery_type != 'DROP_SHIP' OR warehouse_id = 0) AND (delivery_type != 'SELF' OR warehouse_id > 0))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE INDEX idx_dn_company_order ON delivery_note (order_id);
 CREATE INDEX idx_dn_company_supplier_status ON delivery_note (supplier_id, status);
@@ -359,7 +360,8 @@ CREATE TABLE inventory_log (
 	remark VARCHAR(255), 
 	id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
-	PRIMARY KEY (id)
+	PRIMARY KEY (id), 
+	CONSTRAINT chk_inv_log_qty CHECK (before_qty >= 0 AND after_qty >= 0 AND ABS(after_qty - (before_qty + change_qty)) < 0.00005)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE INDEX idx_log_company_batch ON inventory_log (batch_id);
 CREATE INDEX idx_log_company_ref ON inventory_log (ref_type, ref_id);
@@ -413,7 +415,8 @@ CREATE TABLE monthly_statement (
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00', 
 	PRIMARY KEY (id), 
-	CONSTRAINT uk_ms_company_no UNIQUE (statement_no, deleted_at)
+	CONSTRAINT uk_ms_company_no UNIQUE (statement_no, deleted_at), 
+	CONSTRAINT chk_ms_amounts_nonneg CHECK (total_amount >= 0 AND refund_amount >= 0 AND receivable_amount >= 0 AND paid_amount >= 0 AND unpaid_amount >= 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE INDEX idx_ms_company_customer_period ON monthly_statement (customer_id, period);
 CREATE INDEX idx_ms_company_status_due ON monthly_statement (status, due_date);
@@ -479,7 +482,11 @@ CREATE TABLE order_item (
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00', 
-	PRIMARY KEY (id)
+	PRIMARY KEY (id), 
+	CONSTRAINT chk_oi_line_type CHECK (line_type IN ('NORMAL', 'GIFT', 'SAMPLE', 'COMP')), 
+	CONSTRAINT chk_oi_qty_pos CHECK (quantity > 0), 
+	CONSTRAINT chk_oi_cost_nonneg CHECK (cost_price_snapshot >= 0), 
+	CONSTRAINT chk_oi_free_line_zero_price CHECK (line_type = 'NORMAL' OR (unit_price = 0 AND total_price = 0))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE INDEX idx_oi_company_order ON order_item (order_id);
 CREATE INDEX idx_oi_company_sku ON order_item (sku_id);
@@ -518,7 +525,8 @@ CREATE TABLE order_payment (
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id), 
 	CONSTRAINT uk_pay_company_no UNIQUE (pay_no), 
-	CONSTRAINT uk_pay_company_third UNIQUE (third_party_no)
+	CONSTRAINT uk_pay_company_third UNIQUE (third_party_no), 
+	CONSTRAINT chk_pay_amount_pos CHECK (pay_amount > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE INDEX idx_op_order_status ON order_payment (order_id, status);
 CREATE INDEX idx_pay_company_order ON order_payment (order_id);
@@ -692,7 +700,8 @@ CREATE TABLE refund (
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id), 
 	CONSTRAINT uk_refund_company_no UNIQUE (refund_no), 
-	CONSTRAINT uk_refund_company_third UNIQUE (third_party_no)
+	CONSTRAINT uk_refund_company_third UNIQUE (third_party_no), 
+	CONSTRAINT chk_refund_amount_pos CHECK (refund_amount > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE INDEX idx_refund_company_order ON refund (order_id);
 CREATE INDEX idx_refund_company_return ON refund (return_id);
@@ -716,7 +725,8 @@ CREATE TABLE sales_return_disposition (
 	operator_id BIGINT UNSIGNED, 
 	id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
-	PRIMARY KEY (id)
+	PRIMARY KEY (id), 
+	CONSTRAINT chk_srd_invariants CHECK (order_qty > 0 AND stock_qty >= 0 AND quality_status IN (1, 2, 3, 4))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE INDEX idx_srd_batch ON sales_return_disposition (batch_id);
 CREATE INDEX idx_srd_oi_quality ON sales_return_disposition (order_item_id, quality_status);
@@ -736,7 +746,8 @@ CREATE TABLE sales_return_item (
 	id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
-	PRIMARY KEY (id)
+	PRIMARY KEY (id), 
+	CONSTRAINT chk_sri_invariants CHECK (return_qty > 0 AND (actual_qty IS NULL OR actual_qty >= 0) AND return_type IN (1, 2) AND quality_status IN (1, 2, 3, 4) AND (return_type != 2 OR actual_qty IS NULL OR actual_qty = 0))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE INDEX idx_sri_company_batch ON sales_return_item (batch_id);
 CREATE INDEX idx_sri_company_item ON sales_return_item (order_item_id);

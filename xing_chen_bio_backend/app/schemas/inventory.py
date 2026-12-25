@@ -97,9 +97,17 @@ class FefoDeductSchema(AppSchema):
 class BatchLockSchema(AppSchema):
     batch_id: int
     qty: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
-    ref_type: str = InventoryRefType.ORDER.value
+    ref_type: str = InventoryRefType.QUALITY_HOLD.value
     ref_id: int | None = None
     remark: str = ""
+
+    @field_validator("ref_type")
+    @classmethod
+    def _reject_order_reservation(cls, value: str) -> str:
+        cleaned = (value or "").strip().upper() or InventoryRefType.QUALITY_HOLD.value
+        if cleaned == InventoryRefType.ORDER.value:
+            raise ValueError("批次锁定仅用于质检/待复核冻结，不可用于销售订单预占")
+        return cleaned
 
 
 class BatchScrapSchema(AppSchema):

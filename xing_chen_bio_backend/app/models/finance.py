@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Date, DateTime, Index, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, Date, DateTime, Index, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from app.core.constants import RefundKind, RefundStatus, StatementStatus
@@ -29,6 +29,7 @@ class OrderPayment(BaseModel, TimestampMixin):
         Index("idx_pay_company_time", "pay_time"),
         Index("idx_pay_settle_batch", "settle_batch_no"),
         Index("idx_op_order_status", "order_id", "status"),
+        CheckConstraint("pay_amount > 0", name="chk_pay_amount_pos"),
     )
 
     pay_no: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -68,6 +69,7 @@ class Refund(BaseModel, TimestampMixin):
         Index("idx_refund_kind", "refund_kind"),
         Index("idx_refund_order_status", "order_id", "status"),
         Index("idx_refund_status_time", "status", "refund_time"),
+        CheckConstraint("refund_amount > 0", name="chk_refund_amount_pos"),
     )
 
     refund_no: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -107,6 +109,11 @@ class MonthlyStatement(BaseModel, TimestampMixin, SoftDeleteMixin):
         UniqueConstraint("statement_no", "deleted_at", name="uk_ms_company_no"),
         Index("idx_ms_company_customer_period", "customer_id", "period"),
         Index("idx_ms_company_status_due", "status", "due_date"),
+        CheckConstraint(
+            "total_amount >= 0 AND refund_amount >= 0 AND receivable_amount >= 0 "
+            "AND paid_amount >= 0 AND unpaid_amount >= 0",
+            name="chk_ms_amounts_nonneg",
+        ),
     )
 
     statement_no: Mapped[str] = mapped_column(String(32), nullable=False)

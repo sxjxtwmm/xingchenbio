@@ -63,11 +63,13 @@ class BaseConfig:
     }
     SLOW_QUERY_THRESHOLD_MS = int(os.getenv("SLOW_QUERY_THRESHOLD_MS", "500"))
 
-    # 退款审核阈值（P2-5 / #31-B）：单笔人工现金退款金额 >= 该值时进入 PENDING 待管理员审批，
+    # 退款审核阈值（P2-5 / #31-B）：单笔人工现金退款 / 非退货应收调整金额 >= 该值时进入 PENDING 待管理员审批，
     # 审批通过后才真正入账（回写付款状态/关闭退货单/冲减账单）。
-    # 留空或 <=0 表示不启用强制审批，所有退款维持“财务登记即入账”的既有流程（默认不卡日常）。
+    # 默认 1000.00 元；显式设为 0 或 off 时关闭强制审批。
     # 月结退货自动贷项冲减(credit_memo)由退货入库生成，不走此人工审核。
-    REFUND_APPROVAL_THRESHOLD = _as_positive_decimal(os.getenv("REFUND_APPROVAL_THRESHOLD"))
+    REFUND_APPROVAL_THRESHOLD = _as_positive_decimal(
+        os.getenv("REFUND_APPROVAL_THRESHOLD", "1000")
+    )
 
     # 发货收款风控（P2-4/L7，2026-12-23）：针对“先款后货(PREPAID)却仍有未收余额”的订单。
     # off   = 完全不评估（旧行为）；

@@ -121,7 +121,7 @@ export const inventoryApi = {
     opts?: { exclude_expired?: boolean },
     config?: HttpRequestConfig,
   ) => {
-    const params: Record<string, unknown> = {};
+    const params: { warehouse_id?: number; exclude_expired?: 1 } = {};
     if (warehouseId !== undefined) params.warehouse_id = warehouseId;
     if (opts?.exclude_expired) params.exclude_expired = 1;
     return http.get<StockSummaryRow[]>(

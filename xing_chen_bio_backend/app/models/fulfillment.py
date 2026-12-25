@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, Index, Numeric, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, DateTime, Index, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.constants import DeliveryStatus, DeliveryType, ReturnStatus, SampleStatus
@@ -29,6 +29,12 @@ class DeliveryNote(BaseModel, TimestampMixin, SoftDeleteMixin):
         Index("idx_dn_company_tracking", "tracking_no"),
         Index("idx_dn_company_warehouse_status", "warehouse_id", "status"),
         Index("idx_dn_company_supplier_status", "supplier_id", "status"),
+        CheckConstraint(
+            "delivery_type IN ('SELF', 'DROP_SHIP') "
+            "AND (delivery_type != 'DROP_SHIP' OR warehouse_id = 0) "
+            "AND (delivery_type != 'SELF' OR warehouse_id > 0)",
+            name="chk_dn_type_wh",
+        ),
     )
 
     warehouse_id: Mapped[int] = mapped_column(UBigInt, nullable=False, default=0)
@@ -108,6 +114,12 @@ class SalesReturnItem(BaseModel, TimestampMixin):
         Index("idx_sri_company_item", "order_item_id"),
         Index("idx_sri_company_return", "return_id"),
         Index("idx_sri_company_batch", "batch_id"),
+        CheckConstraint(
+            "return_qty > 0 AND (actual_qty IS NULL OR actual_qty >= 0) "
+            "AND return_type IN (1, 2) AND quality_status IN (1, 2, 3, 4) "
+            "AND (return_type != 2 OR actual_qty IS NULL OR actual_qty = 0)",
+            name="chk_sri_invariants",
+        ),
     )
 
     warehouse_id: Mapped[int] = mapped_column(UBigInt, nullable=False, default=0)
@@ -136,6 +148,10 @@ class SalesReturnDisposition(BaseModel, CreatedOnlyMixin):
         Index("idx_srd_return_item", "return_item_id"),
         Index("idx_srd_batch", "batch_id"),
         Index("idx_srd_oi_quality", "order_item_id", "quality_status"),
+        CheckConstraint(
+            "order_qty > 0 AND stock_qty >= 0 AND quality_status IN (1, 2, 3, 4)",
+            name="chk_srd_invariants",
+        ),
     )
 
     return_id: Mapped[int] = mapped_column(UBigInt, nullable=False)

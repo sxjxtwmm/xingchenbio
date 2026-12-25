@@ -1,0 +1,43 @@
+name: ERP CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+jobs:
+  backend-invariants-and-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: xing_chen_bio_backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install backend dependencies
+        run: pip install -r requirements/base.txt -r requirements/dev.txt
+      - name: Run ERP static & invariant linter
+        run: python3 scripts/check_erp_invariants.py
+      - name: Run pytest suite
+        run: python3 -m pytest -q --no-header -ra
+      - name: Run formal invariant verification
+        run: python3 -m formal_verification.run_all
+
+  frontend-typecheck-and-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Typecheck and production build
+        run: npm run build

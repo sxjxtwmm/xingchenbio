@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Date, DateTime, Index, Numeric, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, Date, DateTime, Index, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.constants import OrderChannel, OrderStatus, OrderType, SettlementType
@@ -83,6 +83,16 @@ class OrderItem(BaseModel, TimestampMixin, SoftDeleteMixin):
         Index("idx_oi_company_order", "order_id"),
         Index("idx_oi_company_sku", "sku_id"),
         Index("idx_oi_line_type_deleted", "line_type", "deleted_at"),
+        CheckConstraint(
+            "line_type IN ('NORMAL', 'GIFT', 'SAMPLE', 'COMP')",
+            name="chk_oi_line_type",
+        ),
+        CheckConstraint("quantity > 0", name="chk_oi_qty_pos"),
+        CheckConstraint("cost_price_snapshot >= 0", name="chk_oi_cost_nonneg"),
+        CheckConstraint(
+            "line_type = 'NORMAL' OR (unit_price = 0 AND total_price = 0)",
+            name="chk_oi_free_line_zero_price",
+        ),
     )
 
     order_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
