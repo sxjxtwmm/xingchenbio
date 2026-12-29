@@ -168,3 +168,49 @@ curl -s http://127.0.0.1:8080/api/v1/health
 - ❌ **绝不要在生产环境执行 `docker compose down -v`**（`-v` 会直接删除 `mysql_data` 数据库卷！）。
 - ❌ **绝不要把 `.env` 或 `.env.prod` 提交到 Git**。
 - ❌ **绝不要在 Mac mini 上以 `DEBUG=True` 或 `python3 run.py` 对外提供服务**。
+
+---
+
+## 9. 接入星尘生物 ERP MCP Server（AI 助手受控查询与申请）
+
+后端内置 MCP Server（协议版本 `2025-03-26` / `2024-11-05`，零额外依赖），支持 **只读查询 + FEFO 预演 + 受控申请类写操作**（建未收款销售草稿单、提交退货 `APPLY` 申请、提交寄样 `INIT` 申请）；发货扣库、退货回库、财务收退款/审批/核销等高危动作在 MCP 层强制禁用。
+
+### 方式 A：Streamable HTTP（随 Docker/Flask 自动部署，走 JWT 鉴权）
+
+- 端点地址：`POST http://<Mac mini IP>:8080/api/v1/mcp`（经 Nginx `/api/` 转发到后端，复用同一套 Bearer JWT、实时 RBAC、数据范围与供应商脱敏）
+- 获取令牌：先通过 `POST /api/v1/auth/login` 登录目标角色账号拿到 `access_token`
+- 如需关闭远程 MCP，在 `.env.prod` 中设置 `MCP_ENABLED=false`
+
+Antigravity / MCP 客户端配置示例（`mcp_config.json`）：
+
+```json
+{
+  "mcpServers": {
+    "xingchenbio-erp-http": {
+      "url": "http://127.0.0.1:8080/api/v1/mcp",
+      "headers": {
+        "Authorization": "Bearer <你的 access_token>"
+      }
+    }
+  }
+}
+```
+
+### 方式 B：本地 stdio（开发机 / Antigravity / Claude Desktop / Cursor 直连）
+
+默认 **fail-closed**（未配置身份凭证拒绝启动，绝不匿名或超管兜底）。优先配置 `ERP_MCP_JWT`，本机受信任环境也可用 `ERP_MCP_USERNAME`：
+
+```json
+{
+  "mcpServers": {
+    "xingchenbio-erp": {
+      "command": "python3",
+      "args": ["-m", "app.mcp"],
+      "cwd": "/Users/jay/Downloads/xingchenbio/xing_chen_bio_backend",
+      "env": {
+        "ERP_MCP_USERNAME": "你的ERP用户名"
+      }
+    }
+  }
+}
+```

@@ -157,6 +157,81 @@ def check_fulfillment_route_permissions(errors: list[str]) -> None:
                 )
 
 
+def check_mcp_security_boundaries(errors: list[str]) -> None:
+    """Ensure MCP server never exposes blocked stock-execution or financial-mutation paths."""
+    mcp_dir = BACKEND_ROOT / "app/mcp"
+    mcp_route = BACKEND_ROOT / "app/api/v1/mcp.py"
+    if not mcp_dir.is_dir() or not mcp_route.is_file():
+        return
+
+    forbidden_calls = {
+        "ship_order",
+        "ship_order_batch",
+        "sign_delivery",
+        "update_return_status",
+        "update_sample_status",
+        "inbound_batch",
+        "inbound_batches_bulk",
+        "deduct_fefo",
+        "deduct_specific_batch",
+        "lock_batch",
+        "unlock_batch",
+        "scrap_batch",
+        "return_to_supplier_outbound",
+        "record_payment",
+        "record_refund",
+        "approve_refund",
+        "reject_refund",
+        "record_receivable_adjustment",
+        "settle_brush_cost",
+        "confirm_monthly_statement",
+        "settle_monthly_statement",
+        "delete_order",
+        "cancel_order",
+        "delete_customer",
+        "merge_customers",
+    }
+
+    for py_file in sorted(mcp_dir.glob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        calls = _calls_in_ast(tree)
+        bad = sorted(calls & forbidden_calls)
+        if bad:
+            errors.append(
+                f"MCP security breach: {py_file.relative_to(REPO_ROOT)} calls blocked high-risk service(s): {bad}"
+            )
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    if kw.arg in {"auto_store", "paid"} and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                        errors.append(
+                            f"MCP safety breach: {py_file.relative_to(REPO_ROOT)} passes {kw.arg}=True"
+                        )
+
+    tools_file = mcp_dir / "tools.py"
+    if tools_file.is_file():
+        tools_calls = _calls_in_ast(
+            ast.parse(tools_file.read_text(encoding="utf-8"), filename=str(tools_file))
+        )
+        if "_mask_supplier_source" not in tools_calls:
+            errors.append(
+                "MCP security breach: app/mcp/tools.py must enforce _mask_supplier_source on inventory tools."
+            )
+
+    route_tree = ast.parse(mcp_route.read_text(encoding="utf-8"), filename=str(mcp_route))
+    route_fns = [n for n in route_tree.body if isinstance(n, ast.FunctionDef) and n.decorator_list]
+    for fn in route_fns:
+        has_auth = any(
+            (isinstance(d, ast.Name) and d.id == "require_auth")
+            or (isinstance(d, ast.Call) and isinstance(d.func, ast.Name) and d.func.id in {"require_perm", "require_any_perm", "require_super_admin"})
+            for d in fn.decorator_list
+        )
+        if not has_auth:
+            errors.append(
+                f"MCP security breach: app/api/v1/mcp.py:{fn.name} missing @require_auth decorator."
+            )
+
+
 def check_ci_and_formal_verifier(errors: list[str]) -> None:
     fv_dir = BACKEND_ROOT / "formal_verification"
     for fname in ("run_all.py", "verify_inventory.py", "verify_batch_allocation.py", "verify_refund_state.py"):
@@ -288,6 +363,7 @@ def main() -> int:
     check_rbac_templates_and_config(errors)
     check_orm_check_constraints(errors)
     check_frontend_contracts(errors)
+    check_mcp_security_boundaries(errors)
     check_ci_and_formal_verifier(errors)
 
     if errors:

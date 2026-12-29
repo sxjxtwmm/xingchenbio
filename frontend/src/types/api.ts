@@ -455,6 +455,29 @@ export interface ProductSku {
   status: number;
 }
 
+export interface ProductCatalogSummary {
+  spu_count: number;
+  active_sku_count: number;
+  in_stock_sku_count: number;
+  missing_cost_sku_count: number;
+}
+
+export interface ProductSkuCatalogItem extends Omit<ProductSku, "id" | "status" | "unit_conversion"> {
+  id: number | null;
+  status: number | null;
+  unit_conversion: string | number | null;
+  is_placeholder?: boolean;
+  product_name: string;
+  product_alias: string;
+  source?: string;
+  category: string;
+  product_status: number;
+  cost_price?: string;
+  cost_source?: "BATCH" | "QUOTE" | "PURCHASE" | "NONE";
+  is_tax_included?: boolean;
+  available_qty?: string;
+}
+
 export interface SkuCostItem {
   sku_id: number;
   sku_code: string;

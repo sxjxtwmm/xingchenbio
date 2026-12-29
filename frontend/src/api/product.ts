@@ -1,5 +1,12 @@
 import { http, type HttpRequestConfig } from "@/utils/request";
-import type { PaginatedData, Product, ProductSku, SkuCostItem } from "@/types/api";
+import type {
+  PaginatedData,
+  Product,
+  ProductCatalogSummary,
+  ProductSku,
+  ProductSkuCatalogItem,
+  SkuCostItem,
+} from "@/types/api";
 
 export interface SpuListQuery {
   keyword?: string;
@@ -27,6 +34,12 @@ export interface SpuWritePayload {
 export interface SkuListQuery {
   product_id?: number;
   keyword?: string;
+  category?: string;
+  grade?: string;
+  extraction_method?: string;
+  test_method?: string;
+  status?: number;
+  product_status?: number;
   page?: number;
   page_size?: number;
 }
@@ -69,6 +82,10 @@ export const productApi = {
 
   listSkus: (params?: SkuListQuery, config?: HttpRequestConfig) =>
     http.get<PaginatedData<ProductSku>>("/products/skus", params, config),
+  listSkuCatalog: (params?: SkuListQuery, config?: HttpRequestConfig) =>
+    http.get<PaginatedData<ProductSkuCatalogItem>>("/products/skus/catalog", params, config),
+  getCatalogSummary: (config?: HttpRequestConfig) =>
+    http.get<ProductCatalogSummary>("/products/catalog-summary", undefined, config),
   createSku: (data: SkuWritePayload) => http.post<ProductSku>("/products/skus", data),
   updateSku: (id: number, data: SkuWritePayload) => http.put<ProductSku>(`/products/skus/${id}`, data),
   deleteSku: (id: number) => http.delete(`/products/skus/${id}`),

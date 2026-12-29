@@ -19,6 +19,7 @@ TAG_LABELS: dict[str, str] = {
     "order": "Order 订单与财务收退刷",
     "fulfillment": "Fulfillment 发退货与打样",
     "report": "Report 经营看板与导出",
+    "mcp": "MCP AI 工具协议接口",
 }
 
 _PATH_PARAM_RE = re.compile(r"<(?:(?P<converter>[^:>]+):)?(?P<name>[^>]+)>")

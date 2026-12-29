@@ -302,7 +302,7 @@ onUnmounted(() => {
 <style scoped>
 .admin-shell {
   --sidebar-width: 272px;
-  --header-height: 65px;
+  --header-height: 64px;
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -324,7 +324,7 @@ onUnmounted(() => {
   flex: none;
   align-items: center;
   gap: 11px;
-  min-height: 82px;
+  min-height: 64px;
   margin: 0 16px;
   padding-inline: 7px;
   border-bottom: 1px solid var(--xc-border);
@@ -356,11 +356,11 @@ onUnmounted(() => {
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--xc-scrollbar) transparent;
-  padding: 18px 13px 24px;
+  padding: 14px 13px 20px;
 }
 
 .nav-group + .nav-group {
-  margin-top: 18px;
+  margin-top: 16px;
 }
 
 .nav-group-label {
@@ -555,7 +555,7 @@ onUnmounted(() => {
   scrollbar-width: thin;
   scrollbar-color: var(--xc-scrollbar) transparent;
   scrollbar-gutter: stable;
-  padding: clamp(19px, 2.5vw, 38px) clamp(14px, 2.45vw, 36px) 38px;
+  padding: clamp(16px, 2vw, 28px) clamp(14px, 2vw, 28px) 28px;
 }
 
 .admin-content:focus-visible {

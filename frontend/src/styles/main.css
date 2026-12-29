@@ -14,7 +14,7 @@
   --xc-negative: #c93434;
   --xc-warning: #a15c15;
   --xc-scrollbar: #9a9aa0;
-  --xc-card-radius: 16px;
+  --xc-card-radius: 12px;
   --xc-card-shadow: 0 1px 2px rgb(0 0 0 / 4%);
   --xc-aside-bg: #f2f3f1;
   --xc-main-bg: var(--xc-page-bg);
@@ -143,17 +143,17 @@ body {
 
 .page-heading {
   min-width: 0;
-  margin: 0 0 20px;
-  font-size: clamp(24px, 2.2vw, 32px);
+  margin: 0 0 14px;
+  font-size: clamp(21px, 1.7vw, 24px);
   font-weight: 600;
   letter-spacing: -0.015em;
-  line-height: 1.25;
+  line-height: 1.3;
   text-wrap: balance;
 }
 
 .page-card {
   min-width: 0;
-  padding: 20px;
+  padding: 18px;
   border: 1px solid var(--xc-border);
   border-radius: var(--xc-card-radius);
   background: var(--xc-card-bg);
@@ -173,7 +173,7 @@ body {
 .page-toolbar {
   justify-content: space-between;
   row-gap: 12px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 
 .page-toolbar > .el-button + .el-button,

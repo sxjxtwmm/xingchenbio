@@ -30,12 +30,14 @@ const props = withDefaults(
     tableKey: string;
     actionDefaultWidth?: number;
     injectToolbar?: boolean;
+    defaultHiddenKeys?: string[];
     /** Optional explicit CSS selector or element for toolbar injection (avoids DOM scanning). */
     toolbarTarget?: string | HTMLElement | null;
   }>(),
   {
     actionDefaultWidth: 130,
     injectToolbar: true,
+    defaultHiddenKeys: () => [],
     toolbarTarget: null,
   },
 );
@@ -125,13 +127,14 @@ function extractDefaults(nodes: VNode[]): AutoColumnPreference[] {
     )
     .map((node, index) => {
       const p = (node.props || {}) as Record<string, unknown>;
+      const key = columnKey(node, index);
       const fixedWidth = numericWidth(p.width);
       const minWidth = numericWidth(p.minWidth ?? p["min-width"]);
       return {
-        key: columnKey(node, index),
+        key,
         label: String(p.label || p.prop || p.property || `列 ${index + 1}`),
         width: fixedWidth || minWidth || 110,
-        visible: true,
+        visible: !props.defaultHiddenKeys.includes(key),
         align: declaredAlign(p),
         sizeMode: fixedWidth ? "width" : "minWidth",
       };
@@ -185,6 +188,7 @@ function patchConfigurableColumn(node: VNode, index: number): VNode {
     : { minWidth: preference.width, width: undefined };
 
   return cloneVNode(node, {
+    ...originalProps,
     ...widthProps,
     columnKey: key,
     align: preference.align,

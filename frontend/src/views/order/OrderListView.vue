@@ -1,15 +1,22 @@
 <template>
-  <div class="page-card">
-    <div class="page-toolbar">
-      <div class="page-toolbar-left">
+  <div class="order-list-page">
+    <section class="page-card filter-card">
+      <div class="filter-row">
         <el-input
           v-model="keyword"
+          class="filter-control filter-search"
           placeholder="订单号 / 平台单号 / 收货人 / 客户名"
           clearable
-          style="width: 225px"
           @keyup.enter="handleSearch"
         />
-        <el-select v-model="entityFilter" placeholder="全部公司主体" clearable filterable style="width: 170px" @change="handleSearch">
+        <el-select
+          v-model="entityFilter"
+          class="filter-control"
+          placeholder="全部公司主体"
+          clearable
+          filterable
+          @change="handleSearch"
+        >
           <el-option
             v-for="ent in appStore.entities"
             :key="ent.id"
@@ -17,32 +24,64 @@
             :value="ent.id"
           />
         </el-select>
-        <el-select v-model="taxpayerFilter" placeholder="纳税人资质" clearable style="width: 120px" @change="handleSearch">
+        <el-select
+          v-model="taxpayerFilter"
+          class="filter-control filter-control-sm"
+          placeholder="纳税人资质"
+          clearable
+          @change="handleSearch"
+        >
           <el-option label="一般纳税人" value="GENERAL" />
           <el-option label="小规模" value="SMALL_SCALE" />
         </el-select>
-        <el-select v-model="shopFilter" placeholder="全部店铺" clearable filterable style="width: 150px" @change="handleSearch">
+        <el-select
+          v-model="shopFilter"
+          class="filter-control"
+          placeholder="全部店铺"
+          clearable
+          filterable
+          @change="handleSearch"
+        >
           <el-option v-for="s in appStore.shops" :key="s.id" :label="s.shop_name" :value="s.id" />
         </el-select>
-        <el-select v-model="channelFilter" placeholder="线上/线下" clearable style="width: 110px" @change="handleSearch">
+        <el-select
+          v-model="channelFilter"
+          class="filter-control filter-control-sm"
+          placeholder="线上/线下"
+          clearable
+          @change="handleSearch"
+        >
           <el-option label="线上订单" value="ONLINE" />
           <el-option label="线下订单" value="OFFLINE" />
         </el-select>
-        <el-select v-model="statusFilter" placeholder="订单状态" clearable style="width: 115px" @change="handleSearch">
+        <el-select
+          v-model="statusFilter"
+          class="filter-control filter-control-sm"
+          placeholder="订单状态"
+          clearable
+          @change="handleSearch"
+        >
           <el-option v-for="(cfg, key) in ORDER_STATUS_MAP" :key="key" :label="cfg.label" :value="key" />
         </el-select>
-        <el-checkbox v-model="includeBrush" @change="handleSearch">包含刷单</el-checkbox>
-        <el-button @click="handleSearch">查询</el-button>
-        <el-button v-if="hasActiveOrderFilters" link type="info" @click="resetOrderFilters">重置</el-button>
+        <el-checkbox v-model="includeBrush" class="filter-brush" @change="handleSearch">包含刷单</el-checkbox>
+        <div class="filter-query">
+          <el-button type="primary" @click="handleSearch">查询</el-button>
+          <el-button v-if="hasActiveOrderFilters" link type="info" @click="resetOrderFilters">重置</el-button>
+        </div>
       </div>
-      <div class="page-toolbar-actions">
-        <el-button v-perm="'order:write'" type="primary" icon="Plus" @click="createDialog = true">
-          新建销售订单
-        </el-button>
-      </div>
-    </div>
+    </section>
 
-    <ConfigurableTable table-key="order.list" :data="orders" v-loading="loading" stripe size="small" :action-default-width="205">
+    <section class="page-card table-card">
+      <div class="page-toolbar table-toolbar">
+        <div class="table-title">订单列表</div>
+        <div class="page-toolbar-actions">
+          <el-button v-perm="'order:write'" type="primary" icon="Plus" @click="createDialog = true">
+            新建销售订单
+          </el-button>
+        </div>
+      </div>
+
+      <ConfigurableTable table-key="order.list" :data="orders" v-loading="loading" stripe size="small" :action-default-width="205">
       <el-table-column prop="order_no" label="订单号" min-width="180" class-name="mono">
         <template #default="{ row }">
           <el-tag :type="row.order_channel === 'ONLINE' ? 'primary' : 'info'" size="small" style="margin-right: 6px">
@@ -138,17 +177,18 @@
       </el-table-column>
     </ConfigurableTable>
 
-    <div class="page-pagination">
-      <el-pagination
-        v-model:current-page="page"
-        :page-size="pageSize"
-        :page-sizes="[10, 20, 50, 100]"
-        :total="total"
-        layout="total, sizes, prev, pager, next"
-        @current-change="loadList"
-        @size-change="handleSizeChange"
-      />
-    </div>
+      <div class="page-pagination">
+        <el-pagination
+          v-model:current-page="page"
+          :page-size="pageSize"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="total"
+          layout="total, sizes, prev, pager, next"
+          @current-change="loadList"
+          @size-change="handleSizeChange"
+        />
+      </div>
+    </section>
 
     <OrderCreateDialog v-model="createDialog" @success="loadList" />
 
@@ -409,3 +449,88 @@ function onRowCommand(cmd: string, row: OrderInfo) {
 
 onMounted(loadList);
 </script>
+
+<style scoped>
+.order-list-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.filter-card {
+  padding: 14px 16px;
+}
+
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+}
+
+.filter-control {
+  width: 150px;
+  flex: 0 1 150px;
+}
+
+.filter-control-sm {
+  width: 132px;
+  flex-basis: 132px;
+}
+
+.filter-search {
+  width: 230px;
+  flex-basis: 230px;
+}
+
+.filter-brush {
+  margin-right: 0;
+  white-space: nowrap;
+}
+
+.filter-query {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.table-card {
+  padding: 16px;
+}
+
+.table-toolbar {
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.table-title {
+  color: var(--xc-text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+@media (max-width: 760px) {
+  .filter-control,
+  .filter-control-sm,
+  .filter-search {
+    flex: 1 1 calc(50% - 6px);
+    width: auto;
+    min-width: 0;
+  }
+
+  .filter-query {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+  }
+}
+
+@media (max-width: 480px) {
+  .filter-control,
+  .filter-control-sm,
+  .filter-search {
+    flex-basis: 100%;
+  }
+}
+</style>

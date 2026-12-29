@@ -11,6 +11,7 @@ dynamic = ["dependencies"]
 
 [project.scripts]
 dev = "app:run_local"
+xingchen-mcp = "app.mcp.stdio:main"
 
 [tool.setuptools.packages.find]
 include = ["app", "app.*", "scripts", "scripts.*"]

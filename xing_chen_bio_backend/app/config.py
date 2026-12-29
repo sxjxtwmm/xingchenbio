@@ -117,6 +117,10 @@ class BaseConfig:
         "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:5175,http://127.0.0.1:5175",
     )
 
+    # MCP Streamable HTTP（/api/v1/mcp）：默认启用，走 Bearer JWT 鉴权；可选追加允许跨域浏览器 Origin
+    MCP_ENABLED = _as_bool(os.getenv("MCP_ENABLED"), True)
+    MCP_ALLOWED_ORIGINS = os.getenv("MCP_ALLOWED_ORIGINS", "")
+
     # Logging
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
     LOG_DIR = os.getenv("LOG_DIR", "logs")

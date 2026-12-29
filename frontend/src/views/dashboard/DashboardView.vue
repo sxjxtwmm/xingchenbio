@@ -1002,7 +1002,7 @@ onMounted(loadAll);
 }
 
 .dashboard-heading {
-  margin-bottom: 20px;
+  margin-bottom: 14px;
 }
 
 .heading-copy {

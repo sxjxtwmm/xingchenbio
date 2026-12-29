@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from flask import Blueprint, g, request
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.constants import DELETED_AT_ZERO
@@ -18,12 +18,17 @@ from app.models.product import Product, ProductSku
 from app.schemas.product import (
     ProductCreateSchema,
     ProductQuerySchema,
+    ProductSkuCatalogQuerySchema,
     ProductSkuCreateSchema,
     ProductSkuQuerySchema,
     ProductSkuUpdateSchema,
     ProductUpdateSchema,
 )
-from app.services.cost_service import list_sku_cost_catalog, resolve_sku_current_cost
+from app.services.cost_service import (
+    list_sku_cost_catalog,
+    resolve_sku_costs_batch,
+    resolve_sku_current_cost,
+)
 from app.utils.unit_util import validate_sku_unit_config
 from app.utils.query_util import escape_like
 
@@ -135,8 +140,49 @@ def list_products():
             }
             for sk in child_list[:3]
         ]
+        # 列表页需要直接展示完整 SKU 明细；child_list 已批量查询，避免逐 SPU 请求详情。
+        d["skus"] = [sk.to_dict() for sk in child_list]
         items.append(d)
     return paginate(items, total=total, page=query.page, page_size=query.page_size)
+
+
+@bp.get("/catalog-summary")
+@require_auth
+def product_catalog_summary():
+    """KPI counts for the SKU-first catalog; stock/cost are resolved in batched queries."""
+    spu_count = int(
+        db.session.scalar(
+            select(func.count(Product.id)).where(Product.deleted_at == DELETED_AT_ZERO)
+        )
+        or 0
+    )
+
+    active_sku_ids = list(
+        db.session.scalars(
+            select(ProductSku.id)
+            .join(Product, Product.id == ProductSku.product_id)
+            .where(
+                ProductSku.deleted_at == DELETED_AT_ZERO,
+                ProductSku.status == 1,
+                Product.deleted_at == DELETED_AT_ZERO,
+                Product.status == 1,
+            )
+        ).all()
+    )
+    cost_map = resolve_sku_costs_batch(sku_ids=[int(sku_id) for sku_id in active_sku_ids])
+    in_stock_count = sum(1 for snapshot in cost_map.values() if snapshot.available_qty > 0)
+    missing_cost_count = sum(
+        1 for snapshot in cost_map.values() if snapshot.cost_source == "NONE"
+    )
+
+    return ok(
+        {
+            "spu_count": spu_count,
+            "active_sku_count": len(active_sku_ids),
+            "in_stock_sku_count": in_stock_count,
+            "missing_cost_sku_count": missing_cost_count,
+        }
+    )
 
 
 @bp.get("/spus/<int:spu_id>")
@@ -406,6 +452,131 @@ def list_skus():
         stmt.order_by(ProductSku.id.desc()).offset(offset).limit(query.page_size)
     ).all()
     return paginate([r.to_dict() for r in rows], total=total, page=query.page, page_size=query.page_size)
+
+
+@bp.get("/skus/catalog")
+@require_auth
+@validate_query(ProductSkuCatalogQuerySchema)
+def list_sku_catalog():
+    """SKU-first paginated catalog: one row per SKU with SPU fields and live cost/stock."""
+    query: ProductSkuCatalogQuerySchema = g.query
+    sku_join_condition = and_(
+        ProductSku.product_id == Product.id,
+        ProductSku.deleted_at == DELETED_AT_ZERO,
+    )
+    filters = [Product.deleted_at == DELETED_AT_ZERO]
+
+    if query.product_id is not None:
+        filters.append(Product.id == query.product_id)
+    if query.product_status is not None:
+        filters.append(Product.status == query.product_status)
+    if query.category:
+        filters.append(Product.category == query.category)
+
+    # SKU-specific predicates stay in WHERE: they naturally exclude SPU placeholder
+    # rows that have no SKU and therefore cannot match a SKU attribute filter.
+    if query.cas_no:
+        filters.append(ProductSku.cas_no == query.cas_no)
+    if query.status is not None:
+        filters.append(ProductSku.status == query.status)
+    if query.grade:
+        filters.append(ProductSku.grade == query.grade)
+    if query.extraction_method:
+        filters.append(ProductSku.extraction_method == query.extraction_method)
+    if query.test_method:
+        filters.append(ProductSku.test_method == query.test_method)
+    if query.keyword:
+        like = escape_like(query.keyword)
+        filters.append(
+            ProductSku.sku_code.ilike(like, escape="\\")
+            | ProductSku.package_size.ilike(like, escape="\\")
+            | ProductSku.cas_no.ilike(like, escape="\\")
+            | ProductSku.mesh_size.ilike(like, escape="\\")
+            | ProductSku.product_color.ilike(like, escape="\\")
+            | ProductSku.extraction_method.ilike(like, escape="\\")
+            | ProductSku.grade.ilike(like, escape="\\")
+            | ProductSku.test_method.ilike(like, escape="\\")
+            | Product.product_name.ilike(like, escape="\\")
+            | Product.product_alias.ilike(like, escape="\\")
+            | Product.source.ilike(like, escape="\\")
+            | Product.category.ilike(like, escape="\\")
+        )
+
+    total = int(
+        db.session.scalar(
+            select(func.count())
+            .select_from(Product)
+            .outerjoin(ProductSku, sku_join_condition)
+            .where(*filters)
+        )
+        or 0
+    )
+    offset = (query.page - 1) * query.page_size
+    rows = db.session.execute(
+        select(ProductSku, Product)
+        .select_from(Product)
+        .outerjoin(ProductSku, sku_join_condition)
+        .where(*filters)
+        .order_by(Product.id.desc(), ProductSku.id.desc())
+        .offset(offset)
+        .limit(query.page_size)
+    ).all()
+
+    sku_ids = [int(sku.id) for sku, _ in rows if sku is not None]
+    cost_map = resolve_sku_costs_batch(sku_ids=sku_ids) if sku_ids else {}
+    items = []
+    for sku, spu in rows:
+        if sku is None:
+            items.append(
+                {
+                    "id": None,
+                    "product_id": spu.id,
+                    "sku_code": "",
+                    "package_size": "",
+                    "cas_no": "",
+                    "mesh_size": "",
+                    "base_unit": "",
+                    "aux_unit": "",
+                    "unit_conversion": None,
+                    "product_color": "",
+                    "extraction_method": "",
+                    "grade": "",
+                    "test_method": "",
+                    "purity": None,
+                    "status": None,
+                    "is_placeholder": True,
+                    "product_name": spu.product_name,
+                    "product_alias": spu.product_alias or "",
+                    "source": spu.source or "",
+                    "category": spu.category or "",
+                    "product_status": spu.status,
+                    "cost_price": "0.0000",
+                    "cost_source": "NONE",
+                    "is_tax_included": True,
+                    "available_qty": "0.0000",
+                }
+            )
+            continue
+
+        item = sku.to_dict()
+        snapshot = cost_map[int(sku.id)]
+        item.update(
+            {
+                "is_placeholder": False,
+                "product_name": spu.product_name,
+                "product_alias": spu.product_alias or "",
+                "source": spu.source or "",
+                "category": spu.category or "",
+                "product_status": spu.status,
+                "cost_price": snapshot.cost_price,
+                "cost_source": snapshot.cost_source,
+                "is_tax_included": snapshot.is_tax_included,
+                "available_qty": snapshot.available_qty,
+            }
+        )
+        items.append(item)
+
+    return paginate(items, total=total, page=query.page, page_size=query.page_size)
 
 
 @bp.get("/skus/<int:sku_id>")

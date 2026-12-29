@@ -48,6 +48,8 @@ services:
       DATABASE_URL: mysql+pymysql://${MYSQL_USER:-xingchen_app}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-xing_chen_bio}?charset=utf8mb4
       REDIS_URL: ${REDIS_URL:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      MCP_ENABLED: ${MCP_ENABLED:-true}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       # Gunicorn 多 worker 禁用文件轮转，日志输出到 stdout 交由 Docker json-file 滚动管理
       LOG_TO_FILE: ${LOG_TO_FILE:-false}

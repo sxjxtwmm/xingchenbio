@@ -79,3 +79,11 @@ class ProductSkuQuerySchema(PaginationQuery):
     product_id: int | None = None
     cas_no: str | None = None
     status: int | None = None
+
+
+class ProductSkuCatalogQuerySchema(ProductSkuQuerySchema):
+    category: str | None = None
+    grade: str | None = None
+    extraction_method: str | None = None
+    test_method: str | None = None
+    product_status: int | None = None
