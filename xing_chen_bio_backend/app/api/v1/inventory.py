@@ -5,16 +5,18 @@ from __future__ import annotations
 from typing import Any
 
 from flask import Blueprint, g, request
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
-from app.core.constants import DELETED_AT_ZERO, InventoryRefType
+from app.core.constants import DELETED_AT_ZERO, DataScope, InventoryRefType
 from app.core.context import RequestContext, get_context, get_employee_id
 from app.core.decorators import require_auth, require_perm, validate_body, validate_query
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, PermissionDeniedError
 from app.core.permissions import SUPPLIER_SOURCE_VIEW_PERMS
 from app.core.response import ok, paginate
 from app.extensions import db
+from app.models.fulfillment import SalesReturnNote, SampleOrder
 from app.models.inventory import InventoryBatch, InventoryLog
+from app.models.order import OrderInfo
 from app.repositories.inventory_repo import InventoryRepository
 from app.schemas.inventory import (
     BatchInboundBatchSchema,
@@ -26,7 +28,8 @@ from app.schemas.inventory import (
     InboundNoNextSchema,
     InboundNoPreviewQuerySchema,
 )
-from app.services.inventory_service import InventoryService
+from app.services.auth_service import AuthService
+from app.services.inventory_service import InventoryService, is_quarantine_batch_no
 from app.utils.date_util import today_business
 from app.utils.query_util import escape_like
 
@@ -34,11 +37,84 @@ bp = Blueprint("inventory", __name__, url_prefix="/inventory")
 _service = InventoryService()
 _repo = InventoryRepository()
 
+_INVENTORY_LOG_FULL_VIEW_PERMS: tuple[str, ...] = (
+    "inventory:write",
+    "fulfillment:ship",
+    "finance:read",
+    "report:read",
+)
+
+
+def _can_view_supplier(ctx: RequestContext) -> bool:
+    return bool(
+        ctx.is_super_admin
+        or any(ctx.has_permission(p) for p in SUPPLIER_SOURCE_VIEW_PERMS)
+    )
+
+
+def _needs_inventory_log_scope_filter(ctx: RequestContext) -> bool:
+    if ctx.is_super_admin or ctx.data_scope == DataScope.COMPANY.value:
+        return False
+    if ctx.data_scope not in (DataScope.SELF.value, DataScope.SHOP.value):
+        return True
+    return not any(ctx.has_permission(p) for p in _INVENTORY_LOG_FULL_VIEW_PERMS)
+
+
+def _apply_inventory_log_scope(stmt: Any, ctx: RequestContext) -> Any:
+    if not _needs_inventory_log_scope_filter(ctx):
+        return stmt
+
+    scoped_ref_types = (
+        InventoryRefType.ORDER.value,
+        InventoryRefType.RETURN.value,
+        InventoryRefType.SAMPLE.value,
+    )
+    allowed_order_ids = AuthService.apply_data_scope_filter(
+        select(OrderInfo.id).where(OrderInfo.deleted_at == DELETED_AT_ZERO),
+        ctx=ctx,
+        employee_col=OrderInfo.employee_id,
+        shop_col=OrderInfo.shop_id,
+    )
+    if ctx.data_scope == DataScope.SHOP.value:
+        allowed_return_ids = AuthService.apply_data_scope_filter(
+            select(SalesReturnNote.id).where(SalesReturnNote.deleted_at == DELETED_AT_ZERO),
+            ctx=ctx,
+            shop_col=SalesReturnNote.shop_id,
+        )
+    else:
+        allowed_return_ids = select(SalesReturnNote.id).where(
+            SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+            SalesReturnNote.order_id.in_(allowed_order_ids),
+        )
+    allowed_sample_ids = AuthService.apply_data_scope_filter(
+        select(SampleOrder.id).where(SampleOrder.deleted_at == DELETED_AT_ZERO),
+        ctx=ctx,
+        employee_col=SampleOrder.employee_id,
+        shop_col=SampleOrder.shop_id,
+    )
+    return stmt.where(
+        or_(
+            InventoryLog.ref_type.is_(None),
+            InventoryLog.ref_type.notin_(scoped_ref_types),
+            and_(
+                InventoryLog.ref_type == InventoryRefType.ORDER.value,
+                InventoryLog.ref_id.in_(allowed_order_ids),
+            ),
+            and_(
+                InventoryLog.ref_type == InventoryRefType.RETURN.value,
+                InventoryLog.ref_id.in_(allowed_return_ids),
+            ),
+            and_(
+                InventoryLog.ref_type == InventoryRefType.SAMPLE.value,
+                InventoryLog.ref_id.in_(allowed_sample_ids),
+            ),
+        )
+    )
+
+
 def _mask_supplier_source(row: dict[str, Any], ctx: RequestContext) -> dict[str, Any]:
     """销售可查看底价(purchase_price)，但对无供应商来源权限的角色隐藏供应商及采购来源信息。"""
-    if ctx.is_super_admin or any(
-        ctx.has_permission(p) for p in SUPPLIER_SOURCE_VIEW_PERMS
-    ):
+    if _can_view_supplier(ctx):
         return row
     masked = dict(row)
     has_purchase_source = (
@@ -57,9 +133,7 @@ def _mask_supplier_source(row: dict[str, Any], ctx: RequestContext) -> dict[str,
 
 def _mask_inventory_log(row: dict[str, Any], ctx: RequestContext) -> dict[str, Any]:
     """库存流水对无供应商来源权限的销售隐藏采购/退供来源单号与备注，防止反查供应商。"""
-    if ctx.is_super_admin or any(
-        ctx.has_permission(p) for p in SUPPLIER_SOURCE_VIEW_PERMS
-    ):
+    if _can_view_supplier(ctx):
         return row
     masked = dict(row)
     if str(masked.get("ref_type") or "") in (
@@ -162,6 +236,7 @@ def lock_batch():
         ref_id=body.ref_id,
         operator_id=get_employee_id(),
         remark=body.remark,
+        idempotency_key=body.idempotency_key,
     )
     return ok(data)
 
@@ -178,6 +253,7 @@ def unlock_batch():
         ref_id=body.ref_id,
         operator_id=get_employee_id(),
         remark=body.remark,
+        idempotency_key=body.idempotency_key,
     )
     return ok(data)
 
@@ -193,6 +269,7 @@ def scrap_batch():
         reason=body.reason,
         from_locked=body.from_locked,
         operator_id=get_employee_id(),
+        idempotency_key=body.idempotency_key,
     )
     return ok(data)
 
@@ -207,8 +284,7 @@ def _enrich_batch_flags(row: dict[str, Any], *, ref_today=None) -> dict[str, Any
             is_expired = exp < today.isoformat()
         else:
             is_expired = exp < today
-    bn = str(row.get("batch_no") or "")
-    is_quarantined = bn.endswith("-DEFECT") or bn.endswith("-EXPIRED")
+    is_quarantined = is_quarantine_batch_no(row.get("batch_no"))
     enriched = dict(row)
     enriched["is_expired"] = is_expired
     enriched["is_quarantined"] = is_quarantined
@@ -218,9 +294,13 @@ def _enrich_batch_flags(row: dict[str, Any], *, ref_today=None) -> dict[str, Any
 @bp.get("/batches")
 @require_auth
 def list_batches():
+    ctx = get_context()
+    can_view_supplier = _can_view_supplier(ctx)
     warehouse_id = request.args.get("warehouse_id", type=int)
     sku_id = request.args.get("sku_id", type=int)
     supplier_id = request.args.get("supplier_id", type=int)
+    if not can_view_supplier and supplier_id is not None:
+        raise PermissionDeniedError("当前角色无权按供应商筛选库存批次")
     in_stock_only = request.args.get("in_stock_only", "").lower() in ("1", "true", "yes")
     keyword = (request.args.get("keyword") or "").strip()
     page = request.args.get("page", type=int)
@@ -239,13 +319,18 @@ def list_batches():
         stmt = stmt.where(InventoryBatch.stock_qty > 0)
     if keyword:
         like = escape_like(keyword)
-        stmt = stmt.where(
-            InventoryBatch.batch_no.ilike(like, escape="\\")
-            | InventoryBatch.inbound_no.ilike(like, escape="\\")
-            | InventoryBatch.goods_name.ilike(like, escape="\\")
-        )
+        if can_view_supplier:
+            stmt = stmt.where(
+                InventoryBatch.batch_no.ilike(like, escape="\\")
+                | InventoryBatch.inbound_no.ilike(like, escape="\\")
+                | InventoryBatch.goods_name.ilike(like, escape="\\")
+            )
+        else:
+            stmt = stmt.where(
+                InventoryBatch.batch_no.ilike(like, escape="\\")
+                | InventoryBatch.goods_name.ilike(like, escape="\\")
+            )
 
-    ctx = get_context()
     today = today_business()
     if page is not None:
         safe_page = max(page, 1)
@@ -280,13 +365,14 @@ def get_batch_detail(batch_id: int):
     batch = _repo.get_by_id(batch_id, )
     if batch is None:
         raise NotFoundError("库存批次不存在")
-    logs = db.session.scalars(
-        select(InventoryLog)
-        .where(InventoryLog.batch_id == batch_id)
-        .order_by(InventoryLog.id.desc())
-        .limit(50)
-    ).all()
     ctx = get_context()
+    log_stmt = _apply_inventory_log_scope(
+        select(InventoryLog).where(InventoryLog.batch_id == batch_id),
+        ctx,
+    )
+    logs = db.session.scalars(
+        log_stmt.order_by(InventoryLog.id.desc()).limit(50)
+    ).all()
     data = _mask_supplier_source(_enrich_batch_flags(batch.to_dict()), ctx)
     data["logs"] = [_mask_inventory_log(log.to_dict(), ctx) for log in logs]
     return ok(data)
@@ -336,6 +422,7 @@ def list_logs():
     if log_type:
         stmt = stmt.where(InventoryLog.type == log_type)
     ctx = get_context()
+    stmt = _apply_inventory_log_scope(stmt, ctx)
     if page is not None:
         safe_page = max(page, 1)
         safe_size = min(max(page_size or 20, 1), 200)

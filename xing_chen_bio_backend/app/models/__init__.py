@@ -15,10 +15,12 @@ from app.models.base import (
     SoftDeleteMixin,
     TimestampMixin,
 )
+from app.models.contract import Contract, ContractItem, ContractTemplate
 from app.models.finance import MonthlyStatement, OrderPayment, Refund
 from app.models.fulfillment import (
     DeliveryItem,
     DeliveryNote,
+    LogisticsTrace,
     SalesReturnDisposition,
     SalesReturnItem,
     SalesReturnNote,
@@ -58,6 +60,9 @@ __all__ = [
     "BaseModel",
     "BrushOrderCost",
     "CompanyContact",
+    "Contract",
+    "ContractItem",
+    "ContractTemplate",
     "CreatedOnlyMixin",
     "Customer",
     "CustomerFollowUp",
@@ -71,6 +76,7 @@ __all__ = [
     "InventoryBatch",
     "InventoryLog",
     "LegalEntity",
+    "LogisticsTrace",
     "MonthlyStatement",
     "OrderInfo",
     "OrderItem",

@@ -264,19 +264,18 @@ export const http = {
     const res = await rawClient.delete<ApiResponse<T>>(url, config);
     return res.data.data;
   },
-  async download(
+  async getBlob(
     url: string,
-    filename: string,
     params?: object,
     config?: HttpRequestConfig,
-  ): Promise<void> {
+  ): Promise<{ blob: Blob; filename: string; contentType: string }> {
     const res = await rawClient.get(url, {
       params,
       responseType: "blob",
       timeout: 120_000,
       ...config,
     });
-    let resolvedName = filename;
+    let resolvedName = "";
     const cd = String(res.headers?.["content-disposition"] || "");
     const utf8Match = cd.match(/filename\*=UTF-8''([^;]+)/i);
     const plainMatch = cd.match(/filename="?([^";]+)"?/i);
@@ -284,12 +283,25 @@ export const http = {
       try {
         resolvedName = decodeURIComponent(utf8Match[1].trim());
       } catch {
-        resolvedName = filename;
+        resolvedName = "";
       }
     } else if (plainMatch?.[1]) {
       resolvedName = plainMatch[1].trim();
     }
-    const blob = new Blob([res.data]);
+    const contentType = String(
+      res.headers?.["content-type"] || (res.data instanceof Blob ? res.data.type : "") || "application/octet-stream",
+    );
+    const blob = res.data instanceof Blob ? res.data : new Blob([res.data], { type: contentType });
+    return { blob, filename: resolvedName, contentType };
+  },
+  async download(
+    url: string,
+    filename: string,
+    params?: object,
+    config?: HttpRequestConfig,
+  ): Promise<void> {
+    const { blob, filename: serverName } = await http.getBlob(url, params, config);
+    const resolvedName = serverName || filename;
     const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = objectUrl;

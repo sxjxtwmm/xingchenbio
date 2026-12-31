@@ -3,6 +3,8 @@
  * Aligned 1:1 with backend app/core/constants.py and service audit actions.
  */
 
+import type { LogisticsTransitState } from "@/types/api";
+
 export type TagType = "info" | "warning" | "primary" | "success" | "danger";
 
 export interface TagMeta {
@@ -94,6 +96,23 @@ export const DELIVERY_STATUS_MAP: Record<string, TagMeta> = {
   SHIPPED: { label: "已发货", type: "primary" },
   SIGNED: { label: "已签收", type: "success" },
 };
+
+export const LOGISTICS_TRANSIT_STATE_MAP: Record<LogisticsTransitState, TagMeta> = {
+  UNKNOWN: { label: "待查路由", type: "info" },
+  PENDING_PICKUP: { label: "已揽收", type: "info" },
+  IN_TRANSIT: { label: "运输中", type: "primary" },
+  OUT_FOR_DELIVERY: { label: "派送中", type: "warning" },
+  SIGNED: { label: "已签收", type: "success" },
+  EXCEPTION: { label: "物流异常", type: "danger" },
+  RETURNED: { label: "已退回", type: "danger" },
+};
+
+export function getLogisticsTransitStateMeta(state?: LogisticsTransitState | string | null): TagMeta {
+  if (state && state in LOGISTICS_TRANSIT_STATE_MAP) {
+    return LOGISTICS_TRANSIT_STATE_MAP[state as LogisticsTransitState];
+  }
+  return LOGISTICS_TRANSIT_STATE_MAP.UNKNOWN;
+}
 
 export const RETURN_STATUS_MAP: Record<string, TagMeta> = {
   APPLY: { label: "申请中", type: "warning" },
@@ -192,6 +211,24 @@ export const FOLLOW_TYPE_MAP: Record<string, string> = {
   OTHER: "其他",
 };
 
+export const FOLLOW_LOST_REASON_MAP: Record<string, string> = {
+  PRICE: "价格偏高",
+  SPEC_MISMATCH: "规格/指标不匹配",
+  SAMPLE_FAIL: "试样未通过",
+  COMPETITOR: "选用竞品",
+  BUDGET_DELAY: "项目暂缓/无预算",
+  NO_RESPONSE: "长期失联",
+  OTHER: "其他原因",
+};
+
+export const FOLLOW_URGENCY_MAP: Record<string, TagMeta> = {
+  OVERDUE: { label: "已逾期", type: "danger" },
+  DUE_TODAY: { label: "今日待跟进", type: "primary" },
+  POOL_RISK: { label: "掉保预警", type: "danger" },
+  STALE: { label: "超7天未跟", type: "warning" },
+  NO_FOLLOW: { label: "从未跟进", type: "info" },
+};
+
 export const DATA_SCOPE_MAP: Record<string, string> = {
   SELF: "仅本人",
   SHOP: "负责店铺",
@@ -235,10 +272,53 @@ export const AUDIT_MODULE_MAP: Record<string, string> = {
   partner: "客商与报价",
   product: "原料商品库",
   order: "销售订单",
+  contract: "合同管理",
   fulfillment: "发货与退货",
   purchase: "采购管理",
   inventory: "批次库存",
   finance: "财务结算",
+};
+
+export const CONTRACT_DIRECTION_MAP: Record<string, TagMeta> = {
+  SALES: { label: "销售合同", type: "primary" },
+  PURCHASE: { label: "采购合同", type: "warning" },
+};
+
+export const CONTRACT_TYPE_MAP: Record<string, TagMeta> = {
+  SPOT: { label: "现货合同", type: "primary" },
+  MONTHLY: { label: "月结合同", type: "warning" },
+  FRAMEWORK: { label: "框架协议", type: "info" },
+};
+
+export const CONTRACT_STATUS_MAP: Record<string, TagMeta> = {
+  DRAFT: { label: "草稿", type: "info" },
+  PENDING_REVIEW: { label: "待审核", type: "warning" },
+  APPROVED: { label: "已定稿", type: "primary" },
+  SENT: { label: "已发送对方", type: "primary" },
+  SIGNED: { label: "已双签", type: "success" },
+  EXECUTING: { label: "履约中", type: "success" },
+  COMPLETED: { label: "履约完成", type: "success" },
+  VOIDED: { label: "已作废", type: "danger" },
+  EXPIRED: { label: "已过期", type: "info" },
+};
+
+export const CONTRACT_TAX_MODE_MAP: Record<string, string> = {
+  TAX_INCLUDED_13: "含 13% 增值税（专票/普票）",
+  TAX_INCLUDED_3: "含 3% 增值税（小规模）",
+  TAX_INCLUDED_1: "含 1% 增值税（小规模优惠）",
+  TAX_EXCLUDED: "未税（不含税）",
+};
+
+export const CONTRACT_SETTLEMENT_TYPE_MAP: Record<string, string> = {
+  PREPAID: "款到发货（现结）",
+  MONTHLY: "月结账期",
+  DEPOSIT_BALANCE: "定金 + 尾款",
+};
+
+export const CONTRACT_FREIGHT_PAYER_MAP: Record<string, string> = {
+  SELLER: "卖方承担（包邮）",
+  BUYER: "买方承担",
+  COLLECT: "物流到付",
 };
 
 export const AUDIT_ACTION_MAP: Record<string, string> = {
@@ -256,6 +336,11 @@ export const AUDIT_ACTION_MAP: Record<string, string> = {
   delete_role: "删除角色",
   assign_user_roles: "分配账号角色",
   assign_role_permissions: "配置角色权限",
+  cli_create_user: "脚本新建账号",
+  cli_reset_password: "脚本重置密码",
+  cli_admin_auth_failed: "脚本管理员认证失败",
+  cli_admin_auth_locked: "脚本管理员认证锁定",
+  cli_admin_auth_denied: "脚本越权尝试拦截",
 
   // Common CRUD & Order
   create: "新建单据",
@@ -269,6 +354,7 @@ export const AUDIT_ACTION_MAP: Record<string, string> = {
   ship: "单包裹发货",
   ship_batch: "混合拆包发货",
   sign_delivery: "确认物流签收",
+  update_delivery_tracking: "上传/更新快递单号",
   sales_return: "登记销售退货",
   update_return_status: "变更退货状态",
   create_sample: "新建客户打样",
@@ -279,6 +365,9 @@ export const AUDIT_ACTION_MAP: Record<string, string> = {
   inbound: "手动入库",
   inbound_batch_bulk: "批量手动入库",
   fefo_deduct: "FEFO 批次扣减",
+  deduct_specific_batch: "指定批次出库",
+  reverse_sample_outbound: "样品取消回库",
+  restock_from_return: "退货质检回库",
   lock: "锁定库存",
   unlock: "解锁库存",
   scrap: "库存报废",
@@ -303,6 +392,7 @@ export const AUDIT_ACTION_MAP: Record<string, string> = {
   apply_adjustment_pending: "大额应收调整待审",
   credit_memo_auto: "退货自动冲减应收",
   post_statement_refund: "出账后退款重算",
+  recalculate_monthly_statement: "月结账单重算",
   generate_monthly_statement: "生成月结对账单",
   confirm_monthly_statement: "确认月结账单",
   settle_monthly_statement: "月结账单核销",
@@ -320,6 +410,10 @@ export const AUDIT_ACTION_MAP: Record<string, string> = {
   claim_customer_from_pool: "公海认领客户",
   release_customer_to_pool: "客户释放至公海",
   create_customer_follow_up: "新增客户跟进",
+  update_customer_follow_up: "编辑客户跟进",
+  comment_customer_follow_up: "主管点评客户跟进",
+  delete_customer_follow_up: "删除客户跟进",
+  batch_release_customers_to_pool: "批量释放客户至公海",
   delete_supplier: "删除供应商",
   create_supplier_quotes: "批量登记供应商报价",
 
@@ -331,4 +425,17 @@ export const AUDIT_ACTION_MAP: Record<string, string> = {
   delete_warehouse: "删除仓库",
   update_employee_status: "变更员工在离职状态",
   assign_shop_charge: "指派店铺负责人",
+
+  // Contract
+  create_template: "新建合同模板",
+  update_template: "编辑合同模板",
+  duplicate: "复制合同草稿",
+  submit: "提交合同",
+  approve: "审批通过合同",
+  reject: "驳回合同草稿",
+  mark_sent: "标记合同已发送",
+  mark_signed: "标记合同已双签",
+  complete: "标记合同履约完成",
+  void: "作废合同",
+  upload_signed_file: "上传合同签章扫描件",
 };

@@ -1,5 +1,6 @@
 import { http, type HttpRequestConfig } from "@/utils/request";
 import type {
+  DeliveryLogisticsTrace,
   DeliveryNote,
   PaginatedData,
   SalesReturnDisposition,
@@ -7,6 +8,11 @@ import type {
   SampleOrder,
   ShipPaymentWarning,
 } from "@/types/api";
+
+export interface DeliveryTrackingUpdatePayload {
+  logistics_company: string;
+  tracking_no: string;
+}
 
 export interface DeliveryListQuery {
   order_id?: number;
@@ -159,6 +165,16 @@ export const fulfillmentApi = {
     http.post<ShipOrderBatchResponse>("/fulfillment/deliveries/batch", data),
   signDelivery: (id: number) =>
     http.patch<DeliveryNote>(`/fulfillment/deliveries/${id}/sign`),
+  updateDeliveryTracking: (deliveryId: number, data: DeliveryTrackingUpdatePayload) =>
+    http.patch<DeliveryNote>(`/fulfillment/deliveries/${deliveryId}/tracking`, data),
+  getDeliveryTrace: (deliveryId: number, config?: HttpRequestConfig) =>
+    http.get<DeliveryLogisticsTrace>(
+      `/fulfillment/logistics/deliveries/${deliveryId}/trace`,
+      undefined,
+      config,
+    ),
+  refreshDeliveryTrace: (deliveryId: number) =>
+    http.post<DeliveryLogisticsTrace>(`/fulfillment/logistics/deliveries/${deliveryId}/refresh`),
 
   listReturns: (params?: ReturnListQuery, config?: HttpRequestConfig) =>
     http.get<PaginatedData<SalesReturnNote>>("/fulfillment/returns", params, config),

@@ -345,3 +345,69 @@ def test_return_rejects_purchase_item_from_another_supplier(client, auth_headers
     )
     assert response.status_code == 400, response.get_json()
     assert "供应商不一致" in response.get_json()["message"]
+
+
+def test_return_cannot_reject_or_cancel_while_active_claim_linked(client, auth_headers, app):
+    wh, supplier, sku = _setup_stock(client, auth_headers)
+    batch_id = _batch_id(app, "B-PR-01")
+
+    ret = client.post(
+        "/api/v1/purchases/returns",
+        headers=auth_headers,
+        json={
+            "supplier_id": supplier["id"],
+            "warehouse_id": wh["id"],
+            "items": [
+                {
+                    "sku_id": sku["id"],
+                    "batch_id": batch_id,
+                    "quantity": "2.0000",
+                    "unit": "kg",
+                }
+            ],
+        },
+    ).get_json()["data"]
+
+    claim = client.post(
+        "/api/v1/purchases/claims",
+        headers=auth_headers,
+        json={
+            "supplier_id": supplier["id"],
+            "purchase_return_id": ret["id"],
+            "claim_type": "DEDUCT",
+            "amount": "100.00",
+            "reason": "退供质量扣款",
+        },
+    ).get_json()["data"]
+
+    # Reject and cancel must both be blocked while the linked claim is active
+    reject_resp = client.post(
+        f"/api/v1/purchases/returns/{ret['id']}/reject",
+        headers=auth_headers,
+        json={"reason": "尝试驳回已关联索赔的退供单"},
+    )
+    assert reject_resp.status_code == 400, reject_resp.get_json()
+    assert "已关联有效索赔单" in reject_resp.get_json()["message"]
+
+    cancel_resp = client.post(
+        f"/api/v1/purchases/returns/{ret['id']}/cancel",
+        headers=auth_headers,
+        json={"reason": "尝试取消已关联索赔的退供单"},
+    )
+    assert cancel_resp.status_code == 400, cancel_resp.get_json()
+    assert "已关联有效索赔单" in cancel_resp.get_json()["message"]
+
+    # Cancelling the unsettled claim unblocks cancelling/rejecting the return
+    claim_cancel = client.post(
+        f"/api/v1/purchases/claims/{claim['id']}/cancel",
+        headers=auth_headers,
+    )
+    assert claim_cancel.status_code == 200, claim_cancel.get_json()
+
+    reject_after = client.post(
+        f"/api/v1/purchases/returns/{ret['id']}/reject",
+        headers=auth_headers,
+        json={"reason": "作废索赔后允许驳回"},
+    )
+    assert reject_after.status_code == 200, reject_after.get_json()
+    assert reject_after.get_json()["data"]["status"] == "REJECTED"

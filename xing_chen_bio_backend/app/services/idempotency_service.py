@@ -12,7 +12,7 @@ import secrets
 from typing import Any
 
 from flask import current_app, has_app_context, has_request_context, request
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.exceptions import BusinessError, ConflictError
@@ -406,3 +406,18 @@ class IdempotencyService:
             raise ConflictError(
                 f"{conflict_label}检测到并发重复提交完全相同的请求，服务端已自动拦截防重"
             ) from exc
+
+    @classmethod
+    def release_auto_keys(
+        cls,
+        *,
+        biz_types: tuple[str, ...],
+        biz_id: str | int,
+    ) -> None:
+        db.session.execute(
+            delete(IdempotencyRecord).where(
+                IdempotencyRecord.biz_type.in_(biz_types),
+                IdempotencyRecord.biz_id == str(biz_id),
+                IdempotencyRecord.idempotency_key.like("auto:%"),
+            )
+        )

@@ -2,7 +2,7 @@
   <el-drawer
     :model-value="modelValue"
     :title="`订单全链路详情 - ${order?.order_no || ''}`"
-    size="860px"
+    size="min(860px, 100vw)"
     @update:model-value="emit('update:modelValue', $event)"
   >
     <div v-loading="loading">
@@ -70,6 +70,31 @@
             </strong>
           </el-descriptions-item>
           <el-descriptions-item label="归属销售">{{ appStore.employeeName(order.employee_id, order.employee_name) }}</el-descriptions-item>
+          <el-descriptions-item label="关联合同" :span="2">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
+              <template v-if="order.contract_id">
+                <el-button link type="primary" size="small" class="mono" @click="goLinkedContract(order.contract_id)">
+                  {{ order.contract_no || `合同 #${order.contract_id}` }}
+                </el-button>
+              </template>
+              <span v-else style="color: var(--xc-text-muted)">暂未关联合同</span>
+              <el-button
+                v-if="
+                  authStore.canWriteSalesContracts &&
+                  !order.contract_id &&
+                  order.order_type !== 'BRUSH' &&
+                  order.order_status !== 'CANCELLED'
+                "
+                type="primary"
+                plain
+                size="small"
+                icon="Document"
+                @click="goCreateContractFromOrder(order)"
+              >
+                生成销售合同
+              </el-button>
+            </div>
+          </el-descriptions-item>
           <el-descriptions-item label="收货人 / 电话" :span="2">
             {{ order.consignee || "-" }} {{ order.consignee_phone }}
           </el-descriptions-item>
@@ -167,16 +192,16 @@
         <div
           v-for="dn in order.deliveries || []"
           :key="dn.id"
-          style="border: 1px solid var(--el-border-color-lighter); border-radius: 8px; padding: 12px; margin-bottom: 12px"
+          class="delivery-batch-card"
         >
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 8px">
-            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+          <div class="delivery-batch-head">
+            <div class="delivery-batch-title">
               <el-tag size="small" type="info">第 {{ dn.batch_seq || "-" }} 批</el-tag>
-              <span class="mono" style="font-weight: 600">{{ dn.delivery_no }}</span>
+              <span class="mono delivery-batch-no">{{ dn.delivery_no }}</span>
               <el-tag :type="dn.delivery_type === 'DROP_SHIP' ? 'warning' : 'primary'" size="small">
                 {{ dn.delivery_type === "DROP_SHIP" ? "供应商代发" : "自仓发货" }}
               </el-tag>
-              <span style="font-size: 12px; color: var(--xc-text-muted)">
+              <span class="delivery-batch-source">
                 {{
                   dn.delivery_type === "DROP_SHIP"
                     ? `代发商：${appStore.supplierName(dn.supplier_id, dn.supplier_name)}`
@@ -184,18 +209,74 @@
                 }}
               </span>
             </div>
-            <el-tag :type="DELIVERY_STATUS_MAP[dn.status]?.type || 'info'" size="small">
-              {{ DELIVERY_STATUS_MAP[dn.status]?.label || dn.status }}
-            </el-tag>
+            <div class="delivery-batch-badges">
+              <span v-if="dn.needs_sign_confirm" class="delivery-sign-badge">
+                <el-icon><Check /></el-icon>
+                <span>物流已签收，待确认</span>
+              </span>
+              <el-tag
+                v-if="dn.tracking_no"
+                :type="getLogisticsTransitStateMeta(dn.transit_state).type"
+                size="small"
+                effect="plain"
+              >
+                {{ getLogisticsTransitStateMeta(dn.transit_state).label }}
+              </el-tag>
+              <el-tag :type="DELIVERY_STATUS_MAP[dn.status]?.type || 'info'" size="small">
+                {{ DELIVERY_STATUS_MAP[dn.status]?.label || dn.status }}
+              </el-tag>
+            </div>
           </div>
 
-          <div style="font-size: 12px; color: var(--xc-text-muted); margin-bottom: 8px; display: flex; gap: 16px; flex-wrap: wrap">
-            <span>物流：{{ dn.logistics_company || "-" }}</span>
-            <span>单号：<span class="mono">{{ dn.tracking_no || "-" }}</span></span>
-            <span>物流成本：{{ formatMoney(dn.shipping_cost) }}</span>
-            <span>发货时间：{{ formatDateTime(dn.ship_time) }}</span>
-            <span v-if="dn.remark">备注：{{ dn.remark }}</span>
+          <div class="delivery-batch-meta-bar">
+            <div class="delivery-batch-meta">
+              <span>物流：{{ dn.logistics_company || "-" }}</span>
+              <span>单号：<span class="mono tabular">{{ dn.tracking_no || "-" }}</span></span>
+              <span>物流成本：{{ formatMoney(dn.shipping_cost) }}</span>
+              <span>发货时间：{{ formatDateTime(dn.ship_time) }}</span>
+              <span v-if="dn.remark">备注：{{ dn.remark }}</span>
+            </div>
+            <div class="delivery-batch-actions">
+              <el-button
+                v-if="dn.tracking_no"
+                link
+                type="primary"
+                size="small"
+                @click="openTraceDrawer(dn.id)"
+              >
+                查路由
+              </el-button>
+              <el-button
+                v-if="canEditTracking"
+                link
+                type="primary"
+                size="small"
+                @click="openTrackingDialog(dn)"
+              >
+                {{ dn.tracking_no ? "改单号" : "上传单号" }}
+              </el-button>
+            </div>
           </div>
+
+          <button
+            v-if="dn.tracking_no"
+            type="button"
+            class="delivery-route-strip"
+            :title="dn.latest_route_context || '点击查看完整物流轨迹'"
+            @click="openTraceDrawer(dn.id)"
+          >
+            <span class="delivery-route-strip-main">
+              <span class="delivery-route-strip-text" :class="{ 'is-empty': !dn.latest_route_context }">
+                {{ dn.latest_route_context || "暂无最新路由，点击查看或刷新轨迹" }}
+              </span>
+              <span v-if="dn.trace_error" class="delivery-route-strip-error">
+                （{{ dn.trace_error }}）
+              </span>
+            </span>
+            <span v-if="dn.latest_route_time" class="delivery-route-strip-time tabular">
+              {{ formatDateTime(dn.latest_route_time) }}
+            </span>
+          </button>
 
           <DeliveryItemsTable :items="dn.items || []" show-remark />
         </div>
@@ -243,26 +324,47 @@
         </template>
       </template>
     </div>
+
+    <LogisticsTraceDrawer
+      v-model="traceDrawerVisible"
+      :delivery-id="activeTraceDeliveryId"
+      @refreshed="notifyTrackingUpdated"
+      @signed="notifyTrackingUpdated"
+    />
+
+    <DeliveryTrackingDialog
+      v-model="trackingDialogVisible"
+      :delivery="trackingDialogTarget"
+      @success="notifyTrackingUpdated"
+    />
   </el-drawer>
 </template>
 
 <script setup lang="ts">
+import { computed, ref } from "vue";
+import { useRouter } from "vue-router";
 import DeliveryItemsTable from "@/components/DeliveryItemsTable.vue";
+import DeliveryTrackingDialog, {
+  type DeliveryTrackingTarget,
+} from "@/components/DeliveryTrackingDialog.vue";
+import LogisticsTraceDrawer from "@/components/LogisticsTraceDrawer.vue";
 import { useAppStore } from "@/stores/app";
-import type { OrderInfo } from "@/types/api";
+import { useAuthStore } from "@/stores/auth";
+import type { DeliveryNote, OrderInfo } from "@/types/api";
 import {
   COST_SOURCE_LABEL,
   DELIVERY_STATUS_MAP,
   formatDateTime,
   formatMoney,
   formatPayMethod,
+  getLogisticsTransitStateMeta,
   ORDER_LINE_TYPE_MAP,
   ORDER_STATUS_MAP,
   REFUND_STATUS_MAP,
 } from "@/utils/format";
 import { formatQtyNumber } from "@/utils/unit";
 
-defineProps<{
+const props = defineProps<{
   modelValue: boolean;
   order: OrderInfo | null;
   loading?: boolean;
@@ -272,7 +374,195 @@ const emit = defineEmits<{
   (e: "update:modelValue", value: boolean): void;
   (e: "edit", order: OrderInfo): void;
   (e: "ship", order: OrderInfo): void;
+  (e: "tracking-updated", orderId?: number): void;
 }>();
 
+const router = useRouter();
 const appStore = useAppStore();
+const authStore = useAuthStore();
+
+const traceDrawerVisible = ref(false);
+const activeTraceDeliveryId = ref<number | null>(null);
+const trackingDialogVisible = ref(false);
+const trackingDialogTarget = ref<DeliveryTrackingTarget | null>(null);
+
+const canEditTracking = computed(
+  () =>
+    authStore.hasPerm("fulfillment:ship") &&
+    Boolean(props.order) &&
+    props.order?.order_status !== "CANCELLED",
+);
+
+function openTraceDrawer(deliveryId: number) {
+  activeTraceDeliveryId.value = deliveryId;
+  traceDrawerVisible.value = true;
+}
+
+function openTrackingDialog(dn: DeliveryNote) {
+  trackingDialogTarget.value = {
+    id: dn.id,
+    delivery_no: dn.delivery_no,
+    logistics_company: dn.logistics_company,
+    tracking_no: dn.tracking_no,
+  };
+  trackingDialogVisible.value = true;
+}
+
+function notifyTrackingUpdated() {
+  emit("tracking-updated", props.order?.id);
+}
+
+function goLinkedContract(contractId: number) {
+  emit("update:modelValue", false);
+  router.push({ path: "/contracts", query: { contract_id: String(contractId), direction: "SALES" } });
+}
+
+function goCreateContractFromOrder(order: OrderInfo) {
+  emit("update:modelValue", false);
+  router.push({
+    path: "/contracts/editor",
+    query: { direction: "SALES", source_order_id: String(order.id) },
+  });
+}
 </script>
+
+<style scoped>
+.delivery-batch-card {
+  padding: 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--xc-border);
+  border-radius: 8px;
+  background: var(--xc-card-bg);
+}
+
+.delivery-batch-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.delivery-batch-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.delivery-batch-no {
+  font-weight: 600;
+  color: var(--xc-text);
+}
+
+.delivery-batch-source {
+  font-size: 12px;
+  color: var(--xc-text-muted);
+}
+
+.delivery-batch-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.delivery-sign-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border: 1px solid color-mix(in srgb, var(--xc-positive) 45%, transparent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--xc-positive) 14%, transparent);
+  color: var(--xc-positive);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.delivery-batch-meta-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 8px;
+}
+
+.delivery-batch-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 12px;
+  color: var(--xc-text-secondary);
+}
+
+.delivery-batch-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.delivery-route-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--xc-border);
+  border-radius: 6px;
+  background: var(--xc-surface-muted);
+  text-align: left;
+  cursor: pointer;
+}
+
+.delivery-route-strip:hover {
+  border-color: var(--xc-primary);
+}
+
+.delivery-route-strip-main {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.delivery-route-strip-text {
+  color: var(--xc-text);
+}
+
+.delivery-route-strip-text.is-empty {
+  color: var(--xc-text-muted);
+}
+
+.delivery-route-strip-error {
+  color: var(--xc-warning);
+}
+
+.delivery-route-strip-time {
+  flex: 0 0 auto;
+  color: var(--xc-text-muted);
+  font-size: 11.5px;
+}
+
+@media (max-width: 600px) {
+  .delivery-route-strip {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .delivery-route-strip-main {
+    width: 100%;
+    white-space: normal;
+  }
+}
+</style>

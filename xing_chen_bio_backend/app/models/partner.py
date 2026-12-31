@@ -51,6 +51,10 @@ class Customer(BaseModel, TimestampMixin, SoftDeleteMixin):
     follow_stage: Mapped[str | None] = mapped_column(
         String(20), nullable=True, default=CustomerFollowStage.LEAD.value
     )
+    expected_amount: Mapped[Decimal | None] = mapped_column(
+        Numeric(14, 2), nullable=True, default=None
+    )
+    lost_reason: Mapped[str | None] = mapped_column(String(50), nullable=True, default="")
     last_follow_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     next_follow_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     order_count: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
@@ -106,15 +110,23 @@ class CustomerFollowUp(BaseModel, TimestampMixin, SoftDeleteMixin):
     customer_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
     shop_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
     employee_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    contact_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True, default=None)
     follow_type: Mapped[str] = mapped_column(
         String(20), nullable=False, default=FollowUpType.WECHAT.value
     )
     stage: Mapped[str] = mapped_column(
         String(20), nullable=False, default=CustomerFollowStage.CONTACTING.value
     )
+    expected_amount: Mapped[Decimal | None] = mapped_column(
+        Numeric(14, 2), nullable=True, default=None
+    )
+    lost_reason: Mapped[str | None] = mapped_column(String(50), nullable=True, default="")
     content: Mapped[str] = mapped_column(String(2000), nullable=False)
     next_follow_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     next_plan: Mapped[str | None] = mapped_column(String(500), nullable=True, default="")
+    manager_comment: Mapped[str | None] = mapped_column(String(500), nullable=True, default="")
+    commented_by: Mapped[int | None] = mapped_column(UBigInt, nullable=True, default=None)
+    commented_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
 
 
 class Supplier(BaseModel, TimestampMixin, SoftDeleteMixin):

@@ -5,10 +5,26 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, DateTime, Index, Numeric, String, UniqueConstraint
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.constants import DeliveryStatus, DeliveryType, ReturnStatus, SampleStatus
+from app.core.constants import (
+    DeliveryStatus,
+    DeliveryType,
+    LogisticsSubscribeStatus,
+    LogisticsTransitState,
+    ReturnStatus,
+    SampleStatus,
+)
 from app.models.base import (
     BaseModel,
     CreatedOnlyMixin,
@@ -220,3 +236,42 @@ class SampleItem(BaseModel, CreatedOnlyMixin):
     sample_fee: Mapped[Decimal] = mapped_column(
         Numeric(14, 2), nullable=False, default=Decimal("0.00")
     )
+
+
+class LogisticsTrace(BaseModel, TimestampMixin):
+    """标准化物流路由快照表 (`logistics_trace`), 按 (carrier_code, tracking_no) 去重共享."""
+
+    __tablename__ = "logistics_trace"
+    __table_args__ = (
+        UniqueConstraint("carrier_code", "tracking_no", name="uk_lt_carrier_tracking"),
+        Index("idx_lt_tracking_no", "tracking_no"),
+        Index("idx_lt_poll_queue", "is_terminal", "next_poll_at"),
+        CheckConstraint(
+            "transit_state IN ('UNKNOWN', 'PENDING_PICKUP', 'IN_TRANSIT', "
+            "'OUT_FOR_DELIVERY', 'SIGNED', 'EXCEPTION', 'RETURNED')",
+            name="chk_lt_state",
+        ),
+        CheckConstraint("is_terminal IN (0, 1)", name="chk_lt_terminal"),
+    )
+
+    carrier_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    carrier_name: Mapped[str] = mapped_column(String(50), nullable=False, default="")
+    tracking_no: Mapped[str] = mapped_column(String(64), nullable=False)
+    phone_tail: Mapped[str | None] = mapped_column(String(16), nullable=True, default="")
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    transit_state: Mapped[str] = mapped_column(
+        String(24), nullable=False, default=LogisticsTransitState.UNKNOWN.value
+    )
+    latest_context: Mapped[str | None] = mapped_column(String(500), nullable=True, default="")
+    latest_location: Mapped[str | None] = mapped_column(String(100), nullable=True, default="")
+    latest_node_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    signed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    traces_json: Mapped[str | None] = mapped_column(Text, nullable=True, default="[]")
+    is_terminal: Mapped[int] = mapped_column(UTinyInt, nullable=False, default=0)
+    subscribe_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=LogisticsSubscribeStatus.NONE.value
+    )
+    last_queried_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    next_poll_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    poll_fail_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")

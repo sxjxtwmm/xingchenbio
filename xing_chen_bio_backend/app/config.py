@@ -5,12 +5,19 @@ from __future__ import annotations
 import os
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parents[1]
 
 
 def _as_bool(value: str | None, default: bool = False) -> bool:
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+DEFAULT_REFUND_APPROVAL_THRESHOLD = Decimal("1000")
+_REFUND_APPROVAL_DISABLE_TOKENS = frozenset({"0", "off", "false", "disabled", "none"})
 
 
 def _as_positive_decimal(value: str | None) -> Decimal | None:
@@ -20,6 +27,19 @@ def _as_positive_decimal(value: str | None) -> Decimal | None:
         parsed = Decimal(value.strip())
     except InvalidOperation:
         return None
+    return parsed if parsed > 0 else None
+
+
+def _resolve_refund_approval_threshold(raw: str | None) -> Decimal | None:
+    if raw is None or not raw.strip():
+        return DEFAULT_REFUND_APPROVAL_THRESHOLD
+    cleaned = raw.strip().lower()
+    if cleaned in _REFUND_APPROVAL_DISABLE_TOKENS:
+        return None
+    try:
+        parsed = Decimal(cleaned)
+    except InvalidOperation:
+        return DEFAULT_REFUND_APPROVAL_THRESHOLD
     return parsed if parsed > 0 else None
 
 
@@ -42,6 +62,9 @@ class BaseConfig:
     SECRET_KEY = os.getenv("SECRET_KEY", "dev-secret-key-change-me")
     REQUIRE_IDEMPOTENCY_KEY = _as_bool(os.getenv("REQUIRE_IDEMPOTENCY_KEY"), False)
     IDEMPOTENCY_AUTO_WINDOW_SECONDS = int(os.getenv("IDEMPOTENCY_AUTO_WINDOW_SECONDS", "30"))
+    CUSTOMER_STALE_WARNING_DAYS = max(int(os.getenv("CUSTOMER_STALE_WARNING_DAYS", "7")), 1)
+    CUSTOMER_POOL_RISK_DAYS = max(int(os.getenv("CUSTOMER_POOL_RISK_DAYS", "15")), 1)
+    CUSTOMER_AUTO_RECYCLE_DAYS = max(int(os.getenv("CUSTOMER_AUTO_RECYCLE_DAYS", "0")), 0)
     JSON_AS_ASCII = False
     JSON_SORT_KEYS = False
 
@@ -67,9 +90,19 @@ class BaseConfig:
     # 审批通过后才真正入账（回写付款状态/关闭退货单/冲减账单）。
     # 默认 1000.00 元；显式设为 0 或 off 时关闭强制审批。
     # 月结退货自动贷项冲减(credit_memo)由退货入库生成，不走此人工审核。
-    REFUND_APPROVAL_THRESHOLD = _as_positive_decimal(
-        os.getenv("REFUND_APPROVAL_THRESHOLD", "1000")
+    REFUND_APPROVAL_THRESHOLD = _resolve_refund_approval_threshold(
+        os.getenv("REFUND_APPROVAL_THRESHOLD")
     )
+
+    # 电子合同轻审批阈值与双签扫描件归档配置
+    CONTRACT_APPROVAL_THRESHOLD = Decimal(
+        os.getenv("CONTRACT_APPROVAL_THRESHOLD", "50000.00")
+    )
+    CONTRACT_UPLOAD_DIR = os.getenv(
+        "CONTRACT_UPLOAD_DIR",
+        str(BASE_DIR / "instance" / "uploads" / "contracts"),
+    )
+    CONTRACT_MAX_UPLOAD_MB = int(os.getenv("CONTRACT_MAX_UPLOAD_MB", "10"))
 
     # 发货收款风控（P2-4/L7，2026-12-23）：针对“先款后货(PREPAID)却仍有未收余额”的订单。
     # off   = 完全不评估（旧行为）；
@@ -138,6 +171,18 @@ class BaseConfig:
     LOGISTICS_PROVIDER = os.getenv("LOGISTICS_PROVIDER", "kuaidi100")
     LOGISTICS_APP_KEY = os.getenv("LOGISTICS_APP_KEY", "")
     LOGISTICS_CUSTOMER_CODE = os.getenv("LOGISTICS_CUSTOMER_CODE", "")
+    LOGISTICS_WEBHOOK_URL = os.getenv("LOGISTICS_WEBHOOK_URL", "")
+    LOGISTICS_WEBHOOK_SECRET = os.getenv("LOGISTICS_WEBHOOK_SECRET", "")
+    LOGISTICS_REFRESH_COOLDOWN_SECONDS = max(
+        int(os.getenv("LOGISTICS_REFRESH_COOLDOWN_SECONDS", "600")), 0
+    )
+    LOGISTICS_SYNC_ON_WRITE = _as_bool(os.getenv("LOGISTICS_SYNC_ON_WRITE"), True)
+    LOGISTICS_HTTP_TIMEOUT_SECONDS = float(
+        os.getenv("LOGISTICS_HTTP_TIMEOUT_SECONDS", "3.0")
+    )
+    LOGISTICS_POLL_MAX_AGE_DAYS = max(
+        int(os.getenv("LOGISTICS_POLL_MAX_AGE_DAYS", "30")), 1
+    )
 
 
 class DevelopmentConfig(BaseConfig):
@@ -165,6 +210,12 @@ class TestingConfig(BaseConfig):
     # 测试用例大量构造登录失败/账号锁定，关闭 IP 维度限流以免相互污染
     LOGIN_IP_LIMIT_ENABLED = False
     JWT_SECRET_KEY = "test-jwt-secret-key-at-least-32-bytes-long!"
+    LOGISTICS_PROVIDER = "kuaidi100"
+    LOGISTICS_APP_KEY = ""
+    LOGISTICS_CUSTOMER_CODE = ""
+    LOGISTICS_WEBHOOK_URL = ""
+    LOGISTICS_WEBHOOK_SECRET = ""
+    LOGISTICS_SYNC_ON_WRITE = True
 
 
 class ProductionConfig(BaseConfig):

@@ -32,6 +32,7 @@ class OrderInfo(BaseModel, TimestampMixin, SoftDeleteMixin):
         Index("idx_order_company_employee", "employee_id"),
         Index("idx_order_source_order", "source_order_id"),
         Index("idx_order_source_return", "source_return_id"),
+        Index("idx_order_contract", "contract_id"),
         Index("idx_order_settle_stmt_created", "settlement_type", "statement_id", "created_at"),
     )
 
@@ -73,6 +74,7 @@ class OrderInfo(BaseModel, TimestampMixin, SoftDeleteMixin):
     # 售后 0 元补发单溯源：关联原销售单 / 销售退货单（普通订单为空）。
     source_order_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
     source_return_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    contract_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
 
 
 class OrderItem(BaseModel, TimestampMixin, SoftDeleteMixin):

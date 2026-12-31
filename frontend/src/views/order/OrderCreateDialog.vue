@@ -8,6 +8,23 @@
     @closed="onClosed"
   >
     <el-alert
+      v-if="linkedContract"
+      type="info"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 12px"
+    >
+      <template #title>
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
+          <span>
+            关联销售合同：<strong class="mono">{{ linkedContract.contract_no }}</strong>（{{ linkedContract.title }} · 总额 {{ formatMoney(linkedContract.total_amount) }}）
+          </span>
+          <el-button link type="info" size="small" @click="linkedContract = null">解除关联</el-button>
+        </div>
+      </template>
+    </el-alert>
+
+    <el-alert
       v-if="idem.conflictNotice.value"
       type="warning"
       show-icon
@@ -334,6 +351,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from "vue";
 import { ElMessage, type FormInstance, type FormRules } from "element-plus";
+import { contractApi } from "@/api/contract";
 import { orderApi, type OrderCreateItemPayload } from "@/api/order";
 import { partnerApi } from "@/api/partner";
 import { productApi } from "@/api/product";
@@ -344,7 +362,7 @@ import SpecQtyInput from "@/components/SpecQtyInput.vue";
 import { useIdempotencyToken } from "@/composables/useIdempotencyToken";
 import { useLatestAsync } from "@/composables/useLatestAsync";
 import { useAppStore } from "@/stores/app";
-import type { Customer, CustomerCreditSummary, SkuCostItem } from "@/types/api";
+import type { ContractDetail, Customer, CustomerCreditSummary, SkuCostItem } from "@/types/api";
 import { COST_SOURCE_LABEL, formatMoney } from "@/utils/format";
 import { formatQtyNumber, isSameUnit, skuUnitScaleFactor } from "@/utils/unit";
 
@@ -368,8 +386,10 @@ interface OrderLineDraft {
   line_reason: string;
 }
 
-defineProps<{
+const props = defineProps<{
   modelValue: boolean;
+  initialCustomerId?: number | null;
+  initialContractId?: number | null;
 }>();
 
 const emit = defineEmits<{
@@ -387,6 +407,7 @@ const skuCatalog = ref<SkuCostItem[]>([]);
 const extraSkuMap = ref<Map<number, SkuCostItem>>(new Map());
 const selectedCustomerCredit = ref<CustomerCreditSummary | null>(null);
 const selectedCustomerSettlement = ref<"PREPAID" | "MONTHLY">("PREPAID");
+const linkedContract = ref<ContractDetail | null>(null);
 const lastAutoConsignee = ref("");
 const lastAutoPhone = ref("");
 
@@ -698,6 +719,7 @@ async function onOpen() {
   orderForm.items = [];
   selectedCustomerCredit.value = null;
   selectedCustomerSettlement.value = "PREPAID";
+  linkedContract.value = null;
   lastAutoConsignee.value = "";
   lastAutoPhone.value = "";
 
@@ -705,6 +727,82 @@ async function onOpen() {
     skuCatalog.value = await productApi.listSkuCostCatalog({ limit: 500 });
   } catch {
     skuCatalog.value = appStore.skus;
+  }
+
+  if (props.initialContractId) {
+    try {
+      const ct = await contractApi.get(props.initialContractId, { silent: true });
+      if (ct.direction === "SALES") {
+        linkedContract.value = ct;
+        if (ct.shop_id && appStore.writableShops.some((s) => s.id === ct.shop_id)) {
+          orderForm.shop_id = ct.shop_id;
+          onOrderShopChange();
+        }
+        if (ct.customer_id) {
+          orderForm.customer_id = ct.customer_id;
+          const cust = await partnerApi.getCustomer(ct.customer_id, { silent: true }).catch(() => null);
+          if (cust) await onOrderCustomerChange(cust);
+        }
+        if (ct.delivery_contact) {
+          orderForm.consignee = ct.delivery_contact;
+          lastAutoConsignee.value = ct.delivery_contact;
+        }
+        if (ct.delivery_phone) {
+          orderForm.consignee_phone = ct.delivery_phone.slice(0, 20);
+          lastAutoPhone.value = orderForm.consignee_phone;
+        }
+        if (ct.delivery_address) {
+          orderForm.consignee_address = ct.delivery_address;
+        }
+        orderForm.paid = ct.settlement_type !== "MONTHLY";
+        orderForm.remark = ct.remark || `关联销售合同 ${ct.contract_no}`;
+        const lines: OrderLineDraft[] = [];
+        for (const item of ct.items || []) {
+          if (!item.sku_id) continue;
+          const line = makeEmptyLine();
+          const sku = skuById(item.sku_id);
+          if (sku) {
+            applySkuItem(line, sku);
+          } else {
+            line.sku_id = item.sku_id;
+            line.product_name = item.product_name;
+            line.sku_code = item.sku_code;
+            line.package_size = item.package_size;
+            line.base_unit = item.unit || "kg";
+          }
+          line.quantity = Number(item.quantity || 1);
+          line.unit = item.unit || line.base_unit || "kg";
+          line.prev_unit = line.unit;
+          line.unit_price = Number(item.unit_price || 0);
+          line.pricing_mode = "unit_price";
+          line.markup_amount = Number((line.unit_price - scaledCostPreview(line)).toFixed(4));
+          lines.push(line);
+        }
+        if (lines.length) {
+          orderForm.items = lines;
+        }
+      }
+    } catch {
+      linkedContract.value = null;
+    }
+    return;
+  }
+
+  if (props.initialCustomerId) {
+    orderForm.customer_id = props.initialCustomerId;
+    try {
+      const cust = await partnerApi.getCustomer(props.initialCustomerId, { silent: true });
+      if (cust.owner_shop_id && appStore.writableShops.some((s) => s.id === cust.owner_shop_id)) {
+        orderForm.shop_id = cust.owner_shop_id;
+        const matchedShop = appStore.writableShops.find((s) => s.id === cust.owner_shop_id);
+        if (matchedShop) {
+          orderForm.order_channel = matchedShop.platform === "OFFLINE" ? "OFFLINE" : "ONLINE";
+        }
+      }
+      await onOrderCustomerChange(cust);
+    } catch {
+      // Fall back to manual selection
+    }
   }
 }
 
@@ -797,6 +895,7 @@ async function submitOrder() {
       remark: orderForm.remark.trim(),
       paid: orderForm.paid,
       ...(orderForm.paid ? { settlement_type: "PREPAID" } : {}),
+      contract_id: linkedContract.value?.id ?? undefined,
       idempotency_key: key || undefined,
       items: validItems,
     });

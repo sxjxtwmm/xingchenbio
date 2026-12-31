@@ -34,6 +34,7 @@ class PurchaseOrder(BaseModel, TimestampMixin, SoftDeleteMixin):
         Index("idx_po_company_supplier", "supplier_id"),
         Index("idx_po_company_employee", "employee_id"),
         Index("idx_po_company_status_ctime", "status", "created_at"),
+        Index("idx_po_contract", "contract_id"),
     )
 
     purchase_no: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -52,6 +53,7 @@ class PurchaseOrder(BaseModel, TimestampMixin, SoftDeleteMixin):
     )
     expect_arrive_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     remark: Mapped[str | None] = mapped_column(String(500), nullable=True, default="")
+    contract_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
 
 
 class PurchaseOrderItem(BaseModel, TimestampMixin, SoftDeleteMixin):

@@ -318,10 +318,23 @@ def test_sales_order_backend_markup_pricing_and_below_cost_guard(client, auth_he
     assert len(detail.get("below_cost_items", [])) == 1
     assert Decimal(detail["below_cost_items"][0]["scaled_cost"]) == Decimal("0.2000")
 
-    # 2e. 刷单单据不受低价限制
-    brush_order = client.post(
+    sales_brush = client.post(
         "/api/v1/orders",
         headers=sales_headers,
+        json={
+            "shop_id": m["shop"]["id"],
+            "order_channel": "OFFLINE",
+            "order_type": "BRUSH",
+            "customer_id": m["cust"]["id"],
+            "paid": True,
+            "items": [{"sku_id": m["sku"]["id"], "quantity": "1", "unit": "kg", "unit_price": "0.0000"}],
+        },
+    )
+    assert sales_brush.status_code == 403
+
+    brush_order = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
         json={
             "shop_id": m["shop"]["id"],
             "order_channel": "OFFLINE",

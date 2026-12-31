@@ -55,6 +55,7 @@ export interface OrderCreatePayload {
   remark?: string;
   source_order_id?: number | null;
   source_return_id?: number | null;
+  contract_id?: number | null;
   items: OrderCreateItemPayload[];
   idempotency_key?: string;
 }

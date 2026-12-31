@@ -5,7 +5,7 @@
         <el-input
           v-model="keyword"
           class="filter-control filter-search"
-          placeholder="订单号 / 平台单号 / 收货人 / 客户名"
+          placeholder="订单号 / 平台单号 / 快递单号 / 收货人 / 客户名"
           clearable
           @keyup.enter="handleSearch"
         />
@@ -137,10 +137,152 @@
           </div>
         </template>
       </el-table-column>
+      <el-table-column column-key="tracking_nos" label="快递单号" min-width="290">
+        <template #default="{ row }">
+          <button
+            v-if="!(row.tracking_items && row.tracking_items.length) && (row.delivery_count || 0) > 0"
+            type="button"
+            class="tracking-pending-btn"
+            @click.stop="openDetail(row.id)"
+          >
+            已发货 · 待上传单号
+          </button>
+          <span v-else-if="!(row.tracking_items && row.tracking_items.length)" class="tracking-empty">-</span>
+          <div v-else class="tracking-stack">
+            <div class="tracking-cell">
+              <span
+                v-if="row.tracking_items[0].logistics_company"
+                class="tracking-carrier"
+                :title="row.tracking_items[0].logistics_company"
+              >
+                {{ row.tracking_items[0].logistics_company }}
+              </span>
+              <button
+                type="button"
+                class="tracking-copy-btn mono tabular"
+                :title="`复制快递单号 ${row.tracking_items[0].tracking_no}`"
+                @click.stop="copyTrackingNo(row.tracking_items[0].tracking_no)"
+              >
+                <span class="tracking-no">{{ row.tracking_items[0].tracking_no }}</span>
+                <el-icon class="tracking-copy-icon"><CopyDocument /></el-icon>
+              </button>
+              <el-popover
+                v-if="row.tracking_items.length > 1"
+                trigger="click"
+                :width="310"
+                placement="bottom-end"
+                :fallback-placements="['bottom-end', 'top-end', 'bottom-start', 'bottom']"
+              >
+                <template #reference>
+                  <button
+                    type="button"
+                    class="tracking-more-badge tabular"
+                    :title="`查看全部 ${row.tracking_items.length} 条快递单号`"
+                    @click.stop
+                  >
+                    +{{ row.tracking_items.length - 1 }}
+                  </button>
+                </template>
+                <div class="tracking-popover">
+                  <div class="tracking-popover-head">
+                    <span>物流包裹</span>
+                    <span class="tracking-popover-count tabular">{{ row.tracking_items.length }} 条</span>
+                  </div>
+                  <div class="tracking-popover-list">
+                    <div
+                      v-for="item in row.tracking_items"
+                      :key="`${item.delivery_id}-${item.tracking_no}`"
+                      class="tracking-popover-item"
+                    >
+                      <div class="tracking-popover-meta">
+                        <span class="tracking-popover-carrier">{{ item.logistics_company || "未填物流" }}</span>
+                        <div class="tracking-popover-tags">
+                          <span v-if="item.needs_sign_confirm" class="sign-confirm-pill">
+                            <el-icon><Check /></el-icon>
+                            <span>物流已签收·待确认</span>
+                          </span>
+                          <el-tag
+                            v-else
+                            :type="getLogisticsTransitStateMeta(item.transit_state).type"
+                            size="small"
+                            effect="plain"
+                          >
+                            {{ getLogisticsTransitStateMeta(item.transit_state).label }}
+                          </el-tag>
+                          <el-tag
+                            :type="DELIVERY_STATUS_MAP[item.status]?.type || 'info'"
+                            size="small"
+                            effect="plain"
+                          >
+                            {{ DELIVERY_STATUS_MAP[item.status]?.label || item.status || "-" }}
+                          </el-tag>
+                        </div>
+                      </div>
+                      <div class="tracking-popover-row">
+                        <span class="tracking-popover-no mono tabular">{{ item.tracking_no }}</span>
+                        <div class="tracking-popover-actions">
+                          <el-button
+                            link
+                            type="primary"
+                            size="small"
+                            @click="copyTrackingNo(item.tracking_no)"
+                          >
+                            <el-icon><CopyDocument /></el-icon>
+                            <span>复制</span>
+                          </el-button>
+                          <el-button
+                            link
+                            type="primary"
+                            size="small"
+                            @click="openTraceDrawer(item.delivery_id)"
+                          >
+                            查轨迹
+                          </el-button>
+                        </div>
+                      </div>
+                      <div
+                        class="tracking-popover-route"
+                        :title="item.latest_route_context || undefined"
+                      >
+                        {{ item.latest_route_context || "暂无最新路由，点击查轨迹刷新" }}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </el-popover>
+            </div>
+            <button
+              type="button"
+              class="tracking-route-btn"
+              :title="row.tracking_items[0].latest_route_context || '点击查询最新路由'"
+              @click.stop="openTraceDrawer(row.tracking_items[0].delivery_id)"
+            >
+              <span v-if="row.tracking_items[0].needs_sign_confirm" class="sign-confirm-pill">
+                <el-icon><Check /></el-icon>
+                <span>物流已签收·待确认</span>
+              </span>
+              <el-tag
+                v-else
+                :type="getLogisticsTransitStateMeta(row.tracking_items[0].transit_state).type"
+                size="small"
+                class="tracking-state-tag"
+              >
+                {{ getLogisticsTransitStateMeta(row.tracking_items[0].transit_state).label }}
+              </el-tag>
+              <span
+                class="tracking-route-text"
+                :class="{ 'is-empty': !row.tracking_items[0].latest_route_context }"
+              >
+                {{ row.tracking_items[0].latest_route_context || "点击查询最新路由" }}
+              </span>
+            </button>
+          </div>
+        </template>
+      </el-table-column>
       <el-table-column label="下单时间" width="160">
         <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="205" fixed="right" align="center">
+      <el-table-column label="操作" width="205" :fixed="isCompactViewport ? false : 'right'" align="center">
         <template #default="{ row }">
           <el-button
             v-if="canShipRow(row)"
@@ -190,7 +332,13 @@
       </div>
     </section>
 
-    <OrderCreateDialog v-model="createDialog" @success="loadList" />
+    <OrderCreateDialog
+      v-model="createDialog"
+      :initial-customer-id="prefillCustomerId"
+      :initial-contract-id="prefillContractId"
+      @update:model-value="onCreateDialogToggle"
+      @success="loadList"
+    />
 
     <OrderShipDialog
       v-model="shipDialog"
@@ -204,6 +352,14 @@
       :loading="detailLoading"
       @edit="openEditOrder"
       @ship="openShip"
+      @tracking-updated="onOrderMutated"
+    />
+
+    <LogisticsTraceDrawer
+      v-model="traceDrawerVisible"
+      :delivery-id="activeTraceDeliveryId"
+      @refreshed="loadList"
+      @signed="onTraceSigned"
     />
 
     <OrderEditAssignDialogs
@@ -218,23 +374,33 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { orderApi } from "@/api/order";
 import ConfigurableTable from "@/components/ConfigurableTable.vue";
+import LogisticsTraceDrawer from "@/components/LogisticsTraceDrawer.vue";
 import { useActionLock } from "@/composables/useActionLock";
 import { useLatestAsync } from "@/composables/useLatestAsync";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
 import type { OrderInfo } from "@/types/api";
 import { confirmAction } from "@/utils/confirm";
-import { formatDateTime, formatMoney, ORDER_STATUS_MAP } from "@/utils/format";
+import {
+  DELIVERY_STATUS_MAP,
+  formatDateTime,
+  formatMoney,
+  getLogisticsTransitStateMeta,
+  ORDER_STATUS_MAP,
+} from "@/utils/format";
 import OrderCreateDialog from "./OrderCreateDialog.vue";
 import OrderDetailDrawer from "./OrderDetailDrawer.vue";
 import OrderEditAssignDialogs from "./OrderEditAssignDialogs.vue";
 import OrderShipDialog from "./OrderShipDialog.vue";
 import ReissueDialog from "./ReissueDialog.vue";
 
+const route = useRoute();
+const router = useRouter();
 const appStore = useAppStore();
 const authStore = useAuthStore();
 const listLoader = useLatestAsync();
@@ -242,6 +408,7 @@ const detailLoader = useLatestAsync();
 const rowLock = useActionLock();
 
 const loading = ref(false);
+const isCompactViewport = ref(typeof window !== "undefined" ? window.innerWidth <= 900 : false);
 const keyword = ref("");
 const entityFilter = ref<number | undefined>(undefined);
 const taxpayerFilter = ref<string | undefined>(undefined);
@@ -255,6 +422,8 @@ const total = ref(0);
 const orders = ref<OrderInfo[]>([]);
 
 const createDialog = ref(false);
+const prefillCustomerId = ref<number | null>(null);
+const prefillContractId = ref<number | null>(null);
 const shipDialog = ref(false);
 const shipOrderId = ref<number | null>(null);
 const detailDrawer = ref(false);
@@ -265,6 +434,8 @@ const assignDialog = ref(false);
 const dialogTargetOrder = ref<OrderInfo | null>(null);
 const reissueVisible = ref(false);
 const reissueOrder = ref<OrderInfo | null>(null);
+const traceDrawerVisible = ref(false);
+const activeTraceDeliveryId = ref<number | null>(null);
 
 const canShipRow = (row: OrderInfo) =>
   authStore.hasPerm("fulfillment:ship") &&
@@ -320,7 +491,7 @@ async function loadList() {
         taxpayer_type: taxpayerFilter.value || undefined,
         shop_id: shopFilter.value,
         order_channel: channelFilter.value || undefined,
-        order_status: statusFilter.value,
+        order_status: statusFilter.value || undefined,
         include_brush: includeBrush.value,
       },
       { signal },
@@ -345,10 +516,10 @@ function handleSearch() {
 function resetOrderFilters() {
   keyword.value = "";
   entityFilter.value = undefined;
-  taxpayerFilter.value = "";
+  taxpayerFilter.value = undefined;
   shopFilter.value = undefined;
-  channelFilter.value = "";
-  statusFilter.value = "";
+  channelFilter.value = undefined;
+  statusFilter.value = undefined;
   includeBrush.value = false;
   handleSearch();
 }
@@ -377,6 +548,15 @@ function openAssignSales(row: OrderInfo) {
 function openReissue(row: OrderInfo) {
   reissueOrder.value = row;
   reissueVisible.value = true;
+}
+
+function openTraceDrawer(deliveryId: number) {
+  activeTraceDeliveryId.value = deliveryId;
+  traceDrawerVisible.value = true;
+}
+
+function onTraceSigned() {
+  onOrderMutated(activeOrder.value?.id);
 }
 
 async function openDetail(id: number) {
@@ -447,7 +627,90 @@ function onRowCommand(cmd: string, row: OrderInfo) {
   else if (cmd === "cancel") cancelOrder(row.id);
 }
 
-onMounted(loadList);
+function onCreateDialogToggle(val: boolean) {
+  createDialog.value = val;
+  if (!val) {
+    prefillCustomerId.value = null;
+    prefillContractId.value = null;
+  }
+}
+
+function handleRouteQuery() {
+  const action = typeof route.query.action === "string" ? route.query.action : "";
+  const rawCustomerId = typeof route.query.customer_id === "string" ? Number(route.query.customer_id) : NaN;
+  const rawContractId = typeof route.query.contract_id === "string" ? Number(route.query.contract_id) : NaN;
+  const rawOrderId = typeof route.query.order_id === "string" ? Number(route.query.order_id) : NaN;
+
+  if (action === "create" && authStore.hasPerm("order:write")) {
+    prefillCustomerId.value = Number.isFinite(rawCustomerId) && rawCustomerId > 0 ? rawCustomerId : null;
+    prefillContractId.value = Number.isFinite(rawContractId) && rawContractId > 0 ? rawContractId : null;
+    createDialog.value = true;
+    router.replace({ path: route.path });
+  } else if (Number.isFinite(rawOrderId) && rawOrderId > 0) {
+    openDetail(rawOrderId);
+    router.replace({ path: route.path });
+  }
+}
+
+watch(
+  () => [route.query.action, route.query.customer_id, route.query.contract_id, route.query.order_id],
+  () => handleRouteQuery(),
+);
+
+function syncCompactViewport() {
+  isCompactViewport.value = typeof window !== "undefined" ? window.innerWidth <= 900 : false;
+}
+
+function copyTextFallback(text: string): boolean {
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "-9999px";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  try {
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+  }
+}
+
+async function copyTrackingNo(trackingNo: string) {
+  const value = trackingNo.trim();
+  if (!value) return;
+  let copied = false;
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(value);
+      copied = true;
+    } catch {
+      copied = copyTextFallback(value);
+    }
+  } else {
+    copied = copyTextFallback(value);
+  }
+  if (copied) {
+    ElMessage.success("已复制快递单号");
+  } else {
+    ElMessage.warning("复制失败，请手动复制");
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("resize", syncCompactViewport);
+  loadList();
+  handleRouteQuery();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("resize", syncCompactViewport);
+});
 </script>
 
 <style scoped>
@@ -479,8 +742,8 @@ onMounted(loadList);
 }
 
 .filter-search {
-  width: 230px;
-  flex-basis: 230px;
+  width: 280px;
+  flex-basis: 280px;
 }
 
 .filter-brush {
@@ -508,6 +771,256 @@ onMounted(loadList);
   color: var(--xc-text);
   font-size: 15px;
   font-weight: 600;
+}
+
+.tracking-empty {
+  color: var(--xc-text-muted);
+}
+
+.tracking-pending-btn {
+  padding: 2px 6px;
+  border: 1px dashed var(--xc-border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--xc-text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.tracking-pending-btn:hover {
+  border-color: var(--xc-primary);
+  color: var(--xc-primary);
+}
+
+.tracking-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tracking-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tracking-route-btn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tracking-route-btn:hover {
+  background: var(--xc-surface-muted);
+  border-color: var(--xc-border);
+}
+
+.tracking-state-tag {
+  flex: 0 0 auto;
+}
+
+.tracking-route-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--xc-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.tracking-route-text.is-empty {
+  color: var(--xc-text-muted);
+}
+
+.sign-confirm-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--xc-positive) 45%, transparent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--xc-positive) 14%, transparent);
+  color: var(--xc-positive);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.tracking-carrier {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--xc-surface-muted);
+  color: var(--xc-text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.tracking-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--xc-text);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.tracking-copy-btn:hover {
+  color: var(--xc-primary);
+  background: var(--xc-surface-muted);
+  border-color: var(--xc-border);
+}
+
+.tracking-no {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tracking-copy-icon {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--xc-text-muted);
+}
+
+.tracking-copy-btn:hover .tracking-copy-icon {
+  color: var(--xc-primary);
+}
+
+.tracking-more-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--xc-border);
+  border-radius: 4px;
+  background: var(--xc-surface-muted);
+  color: var(--xc-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tracking-more-badge:hover {
+  border-color: var(--xc-primary);
+  color: var(--xc-primary);
+}
+
+.tracking-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tracking-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--xc-border);
+  color: var(--xc-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.tracking-popover-count {
+  color: var(--xc-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.tracking-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tracking-popover-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--xc-border);
+  border-radius: 6px;
+  background: var(--xc-surface-muted);
+}
+
+.tracking-popover-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.tracking-popover-tags {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tracking-popover-carrier {
+  color: var(--xc-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.tracking-popover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tracking-popover-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+.tracking-popover-no {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--xc-text);
+  font-size: 12.5px;
+}
+
+.tracking-popover-route {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--xc-text-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
 }
 
 @media (max-width: 760px) {

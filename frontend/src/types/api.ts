@@ -191,10 +191,18 @@ export interface Customer {
   is_public_pool?: number;
   interested_products?: string[];
   follow_stage?: CustomerFollowStage;
+  expected_amount?: string | null;
+  lost_reason?: string;
   last_follow_at?: string | null;
   next_follow_at?: string | null;
   is_follow_overdue?: boolean;
   follow_overdue_days?: number;
+  stale_days?: number;
+  is_stale?: boolean;
+  is_pool_risk?: boolean;
+  urgency?: "OVERDUE" | "DUE_TODAY" | "POOL_RISK" | "STALE" | "NO_FOLLOW";
+  latest_next_plan?: string;
+  latest_follow_content?: string;
   settlement_type?: "PREPAID" | "MONTHLY";
   monthly_due_day?: number;
   credit_limit?: string;
@@ -221,6 +229,15 @@ export type CustomerFollowStage =
   | "WON"
   | "LOST";
 
+export type FollowUpLostReason =
+  | "PRICE"
+  | "SPEC_MISMATCH"
+  | "SAMPLE_FAIL"
+  | "COMPETITOR"
+  | "BUDGET_DELAY"
+  | "NO_RESPONSE"
+  | "OTHER";
+
 export interface CustomerFollowUp {
   id: number;
   customer_id: number;
@@ -230,33 +247,116 @@ export interface CustomerFollowUp {
   shop_name?: string;
   employee_id?: number | null;
   employee_name?: string;
+  contact_id?: number | null;
+  contact_name?: string;
+  contact_position?: string;
   follow_type: FollowUpType;
   stage: CustomerFollowStage;
+  expected_amount?: string | null;
+  lost_reason?: string;
   content: string;
   next_follow_at?: string | null;
   next_plan?: string;
+  manager_comment?: string;
+  commented_by?: number | null;
+  commented_by_name?: string;
+  commented_at?: string | null;
   is_next_overdue?: boolean;
   created_at?: string;
 }
 
 export interface CustomerTimelineEvent {
-  event_type: "FOLLOW_UP" | "SAMPLE" | "ORDER" | "POOL";
+  event_type:
+    | "FOLLOW_UP"
+    | "SAMPLE"
+    | "ORDER"
+    | "CONTRACT"
+    | "DELIVERY"
+    | "RETURN"
+    | "PAYMENT"
+    | "REFUND"
+    | "POOL";
   id: string;
   follow_up_id?: number;
+  employee_id?: number | null;
+  order_id?: number;
+  contract_id?: number;
+  contract_no?: string;
+  total_amount?: string;
+  sample_id?: number;
+  delivery_id?: number;
+  return_id?: number;
+  ref_no?: string;
   timestamp: string;
   operator_name?: string;
   follow_type?: FollowUpType;
   stage?: CustomerFollowStage;
+  contact_id?: number | null;
+  contact_name?: string;
+  contact_position?: string;
+  expected_amount?: string | null;
+  lost_reason?: string;
   title?: string;
   status?: string;
   content: string;
   next_follow_at?: string | null;
   next_plan?: string;
+  manager_comment?: string;
+  commented_by_name?: string;
+  commented_at?: string | null;
 }
 
 export interface CustomerTimelineResponse {
   customer: Customer;
   events: CustomerTimelineEvent[];
+}
+
+export interface FollowUpTaskListResponse {
+  items: Customer[];
+  pagination: {
+    page: number;
+    page_size: number;
+    total: number;
+  };
+  counts: {
+    all: number;
+    overdue: number;
+    due_today: number;
+    stale: number;
+    pool_risk: number;
+    no_follow: number;
+  };
+  thresholds: {
+    stale_warning_days: number;
+    pool_risk_days: number;
+  };
+}
+
+export interface FollowUpFunnelStageItem {
+  stage: CustomerFollowStage;
+  customer_count: number;
+  reached_count: number;
+  expected_amount_total: string;
+  share_pct: number;
+  conversion_rate_pct: number;
+}
+
+export interface FollowUpFunnelResponse {
+  summary: {
+    total_private_customers: number;
+    active_pipeline_count: number;
+    active_pipeline_amount: string;
+    won_count: number;
+    lost_count: number;
+    win_rate_pct: number;
+    sampling_to_won_rate_pct: number;
+  };
+  stages: FollowUpFunnelStageItem[];
+  lost_reasons: Array<{
+    reason: string;
+    count: number;
+    expected_amount_total: string;
+  }>;
 }
 
 export interface FollowUpEmployeeStat {
@@ -593,6 +693,8 @@ export interface PurchaseOrder {
   warehouse_name?: string;
   employee_id: number | null;
   purchaser_name?: string;
+  contract_id?: number | null;
+  contract_no?: string | null;
   total_amount: string;
   shipping_fee: string;
   status: number; // 1待入库 2部分入库 3全部入库 4已取消
@@ -646,6 +748,64 @@ export interface OrderItem {
   is_gift_line?: boolean;
 }
 
+export type LogisticsTransitState =
+  | "UNKNOWN"
+  | "PENDING_PICKUP"
+  | "IN_TRANSIT"
+  | "OUT_FOR_DELIVERY"
+  | "SIGNED"
+  | "EXCEPTION"
+  | "RETURNED";
+
+export interface LogisticsTraceNode {
+  time: string;
+  context: string;
+  location: string;
+  status: string;
+}
+
+export interface DeliveryLogisticsTrace {
+  delivery_id: number;
+  delivery_no: string;
+  order_id: number;
+  order_no: string;
+  delivery_status: "PENDING" | "SHIPPED" | "SIGNED" | string;
+  logistics_company: string;
+  carrier_code: string;
+  carrier_name: string;
+  tracking_no: string;
+  has_tracking: boolean;
+  needs_phone_tail: boolean;
+  provider: string;
+  transit_state: LogisticsTransitState;
+  latest_route_context: string;
+  latest_route_location: string;
+  latest_route_time: string | null;
+  signed_at: string | null;
+  is_terminal: boolean;
+  needs_sign_confirm: boolean;
+  subscribe_status: string;
+  last_queried_at: string | null;
+  last_error: string;
+  official_query_url: string;
+  cooldown_active: boolean;
+  cooldown_remaining_seconds: number;
+  traces: LogisticsTraceNode[];
+}
+
+export interface OrderTrackingItem {
+  delivery_id: number;
+  delivery_no: string;
+  logistics_company: string;
+  tracking_no: string;
+  status: string;
+  transit_state?: LogisticsTransitState;
+  latest_route_context?: string;
+  latest_route_time?: string | null;
+  is_terminal?: boolean;
+  needs_sign_confirm?: boolean;
+}
+
 export interface OrderInfo {
   id: number;
   shop_id: number;
@@ -676,6 +836,8 @@ export interface OrderInfo {
   created_at: string;
   delivery_count?: number;
   signed_delivery_count?: number;
+  tracking_nos?: string[];
+  tracking_items?: OrderTrackingItem[];
   sign_progress?: "UNSIGNED" | "PARTIAL_SIGNED" | "ALL_SIGNED";
   ship_progress?: "UNSHIPPED" | "PARTIAL" | "FULL";
   warehouse_stock_map?: Record<string, Record<string, string>>;
@@ -692,6 +854,8 @@ export interface OrderInfo {
   snapshot_profit_est?: string;
   source_order_id?: number | null;
   source_return_id?: number | null;
+  contract_id?: number | null;
+  contract_no?: string | null;
   pay_time?: string | null;
   delivery_time?: string | null;
   finish_time?: string | null;
@@ -779,6 +943,13 @@ export interface DeliveryNote {
   payment_warning?: ShipPaymentWarning | string | null;
   order_status?: string;
   ship_progress?: string;
+  transit_state?: LogisticsTransitState;
+  latest_route_context?: string;
+  latest_route_time?: string | null;
+  is_terminal?: boolean;
+  needs_sign_confirm?: boolean;
+  last_queried_at?: string | null;
+  trace_error?: string;
 }
 
 export interface SalesReturnItem {
@@ -1106,4 +1277,198 @@ export interface SalesPerformanceRow {
   cost_amount: string;
   shipping_cost: string;
   gross_profit: string;
+}
+
+// --- Contracts (Unified Sales & Purchase) ---
+
+export type ContractDirection = "SALES" | "PURCHASE";
+
+export type ContractType = "SPOT" | "MONTHLY" | "FRAMEWORK";
+
+export type ContractStatus =
+  | "DRAFT"
+  | "PENDING_REVIEW"
+  | "APPROVED"
+  | "SENT"
+  | "SIGNED"
+  | "EXECUTING"
+  | "COMPLETED"
+  | "VOIDED"
+  | "EXPIRED";
+
+export type ContractTaxMode =
+  | "TAX_INCLUDED_13"
+  | "TAX_INCLUDED_3"
+  | "TAX_INCLUDED_1"
+  | "TAX_EXCLUDED";
+
+export type ContractSettlementType = "PREPAID" | "MONTHLY" | "DEPOSIT_BALANCE";
+
+export type ContractFreightPayer = "SELLER" | "BUYER" | "COLLECT";
+
+export interface ContractClause {
+  title: string;
+  body: string;
+}
+
+export interface ContractPartySnapshot {
+  name: string;
+  credit_code: string;
+  legal_person: string;
+  contact_person: string;
+  phone: string;
+  address: string;
+  bank_name: string;
+  bank_account: string;
+  bank_cnaps: string;
+  taxpayer_type: string;
+}
+
+export interface ContractTemplate {
+  id: number;
+  template_code: string;
+  template_name: string;
+  direction: ContractDirection;
+  contract_type: ContractType;
+  title_text: string;
+  default_tax_mode: ContractTaxMode;
+  clauses: ContractClause[];
+  is_default: number;
+  status: number;
+  created_by: number | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface ContractItem {
+  id?: number;
+  contract_id?: number;
+  sort_order: number;
+  sku_id: number | null;
+  sku_code?: string;
+  product_name: string;
+  spec_text: string;
+  package_size: string;
+  unit: string;
+  quantity: string;
+  unit_price: string;
+  line_amount: string;
+  quality_standard: string;
+  item_remark: string;
+}
+
+export interface ContractLinkedOrder {
+  id: number;
+  order_no: string;
+  order_status: OrderInfo["order_status"];
+  pay_amount: string;
+  pay_status: number;
+  settlement_type?: "PREPAID" | "MONTHLY";
+  created_at: string;
+}
+
+export interface ContractLinkedPurchaseOrder {
+  id: number;
+  purchase_no: string;
+  status: number;
+  total_amount: string;
+  shipping_fee: string;
+  warehouse_id: number;
+  expect_arrive_date: string | null;
+  created_at: string;
+}
+
+export interface ContractSummary {
+  id: number;
+  contract_no: string;
+  direction: ContractDirection;
+  contract_type: ContractType;
+  title: string;
+  template_id: number | null;
+  template_name?: string;
+  status: ContractStatus;
+  customer_id: number | null;
+  customer_name?: string;
+  supplier_id: number | null;
+  supplier_name?: string;
+  counterparty_name?: string;
+  contact_id: number | null;
+  shop_id: number | null;
+  shop_name?: string;
+  entity_id: number | null;
+  entity_name?: string;
+  employee_id: number | null;
+  employee_name?: string;
+  source_order_id: number | null;
+  source_purchase_id: number | null;
+  sign_date: string | null;
+  valid_until: string | null;
+  sign_place: string;
+  tax_mode: ContractTaxMode;
+  tax_rate: string;
+  settlement_type: ContractSettlementType;
+  deposit_ratio: string | null;
+  monthly_due_day: number | null;
+  freight_payer: ContractFreightPayer;
+  delivery_days: number | null;
+  delivery_address: string;
+  delivery_contact: string;
+  delivery_phone: string;
+  total_qty: string;
+  total_amount: string;
+  total_amount_cn: string;
+  clauses_modified: number;
+  approval_required_reasons: string;
+  submitted_by: number | null;
+  submitted_by_name?: string;
+  submitted_at: string | null;
+  reviewed_by: number | null;
+  reviewed_by_name?: string;
+  reviewed_at: string | null;
+  review_remark: string;
+  sent_at: string | null;
+  signed_at: string | null;
+  signed_file_name: string;
+  signed_file_mime: string;
+  signed_file_size: number | null;
+  has_signed_file: boolean;
+  void_reason: string;
+  voided_at: string | null;
+  completed_at: string | null;
+  remark: string;
+  created_by: number | null;
+  created_by_name?: string;
+  created_at: string;
+  updated_at?: string;
+  executed_amount: string;
+  linked_order_count: number;
+  execution_rate: string;
+}
+
+export interface ContractDetail extends ContractSummary {
+  party_a: ContractPartySnapshot;
+  party_b: ContractPartySnapshot;
+  clauses: ContractClause[];
+  items: ContractItem[];
+  source_order_no: string;
+  source_purchase_no: string;
+  orders: ContractLinkedOrder[];
+  purchase_orders: ContractLinkedPurchaseOrder[];
+  can_edit: boolean;
+  can_approve: boolean;
+}
+
+export interface ContractListSummary {
+  total: number;
+  draft: number;
+  pending_review: number;
+  awaiting_sign: number;
+  signed: number;
+  executing: number;
+  completed: number;
+  total_amount: string;
+}
+
+export interface ContractListResponse extends PaginatedData<ContractSummary> {
+  summary: ContractListSummary;
 }

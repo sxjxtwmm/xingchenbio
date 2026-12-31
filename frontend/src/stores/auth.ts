@@ -1,7 +1,11 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { authApi } from "@/api/auth";
-import { SUPPLIER_SOURCE_VIEW_PERMS } from "@/constants/permissions";
+import {
+  PURCHASE_CONTRACT_VIEW_PERMS,
+  SALES_CONTRACT_VIEW_PERMS,
+  SUPPLIER_SOURCE_VIEW_PERMS,
+} from "@/constants/permissions";
 import type { CurrentUser } from "@/types/api";
 import { tokenStorage, TOKEN_REFRESH_EVENT } from "@/utils/request";
 
@@ -67,6 +71,19 @@ export const useAuthStore = defineStore("auth", () => {
   );
   const canViewAllFollowUps = computed(() => isCompanyScope.value);
   const canManageAllCustomers = computed(() => isCompanyScope.value);
+
+  const canViewSalesContracts = computed(() => hasAnyPerm(SALES_CONTRACT_VIEW_PERMS));
+  const canWriteSalesContracts = computed(() => hasPerm("contract:write"));
+  const canApproveSalesContracts = computed(() => hasPerm("contract:approve"));
+  const canViewPurchaseContracts = computed(
+    () => canViewSupplierSource.value && hasAnyPerm(PURCHASE_CONTRACT_VIEW_PERMS),
+  );
+  const canWritePurchaseContracts = computed(
+    () => canViewSupplierSource.value && hasPerm("contract:purchase_write"),
+  );
+  const canApprovePurchaseContracts = computed(
+    () => canViewSupplierSource.value && hasPerm("contract:purchase_approve"),
+  );
 
   async function login(username: string, password: string) {
     const res = await authApi.login({ username, password }, { silent: true });
@@ -144,6 +161,12 @@ export const useAuthStore = defineStore("auth", () => {
     canViewCrossShopStats,
     canViewAllFollowUps,
     canManageAllCustomers,
+    canViewSalesContracts,
+    canWriteSalesContracts,
+    canApproveSalesContracts,
+    canViewPurchaseContracts,
+    canWritePurchaseContracts,
+    canApprovePurchaseContracts,
     hasPerm,
     hasAnyPerm,
     login,

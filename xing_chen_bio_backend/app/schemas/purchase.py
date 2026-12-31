@@ -43,6 +43,9 @@ class PurchaseOrderCreateSchema(AppSchema):
     shipping_fee: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=14, decimal_places=2)
     expect_arrive_date: date | None = None
     remark: str = ""
+    contract_id: int | None = Field(
+        default=None, ge=1, description="关联采购合同ID（可选，关联后自动推进合同至执行中）"
+    )
     items: list[PurchaseOrderItemInput] = Field(..., min_length=1)
 
 

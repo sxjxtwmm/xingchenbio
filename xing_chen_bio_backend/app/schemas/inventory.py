@@ -25,6 +25,11 @@ class InboundNoNextSchema(AppSchema):
     biz_date: date | None = None
 
 
+_ALLOWED_MANUAL_FEFO_REF_TYPES = frozenset(
+    {"MANUAL", "OTHER", "ADJUST", "PRODUCTION", "TRANSFER", "SCRAP"}
+)
+
+
 class BatchInboundSchema(AppSchema):
     warehouse_id: int = Field(..., gt=0)
     sku_id: int
@@ -48,10 +53,10 @@ class BatchInboundSchema(AppSchema):
     production_date: date | None = None
     expire_date: date | None = None
     biz_date: date | None = None
-    ref_type: str = ""
+    ref_type: str = Field(default="", max_length=20)
     ref_id: int | None = None
     idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防止重试重复入库")
-    remark: str = ""
+    remark: str = Field(default="", max_length=255)
 
     @field_validator("weight_unit")
     @classmethod
@@ -78,7 +83,7 @@ class BatchInboundBatchSchema(AppSchema):
     inbound_type: InboundType = InboundType.CG
     inbound_no: str = Field(default="", max_length=64)
     biz_date: date | None = None
-    ref_type: str = ""
+    ref_type: str = Field(default="", max_length=20)
     idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防止批量入库重试")
     remark: str = Field(default="", max_length=500)
     items: list[BatchInboundLineInput] = Field(..., min_length=1)
@@ -88,18 +93,30 @@ class FefoDeductSchema(AppSchema):
     warehouse_id: int = Field(..., gt=0)
     sku_id: int
     qty: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
-    ref_type: str = InventoryRefType.ORDER.value
+    ref_type: str = Field(default="MANUAL", max_length=20)
     ref_id: int | None = None
     idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防止重试重复扣减库存")
-    remark: str = ""
+    remark: str = Field(default="", max_length=255)
+
+    @field_validator("ref_type")
+    @classmethod
+    def _validate_manual_ref_type(cls, value: str) -> str:
+        cleaned = (value or "").strip().upper() or "MANUAL"
+        if cleaned not in _ALLOWED_MANUAL_FEFO_REF_TYPES:
+            raise ValueError(
+                f"手工 FEFO 扣减不支持 ref_type={cleaned}，"
+                f"仅允许 {', '.join(sorted(_ALLOWED_MANUAL_FEFO_REF_TYPES))}"
+            )
+        return cleaned
 
 
 class BatchLockSchema(AppSchema):
     batch_id: int
     qty: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
-    ref_type: str = InventoryRefType.QUALITY_HOLD.value
+    ref_type: str = Field(default=InventoryRefType.QUALITY_HOLD.value, max_length=20)
     ref_id: int | None = None
-    remark: str = ""
+    idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防止重试重复锁定/解锁")
+    remark: str = Field(default="", max_length=255)
 
     @field_validator("ref_type")
     @classmethod
@@ -115,6 +132,7 @@ class BatchScrapSchema(AppSchema):
     qty: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4)
     reason: str = Field(default="", max_length=200)
     from_locked: bool = Field(default=False, description="是否优先从锁定/隔离库存报废")
+    idempotency_key: str = Field(default="", max_length=64, description="可选幂等键，防止重试重复报废")
 
 
 class ExpiryAlertQuerySchema(PaginationQuery):

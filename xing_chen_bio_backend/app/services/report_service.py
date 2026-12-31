@@ -513,6 +513,7 @@ class ReportService:
                 OrderItem.line_reason,
                 OrderItem.cost_price_snapshot,
                 OrderInfo.order_no,
+                OrderInfo.order_status,
                 OrderInfo.created_at.label("order_time"),
                 OrderInfo.shop_id,
                 OrderInfo.customer_id,
@@ -537,7 +538,6 @@ class ReportService:
         # 汇总（总额/分类/SKU）必须覆盖全部匹配行，不能先按明细 limit 截断，
         # 否则明细超过上限时顶部与分组合计会静默偏小。逐批读取避免把整段历史明细
         # 同时放进 Python 内存；limit 只作用于返回的 items。
-        # 已发货赠品优先采用实际出库批次成本（与仪表盘 COGS 同口径）；未发货部分取成本快照。
         gift_oi_ids_stmt = (
             select(OrderItem.id)
             .join(OrderInfo, OrderInfo.id == OrderItem.order_id)
@@ -566,6 +566,56 @@ class ReportService:
                 Decimal(s_cost or Decimal("0")),
             )
 
+        fulfilled_by_oi: dict[int, Decimal] = {
+            int(oi_id): Decimal(f_qty or Decimal("0.0000"))
+            for oi_id, f_qty in db.session.execute(
+                select(
+                    DeliveryItem.order_item_id,
+                    func.coalesce(
+                        func.sum(
+                            func.coalesce(DeliveryItem.order_fulfill_qty, DeliveryItem.quantity)
+                        ),
+                        Decimal("0.0000"),
+                    ),
+                )
+                .join(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
+                .where(
+                    DeliveryItem.order_item_id.in_(gift_oi_ids_stmt),
+                    DeliveryNote.deleted_at == DELETED_AT_ZERO,
+                )
+                .group_by(DeliveryItem.order_item_id)
+            ).all()
+        }
+
+        shipped_unit_cost_by_oi_batch: dict[tuple[int, int], Decimal] = {}
+        dropship_unit_cost_by_oi: dict[int, Decimal] = {}
+        for oi_id, b_id, weighted_cost in db.session.execute(
+            select(
+                OrderItemBatch.order_item_id,
+                OrderItemBatch.batch_id,
+                func.sum(OrderItemBatch.quantity * OrderItemBatch.cost_price)
+                / func.nullif(func.sum(OrderItemBatch.quantity), 0),
+            )
+            .outerjoin(DeliveryItem, DeliveryItem.id == OrderItemBatch.delivery_item_id)
+            .outerjoin(DeliveryNote, DeliveryNote.id == DeliveryItem.delivery_id)
+            .where(
+                OrderItemBatch.order_item_id.in_(gift_oi_ids_stmt),
+                DeliveryItem.id.is_(None) | (DeliveryNote.deleted_at == DELETED_AT_ZERO),
+            )
+            .group_by(OrderItemBatch.order_item_id, OrderItemBatch.batch_id)
+        ).all():
+            if weighted_cost is not None:
+                if b_id is not None:
+                    shipped_unit_cost_by_oi_batch[(int(oi_id), int(b_id))] = Decimal(weighted_cost)
+                else:
+                    dropship_unit_cost_by_oi[int(oi_id)] = Decimal(weighted_cost)
+
+        returned_qty_by_oi, returned_cost_by_oi = self._load_gift_good_restock_deductions(
+            gift_oi_ids_stmt=gift_oi_ids_stmt,
+            shipped_unit_cost_by_oi_batch=shipped_unit_cost_by_oi_batch,
+            dropship_unit_cost_by_oi=dropship_unit_cost_by_oi,
+        )
+
         rows = db.session.execute(
             stmt.execution_options(yield_per=1000, stream_results=True)
         ).mappings()
@@ -578,13 +628,16 @@ class ReportService:
         items: list[dict[str, Any]] = []
         total_cost = Decimal("0.00")
         line_count = 0
+        closed_ship_statuses = {OrderStatus.DELIVERED.value, OrderStatus.FINISHED.value}
 
         for r in rows:
             row_index = line_count
             line_count += 1
+            oi_i = int(r["order_item_id"])
             qty = Decimal(r["quantity"] or Decimal("0"))
             cost_snapshot = Decimal(r["cost_price_snapshot"] or Decimal("0"))
             base_unit = r["base_unit"] or ""
+            order_status = str(r["order_status"] or "")
             scale = unit_scale_factor(
                 r["unit"],
                 base_unit,
@@ -593,28 +646,29 @@ class ReportService:
                 unit_conversion=r["unit_conversion"],
             )
             base_qty = (qty * scale).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-            unit_cost = (cost_snapshot * scale).quantize(
+            shipped_qty_b, shipped_cost_total = shipped_batch_cost_map.get(
+                oi_i, (Decimal("0"), Decimal("0"))
+            )
+            gross_cost, unit_cost, effective_base_qty = self._resolve_gift_line_gross_cost(
+                qty=qty,
+                scale=scale,
+                base_qty=base_qty,
+                cost_snapshot=cost_snapshot,
+                order_status=order_status,
+                closed_ship_statuses=closed_ship_statuses,
+                shipped_qty_b=shipped_qty_b,
+                shipped_cost_total=shipped_cost_total,
+                fulfilled_qty=fulfilled_by_oi.get(oi_i, Decimal("0.0000")),
+            )
+
+            ret_qty_b = returned_qty_by_oi.get(oi_i, Decimal("0.0000"))
+            ret_cost = returned_cost_by_oi.get(oi_i, Decimal("0.0000"))
+            net_base_qty = max(effective_base_qty - ret_qty_b, Decimal("0.0000")).quantize(
                 Decimal("0.0001"), rounding=ROUND_HALF_UP
             )
-            shipped_qty_b, shipped_cost_total = shipped_batch_cost_map.get(
-                int(r["order_item_id"]), (Decimal("0"), Decimal("0"))
+            cost_amount = max(gross_cost - ret_cost, Decimal("0.0000")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
             )
-            if shipped_qty_b > Decimal("0") and shipped_cost_total > Decimal("0"):
-                # 按实发批次加权单位成本核算已发部分，未发尾差仍用快照
-                effective_base = min(shipped_qty_b, base_qty)
-                unshipped_base = max(base_qty - effective_base, Decimal("0"))
-                actual_base_unit_cost = shipped_cost_total / shipped_qty_b
-                cost_amount = (
-                    effective_base * actual_base_unit_cost
-                    + unshipped_base * cost_snapshot
-                ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                unit_cost = (actual_base_unit_cost * scale).quantize(
-                    Decimal("0.0001"), rounding=ROUND_HALF_UP
-                )
-            else:
-                cost_amount = (base_qty * cost_snapshot).quantize(
-                    Decimal("0.01"), rounding=ROUND_HALF_UP
-                )
             lt = str(r["line_type"] or OrderItemType.GIFT.value)
 
             total_cost += cost_amount
@@ -638,14 +692,14 @@ class ReportService:
                 }
                 sku_groups[sku_key] = grp
             grp["line_count"] += 1
-            grp["base_quantity"] += base_qty
+            grp["base_quantity"] += net_base_qty
             grp["cost_amount"] += cost_amount
 
             if row_index >= limit:
                 continue
             items.append(
                 {
-                    "order_item_id": int(r["order_item_id"]),
+                    "order_item_id": oi_i,
                     "order_id": int(r["order_id"]),
                     "order_no": r["order_no"] or "",
                     "order_time": r["order_time"].isoformat() if r["order_time"] else None,
@@ -662,7 +716,7 @@ class ReportService:
                     "package_size": r["package_size"] or "",
                     "quantity": str(qty),
                     "unit": r["unit"] or base_unit,
-                    "base_quantity": str(base_qty),
+                    "base_quantity": str(net_base_qty),
                     "base_unit": base_unit,
                     "unit_cost": str(unit_cost),
                     "cost_amount": str(cost_amount),
@@ -701,6 +755,141 @@ class ReportService:
             "by_sku": by_sku,
             "items": items,
         }
+
+    @staticmethod
+    def _load_gift_good_restock_deductions(
+        *,
+        gift_oi_ids_stmt: Any,
+        shipped_unit_cost_by_oi_batch: dict[tuple[int, int], Decimal],
+        dropship_unit_cost_by_oi: dict[int, Decimal],
+    ) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
+        returned_qty_by_oi: dict[int, Decimal] = {}
+        returned_cost_by_oi: dict[int, Decimal] = {}
+        for oi_id, batch_id, stock_qty, batch_price, snap_cost in db.session.execute(
+            select(
+                SalesReturnDisposition.order_item_id,
+                SalesReturnDisposition.batch_id,
+                SalesReturnDisposition.stock_qty,
+                InventoryBatch.purchase_price,
+                OrderItem.cost_price_snapshot,
+            )
+            .join(SalesReturnNote, SalesReturnNote.id == SalesReturnDisposition.return_id)
+            .join(SalesReturnItem, SalesReturnItem.id == SalesReturnDisposition.return_item_id)
+            .join(OrderItem, OrderItem.id == SalesReturnDisposition.order_item_id)
+            .outerjoin(InventoryBatch, InventoryBatch.id == SalesReturnDisposition.batch_id)
+            .where(
+                SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+                SalesReturnDisposition.order_item_id.in_(gift_oi_ids_stmt),
+                SalesReturnNote.status.in_([ReturnStatus.STORED.value, ReturnStatus.REFUNDED.value]),
+                or_(
+                    SalesReturnItem.return_type == ReturnType.RETURN_AND_REFUND.value,
+                    SalesReturnItem.return_type.is_(None),
+                ),
+                SalesReturnDisposition.quality_status == QualityStatus.GOOD_RESTOCK.value,
+            )
+        ).all():
+            sq = Decimal(stock_qty or Decimal("0.0000"))
+            if sq <= Decimal("0"):
+                continue
+            oi_i = int(oi_id)
+            if batch_id is not None:
+                u_cost = shipped_unit_cost_by_oi_batch.get(
+                    (oi_i, int(batch_id)), Decimal(batch_price or Decimal("0.0000"))
+                )
+            elif oi_i in dropship_unit_cost_by_oi:
+                u_cost = dropship_unit_cost_by_oi[oi_i]
+            else:
+                u_cost = Decimal(snap_cost or Decimal("0.0000"))
+            returned_qty_by_oi[oi_i] = returned_qty_by_oi.get(oi_i, Decimal("0.0000")) + sq
+            returned_cost_by_oi[oi_i] = returned_cost_by_oi.get(oi_i, Decimal("0.0000")) + sq * u_cost
+
+        for oi_id, ret_qty, actual_qty, batch_id, batch_price, item_unit, snap_cost, b_unit, a_unit, u_conv in db.session.execute(
+            select(
+                SalesReturnItem.order_item_id,
+                SalesReturnItem.return_qty,
+                SalesReturnItem.actual_qty,
+                SalesReturnItem.batch_id,
+                InventoryBatch.purchase_price,
+                OrderItem.unit,
+                OrderItem.cost_price_snapshot,
+                ProductSku.base_unit,
+                ProductSku.aux_unit,
+                ProductSku.unit_conversion,
+            )
+            .join(SalesReturnNote, SalesReturnNote.id == SalesReturnItem.return_id)
+            .join(OrderItem, OrderItem.id == SalesReturnItem.order_item_id)
+            .outerjoin(InventoryBatch, InventoryBatch.id == SalesReturnItem.batch_id)
+            .outerjoin(ProductSku, ProductSku.id == OrderItem.sku_id)
+            .where(
+                SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+                SalesReturnItem.order_item_id.in_(gift_oi_ids_stmt),
+                SalesReturnNote.status.in_([ReturnStatus.STORED.value, ReturnStatus.REFUNDED.value]),
+                or_(
+                    SalesReturnItem.return_type == ReturnType.RETURN_AND_REFUND.value,
+                    SalesReturnItem.return_type.is_(None),
+                ),
+                SalesReturnItem.quality_status == QualityStatus.GOOD_RESTOCK.value,
+                ~exists(
+                    select(SalesReturnDisposition.id).where(
+                        SalesReturnDisposition.return_item_id == SalesReturnItem.id
+                    )
+                ),
+            )
+        ).all():
+            oi_i = int(oi_id)
+            if batch_id is not None and actual_qty is not None and Decimal(actual_qty) > Decimal("0"):
+                sq = Decimal(actual_qty)
+                u_cost = shipped_unit_cost_by_oi_batch.get(
+                    (oi_i, int(batch_id)), Decimal(batch_price or Decimal("0.0000"))
+                )
+            else:
+                ret_scale = unit_scale_factor(
+                    item_unit,
+                    b_unit,
+                    base_unit=b_unit,
+                    aux_unit=a_unit,
+                    unit_conversion=u_conv,
+                )
+                sq = Decimal(ret_qty or Decimal("0.0000")) * ret_scale
+                u_cost = dropship_unit_cost_by_oi.get(oi_i, Decimal(snap_cost or Decimal("0.0000")))
+            if sq <= Decimal("0"):
+                continue
+            returned_qty_by_oi[oi_i] = returned_qty_by_oi.get(oi_i, Decimal("0.0000")) + sq
+            returned_cost_by_oi[oi_i] = returned_cost_by_oi.get(oi_i, Decimal("0.0000")) + sq * u_cost
+
+        return returned_qty_by_oi, returned_cost_by_oi
+
+    @staticmethod
+    def _resolve_gift_line_gross_cost(
+        *,
+        qty: Decimal,
+        scale: Decimal,
+        base_qty: Decimal,
+        cost_snapshot: Decimal,
+        order_status: str,
+        closed_ship_statuses: set[str],
+        shipped_qty_b: Decimal,
+        shipped_cost_total: Decimal,
+        fulfilled_qty: Decimal,
+    ) -> tuple[Decimal, Decimal, Decimal]:
+        if shipped_qty_b > Decimal("0"):
+            actual_base_unit_cost = shipped_cost_total / shipped_qty_b
+            if order_status in closed_ship_statuses:
+                gross_cost = shipped_cost_total
+            else:
+                remaining_ord = max(qty - fulfilled_qty, Decimal("0.0000"))
+                gross_cost = shipped_cost_total + (remaining_ord * scale) * cost_snapshot
+            unit_cost = (actual_base_unit_cost * scale).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP
+            )
+            return gross_cost, unit_cost, base_qty
+        if order_status in closed_ship_statuses:
+            return Decimal("0.0000"), Decimal("0.0000"), Decimal("0.0000")
+        gross_cost = base_qty * cost_snapshot
+        unit_cost = (cost_snapshot * scale).quantize(
+            Decimal("0.0001"), rounding=ROUND_HALF_UP
+        )
+        return gross_cost, unit_cost, base_qty
 
     @staticmethod
     def _empty_gift_summary() -> dict[str, Any]:

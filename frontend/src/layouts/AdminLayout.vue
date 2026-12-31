@@ -111,7 +111,9 @@
 
       <main ref="content" class="admin-content" tabindex="0">
         <div class="content-frame">
-          <h1 v-if="route.name !== 'Dashboard'" class="page-heading">{{ pageTitle }}</h1>
+          <h1 v-if="route.name !== 'Dashboard' && !route.meta.hidePageHeading" class="page-heading">
+            {{ pageTitle }}
+          </h1>
           <RouterView />
         </div>
       </main>
@@ -174,6 +176,7 @@ interface NavMenuItem {
 const menuGroups = computed(() => {
   const navItems: NavMenuItem[] = [];
   for (const r of router.getRoutes()) {
+    if (r.meta?.hideInMenu) continue;
     const navGroup = r.meta?.navGroup as string | undefined;
     const title = r.meta?.title as string | undefined;
     const icon = r.meta?.icon as string | undefined;
@@ -200,7 +203,9 @@ const menuGroups = computed(() => {
 });
 
 const currentGroup = computed(
-  () => menuGroups.value.find((group) => group.items.some((item) => item.path === route.path))?.title,
+  () =>
+    menuGroups.value.find((group) => group.items.some((item) => item.path === route.path))?.title ||
+    (route.meta?.navGroup as string | undefined),
 );
 const pageTitle = computed(() => String(route.meta.title || "控制台"));
 const username = computed(() => authStore.user?.username || "用户");

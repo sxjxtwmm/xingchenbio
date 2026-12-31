@@ -7,17 +7,19 @@ from decimal import Decimal, ROUND_HALF_UP
 import json
 from typing import Any
 
-from flask import has_request_context
+from flask import current_app, has_app_context, has_request_context
 from sqlalchemy import Select, delete, func, or_, select
 
 from app.core.constants import (
     CREDIT_MEMO_METHOD,
     DELETED_AT_ZERO,
+    FOLLOW_STAGE_RANK,
     ContactRelType,
     CustomerFollowStage,
     CustomerType,
     DataScope,
     DocPrefix,
+    FollowUpLostReason,
     OrderStatus,
     PaymentRecordStatus,
     RefundStatus,
@@ -25,10 +27,11 @@ from app.core.constants import (
 )
 from app.core.context import RequestContext, get_context
 from app.core.exceptions import BusinessError, ConflictError, NotFoundError, PermissionDeniedError
+from app.core.permissions import SUPPLIER_SOURCE_VIEW_PERMS
 from app.extensions import db
 from app.models.auth import AuditLog
 from app.models.finance import OrderPayment, Refund
-from app.models.fulfillment import SampleOrder
+from app.models.fulfillment import DeliveryNote, SalesReturnNote, SampleOrder
 from app.models.order import OrderInfo
 from app.models.org import Employee, EmployeeShopCharge, Shop
 from app.models.partner import (
@@ -45,14 +48,18 @@ from app.repositories.order_repo import OrderRepository
 from app.schemas.customer import (
     CompanyContactInput,
     CompanyContactUpdateSchema,
+    CustomerBatchReleaseSchema,
     CustomerClaimSchema,
     CustomerCreateSchema,
+    CustomerFollowUpCommentSchema,
     CustomerFollowUpCreateSchema,
+    CustomerFollowUpUpdateSchema,
     CustomerMergeSchema,
     CustomerQuerySchema,
     CustomerShopBindSchema,
     CustomerUpdateSchema,
     FollowUpQuerySchema,
+    FollowUpTaskQuerySchema,
     SupplierCreateSchema,
     SupplierQuerySchema,
     SupplierQuoteBatchCreateSchema,
@@ -64,7 +71,9 @@ from app.schemas.customer import (
 from app.services.auth_service import AuthService
 from app.utils.codegen import next_doc_no, today_cn
 from app.utils.date_util import business_now, today_business
+from app.utils.excel_util import export_rows_to_excel_bytes
 from app.utils.query_util import escape_like
+from app.utils.tx_util import transactional
 
 
 class CustomerService:
@@ -273,6 +282,7 @@ class CustomerService:
                 ).all()
             }
         now_naive = business_now().replace(tzinfo=None)
+        stale_warn_days, pool_risk_days = cls._follow_stale_thresholds()
         closed_stages = {CustomerFollowStage.WON.value, CustomerFollowStage.LOST.value}
         enriched: list[dict[str, Any]] = []
         for c in customers:
@@ -287,20 +297,67 @@ class CustomerService:
             d["interested_products"] = cls._parse_interested_products(c.interested_products)
             stage_val = c.follow_stage or CustomerFollowStage.LEAD.value
             d["follow_stage"] = stage_val
+            d["expected_amount"] = (
+                str(Decimal(c.expected_amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+                if c.expected_amount is not None
+                else None
+            )
+            d["lost_reason"] = str(c.lost_reason or "")
             next_at = c.next_follow_at.replace(tzinfo=None) if c.next_follow_at else None
+            last_at = c.last_follow_at.replace(tzinfo=None) if c.last_follow_at else None
+            ref_at = last_at or (c.created_at.replace(tzinfo=None) if c.created_at else None)
+            stale_days = (
+                max((now_naive.date() - ref_at.date()).days, 0)
+                if ref_at is not None
+                else 0
+            )
+            is_private_open = not cls._is_public_customer(c) and stage_val not in closed_stages
             is_overdue = bool(
-                not cls._is_public_customer(c)
+                is_private_open
                 and next_at is not None
                 and next_at < now_naive
-                and stage_val not in closed_stages
             )
             overdue_days = max((now_naive.date() - next_at.date()).days, 0) if is_overdue and next_at else 0
             if is_overdue and overdue_days == 0:
                 overdue_days = 1
             d["is_follow_overdue"] = is_overdue
             d["follow_overdue_days"] = overdue_days
+            d["stale_days"] = stale_days if is_private_open else 0
+            d["is_stale"] = bool(is_private_open and (last_at is None or stale_days >= stale_warn_days))
+            d["is_pool_risk"] = bool(is_private_open and stale_days >= pool_risk_days)
             enriched.append(d)
         return enriched
+
+    @staticmethod
+    def _follow_stale_thresholds() -> tuple[int, int]:
+        stale_days = 7
+        risk_days = 15
+        if has_app_context():
+            stale_days = max(int(current_app.config.get("CUSTOMER_STALE_WARNING_DAYS", 7) or 7), 1)
+            risk_days = max(int(current_app.config.get("CUSTOMER_POOL_RISK_DAYS", 15) or 15), stale_days)
+        return stale_days, risk_days
+
+    @staticmethod
+    def advance_follow_stage_on_business_event(
+        *,
+        customer: Customer | None,
+        target_stage: CustomerFollowStage,
+    ) -> bool:
+        if customer is None:
+            return False
+        current = str(customer.follow_stage or CustomerFollowStage.LEAD.value)
+        target = target_stage.value
+        if current == CustomerFollowStage.WON.value:
+            return False
+        if FOLLOW_STAGE_RANK.get(target, 0) <= FOLLOW_STAGE_RANK.get(current, 0):
+            return False
+        customer.follow_stage = target
+        if target == CustomerFollowStage.WON.value:
+            customer.next_follow_at = None
+            customer.lost_reason = ""
+        elif current == CustomerFollowStage.LOST.value:
+            customer.lost_reason = ""
+        return True
 
     # --- Customer ---
 
@@ -891,6 +948,64 @@ class CustomerService:
             return None
         return dt.replace(tzinfo=None) if dt.tzinfo is not None else dt
 
+    @staticmethod
+    def _validate_customer_contact(
+        *, customer_id: int, contact_id: int | None
+    ) -> int | None:
+        if contact_id is None or int(contact_id) <= 0:
+            return None
+        contact = db.session.scalars(
+            select(CompanyContact).where(
+                CompanyContact.id == int(contact_id),
+                CompanyContact.rel_type == ContactRelType.CUSTOMER.value,
+                CompanyContact.rel_id == int(customer_id),
+            )
+        ).first()
+        if contact is None:
+            raise NotFoundError("所选客户联系人不存在或不属于当前客户")
+        return int(contact.id)
+
+    def _recompute_customer_follow_state(self, customer: Customer) -> None:
+        latest = db.session.scalars(
+            select(CustomerFollowUp)
+            .where(
+                CustomerFollowUp.customer_id == customer.id,
+                CustomerFollowUp.deleted_at == DELETED_AT_ZERO,
+            )
+            .order_by(CustomerFollowUp.created_at.desc(), CustomerFollowUp.id.desc())
+            .limit(1)
+        ).first()
+        if latest is not None:
+            customer.last_follow_at = self._strip_tz(latest.created_at)
+            customer.follow_stage = latest.stage
+            if latest.stage in (CustomerFollowStage.WON.value, CustomerFollowStage.LOST.value):
+                customer.next_follow_at = None
+            else:
+                customer.next_follow_at = self._strip_tz(latest.next_follow_at)
+            customer.lost_reason = (
+                str(latest.lost_reason or "")
+                if latest.stage == CustomerFollowStage.LOST.value
+                else ""
+            )
+            latest_amount = db.session.scalar(
+                select(CustomerFollowUp.expected_amount)
+                .where(
+                    CustomerFollowUp.customer_id == customer.id,
+                    CustomerFollowUp.deleted_at == DELETED_AT_ZERO,
+                    CustomerFollowUp.expected_amount.is_not(None),
+                )
+                .order_by(CustomerFollowUp.created_at.desc(), CustomerFollowUp.id.desc())
+                .limit(1)
+            )
+            customer.expected_amount = latest_amount
+        else:
+            customer.last_follow_at = None
+            customer.next_follow_at = None
+            customer.follow_stage = CustomerFollowStage.LEAD.value
+            customer.expected_amount = None
+            customer.lost_reason = ""
+
+    @transactional
     def create_follow_up(
         self,
         *,
@@ -899,21 +1014,35 @@ class CustomerService:
         ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         resolved_ctx = self._resolve_ctx(ctx)
-        customer = self.customer_repo.get_by_id(customer_id, )
+        customer = self.customer_repo.get_by_id(customer_id)
         if customer is None:
             raise NotFoundError("客户不存在")
-        self._assert_customer_visible(
-            customer=customer, ctx=resolved_ctx
-        )
+        self._assert_customer_visible(customer=customer, ctx=resolved_ctx)
 
+        valid_contact_id = self._validate_customer_contact(
+            customer_id=customer.id, contact_id=payload.contact_id
+        )
         now_naive = business_now().replace(tzinfo=None)
         next_at = self._strip_tz(payload.next_follow_at)
+        lost_reason_val = (
+            payload.lost_reason.value
+            if (payload.stage == CustomerFollowStage.LOST and payload.lost_reason is not None)
+            else ""
+        )
+        expected_amt = (
+            Decimal(payload.expected_amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if payload.expected_amount is not None
+            else None
+        )
         record = CustomerFollowUp(
             customer_id=customer.id,
             shop_id=customer.owner_shop_id,
             employee_id=resolved_ctx.employee_id if resolved_ctx else None,
+            contact_id=valid_contact_id,
             follow_type=payload.follow_type.value,
             stage=payload.stage.value,
+            expected_amount=expected_amt,
+            lost_reason=lost_reason_val,
             content=payload.content,
             next_follow_at=next_at,
             next_plan=payload.next_plan.strip(),
@@ -926,6 +1055,9 @@ class CustomerService:
             customer.next_follow_at = next_at
         elif payload.stage in (CustomerFollowStage.WON, CustomerFollowStage.LOST):
             customer.next_follow_at = None
+        if expected_amt is not None:
+            customer.expected_amount = expected_amt
+        customer.lost_reason = lost_reason_val
 
         if payload.interested_products is not None:
             existing = self._parse_interested_products(customer.interested_products)
@@ -939,19 +1071,142 @@ class CustomerService:
 
         db.session.flush()
         AuthService.record_audit(
+            operator_id=resolved_ctx.employee_id if resolved_ctx else None,
             module="partner",
             action="create_customer_follow_up",
             biz_id=record.id,
             detail={
                 "customer_id": customer.id,
                 "customer_name": customer.customer_name,
+                "contact_id": valid_contact_id,
                 "follow_type": record.follow_type,
                 "stage": record.stage,
+                "expected_amount": str(expected_amt) if expected_amt is not None else None,
+                "lost_reason": lost_reason_val or None,
             },
         )
         db.session.commit()
         return self._enrich_follow_ups(records=[record])[0]
 
+    @transactional
+    def update_follow_up(
+        self,
+        *,
+        follow_up_id: int,
+        payload: CustomerFollowUpUpdateSchema,
+        ctx: RequestContext | None = None,
+    ) -> dict[str, Any]:
+        resolved_ctx = self._resolve_ctx(ctx)
+        rec = db.session.scalars(
+            select(CustomerFollowUp).where(
+                CustomerFollowUp.id == follow_up_id,
+                CustomerFollowUp.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if rec is None:
+            raise NotFoundError("跟进记录不存在")
+
+        is_manager = self._can_view_all_customers(resolved_ctx)
+        is_author = (
+            resolved_ctx is not None
+            and resolved_ctx.employee_id is not None
+            and rec.employee_id is not None
+            and int(rec.employee_id) == int(resolved_ctx.employee_id)
+        )
+        if not is_manager and not is_author:
+            raise PermissionDeniedError("仅本人或管理员/经理可编辑该跟进记录")
+
+        customer = self.customer_repo.get_by_id(rec.customer_id)
+        if customer is not None:
+            self._assert_customer_visible(customer=customer, ctx=resolved_ctx)
+
+        fields = payload.model_fields_set
+        if "follow_type" in fields and payload.follow_type is not None:
+            rec.follow_type = payload.follow_type.value
+        if "stage" in fields and payload.stage is not None:
+            rec.stage = payload.stage.value
+        if "contact_id" in fields:
+            rec.contact_id = self._validate_customer_contact(
+                customer_id=rec.customer_id, contact_id=payload.contact_id
+            )
+        if "expected_amount" in fields:
+            rec.expected_amount = (
+                Decimal(payload.expected_amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                if payload.expected_amount is not None
+                else None
+            )
+        if "lost_reason" in fields:
+            rec.lost_reason = (
+                payload.lost_reason.value
+                if (rec.stage == CustomerFollowStage.LOST.value and payload.lost_reason is not None)
+                else ""
+            )
+        elif rec.stage != CustomerFollowStage.LOST.value:
+            rec.lost_reason = ""
+        if "content" in fields and payload.content is not None:
+            rec.content = payload.content
+        if "next_follow_at" in fields:
+            rec.next_follow_at = self._strip_tz(payload.next_follow_at)
+        if "next_plan" in fields and payload.next_plan is not None:
+            rec.next_plan = payload.next_plan.strip()
+
+        db.session.flush()
+        if customer is not None:
+            self._recompute_customer_follow_state(customer)
+
+        AuthService.record_audit(
+            operator_id=resolved_ctx.employee_id if resolved_ctx else None,
+            module="partner",
+            action="update_customer_follow_up",
+            biz_id=rec.id,
+            detail={
+                "customer_id": rec.customer_id,
+                "follow_type": rec.follow_type,
+                "stage": rec.stage,
+            },
+        )
+        db.session.commit()
+        return self._enrich_follow_ups(records=[rec])[0]
+
+    @transactional
+    def comment_follow_up(
+        self,
+        *,
+        follow_up_id: int,
+        payload: CustomerFollowUpCommentSchema,
+        ctx: RequestContext | None = None,
+    ) -> dict[str, Any]:
+        resolved_ctx = self._resolve_ctx(ctx)
+        if not self._can_view_all_customers(resolved_ctx):
+            raise PermissionDeniedError("仅管理员或主管经理可对跟进记录进行点评批注")
+        rec = db.session.scalars(
+            select(CustomerFollowUp).where(
+                CustomerFollowUp.id == follow_up_id,
+                CustomerFollowUp.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if rec is None:
+            raise NotFoundError("跟进记录不存在")
+
+        now_naive = business_now().replace(tzinfo=None)
+        rec.manager_comment = payload.comment
+        rec.commented_by = resolved_ctx.employee_id if resolved_ctx else None
+        rec.commented_at = now_naive
+
+        AuthService.record_audit(
+            operator_id=resolved_ctx.employee_id if resolved_ctx else None,
+            module="partner",
+            action="comment_customer_follow_up",
+            biz_id=rec.id,
+            detail={
+                "customer_id": rec.customer_id,
+                "manager_comment": payload.comment,
+            },
+        )
+        db.session.commit()
+        return self._enrich_follow_ups(records=[rec])[0]
+
+    @transactional
     def delete_follow_up(
         self,
         *,
@@ -972,30 +1227,17 @@ class CustomerService:
         rec.soft_delete()
         db.session.flush()
 
-        # Recompute Customer's last_follow_at / next_follow_at / follow_stage from remaining records
-        customer = self.customer_repo.get_by_id(rec.customer_id, )
+        customer = self.customer_repo.get_by_id(rec.customer_id)
         if customer is not None:
-            latest = db.session.scalars(
-                select(CustomerFollowUp)
-                .where(
-                    CustomerFollowUp.customer_id == customer.id,
-                    CustomerFollowUp.deleted_at == DELETED_AT_ZERO,
-                )
-                .order_by(CustomerFollowUp.created_at.desc(), CustomerFollowUp.id.desc())
-                .limit(1)
-            ).first()
-            if latest is not None:
-                customer.last_follow_at = self._strip_tz(latest.created_at)
-                customer.follow_stage = latest.stage
-                if latest.stage in (CustomerFollowStage.WON.value, CustomerFollowStage.LOST.value):
-                    customer.next_follow_at = None
-                else:
-                    customer.next_follow_at = self._strip_tz(latest.next_follow_at)
-            else:
-                customer.last_follow_at = None
-                customer.next_follow_at = None
-                customer.follow_stage = CustomerFollowStage.LEAD.value
+            self._recompute_customer_follow_state(customer)
 
+        AuthService.record_audit(
+            operator_id=resolved_ctx.employee_id if resolved_ctx else None,
+            module="partner",
+            action="delete_customer_follow_up",
+            biz_id=rec.id,
+            detail={"customer_id": rec.customer_id},
+        )
         db.session.commit()
 
     def _enrich_follow_ups(
@@ -1004,8 +1246,14 @@ class CustomerService:
         if not records:
             return []
         cust_ids = {int(r.customer_id) for r in records}
-        emp_ids = {int(r.employee_id) for r in records if r.employee_id is not None}
+        emp_ids = {
+            int(eid)
+            for r in records
+            for eid in (r.employee_id, r.commented_by)
+            if eid is not None
+        }
         shop_ids = {int(r.shop_id) for r in records if r.shop_id is not None}
+        contact_ids = {int(r.contact_id) for r in records if r.contact_id is not None}
 
         cust_map = {
             int(c.id): c
@@ -1029,6 +1277,14 @@ class CustomerService:
                     select(Shop).where(Shop.id.in_(shop_ids))
                 ).all()
             }
+        contact_map: dict[int, CompanyContact] = {}
+        if contact_ids:
+            contact_map = {
+                int(ct.id): ct
+                for ct in db.session.scalars(
+                    select(CompanyContact).where(CompanyContact.id.in_(contact_ids))
+                ).all()
+            }
 
         latest_fu_id_map: dict[int, int] = {
             int(cid): int(max_id)
@@ -1048,6 +1304,7 @@ class CustomerService:
         for r in records:
             d = r.to_dict()
             cust = cust_map.get(int(r.customer_id))
+            ct = contact_map.get(int(r.contact_id)) if r.contact_id is not None else None
             d["customer_name"] = cust.customer_name if cust else f"客户 #{r.customer_id}"
             d["customer_is_public_pool"] = 1 if (cust and self._is_public_customer(cust)) else 0
             d["employee_name"] = (
@@ -1058,6 +1315,21 @@ class CustomerService:
             d["shop_name"] = (
                 shop_map.get(int(r.shop_id), "") if r.shop_id is not None else ""
             )
+            d["contact_name"] = ct.contact_name if ct else ""
+            d["contact_position"] = ct.position or "" if ct else ""
+            d["expected_amount"] = (
+                str(Decimal(r.expected_amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+                if r.expected_amount is not None
+                else None
+            )
+            d["lost_reason"] = str(r.lost_reason or "")
+            d["manager_comment"] = str(r.manager_comment or "")
+            d["commented_by_name"] = (
+                emp_map.get(int(r.commented_by), f"员工 #{r.commented_by}")
+                if r.commented_by is not None
+                else ("管理员" if r.manager_comment else "")
+            )
+            d["commented_at"] = r.commented_at.isoformat() if r.commented_at else None
             next_at = self._strip_tz(r.next_follow_at)
             cust_stage = (cust.follow_stage if cust else None) or CustomerFollowStage.LEAD.value
             is_latest_for_customer = latest_fu_id_map.get(int(r.customer_id)) == int(r.id)
@@ -1076,17 +1348,21 @@ class CustomerService:
         self,
         *,
         customer_id: int,
+        event_type: str | None = None,
         ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         resolved_ctx = self._resolve_ctx(ctx)
-        customer = self.customer_repo.get_by_id(customer_id, )
+        customer = self.customer_repo.get_by_id(customer_id)
         if customer is None:
             raise NotFoundError("客户不存在")
-        self._assert_customer_visible(
-            customer=customer, ctx=resolved_ctx
+        self._assert_customer_visible(customer=customer, ctx=resolved_ctx)
+
+        can_view_supplier = bool(
+            resolved_ctx is None
+            or resolved_ctx.is_super_admin
+            or any(resolved_ctx.has_permission(p) for p in SUPPLIER_SOURCE_VIEW_PERMS)
         )
 
-        # 1. Follow-up logs
         follow_ups = list(
             db.session.scalars(
                 select(CustomerFollowUp)
@@ -1102,69 +1378,275 @@ class CustomerService:
 
         events: list[dict[str, Any]] = []
         for f in enriched_fu:
+            raw_ts = f.get("created_at")
+            iso_ts = raw_ts.isoformat() if isinstance(raw_ts, datetime) else str(raw_ts or "")
+            raw_next = f.get("next_follow_at")
+            iso_next = raw_next.isoformat() if isinstance(raw_next, datetime) else raw_next
             events.append(
                 {
                     "event_type": "FOLLOW_UP",
                     "id": f"fu-{f['id']}",
                     "follow_up_id": f["id"],
-                    "timestamp": f.get("created_at") or "",
+                    "employee_id": f.get("employee_id"),
+                    "timestamp": iso_ts,
                     "operator_name": f.get("employee_name") or "",
                     "follow_type": f.get("follow_type"),
                     "stage": f.get("stage"),
+                    "contact_id": f.get("contact_id"),
+                    "contact_name": f.get("contact_name") or "",
+                    "contact_position": f.get("contact_position") or "",
+                    "expected_amount": f.get("expected_amount"),
+                    "lost_reason": f.get("lost_reason") or "",
                     "content": f.get("content") or "",
-                    "next_follow_at": f.get("next_follow_at"),
+                    "next_follow_at": iso_next,
                     "next_plan": f.get("next_plan") or "",
+                    "manager_comment": f.get("manager_comment") or "",
+                    "commented_by_name": f.get("commented_by_name") or "",
+                    "commented_at": f.get("commented_at"),
                 }
             )
 
-        # 2. Sample orders
-        samples = db.session.scalars(
-            select(SampleOrder)
-            .where(
-                SampleOrder.customer_id == customer.id,
-                SampleOrder.deleted_at == DELETED_AT_ZERO,
+        samples = list(
+            db.session.scalars(
+                select(SampleOrder)
+                .where(
+                    SampleOrder.customer_id == customer.id,
+                    SampleOrder.deleted_at == DELETED_AT_ZERO,
+                )
+                .order_by(SampleOrder.created_at.desc())
+                .limit(30)
+            ).all()
+        )
+        orders = list(
+            db.session.scalars(
+                select(OrderInfo)
+                .where(
+                    OrderInfo.customer_id == customer.id,
+                    OrderInfo.deleted_at == DELETED_AT_ZERO,
+                    OrderInfo.is_exclude_stat == 0,
+                )
+                .order_by(OrderInfo.created_at.desc())
+                .limit(40)
+            ).all()
+        )
+        from app.core.constants import ContractDirection
+        from app.models.contract import Contract
+
+        contracts = list(
+            db.session.scalars(
+                select(Contract)
+                .where(
+                    Contract.customer_id == customer.id,
+                    Contract.direction == ContractDirection.SALES.value,
+                    Contract.deleted_at == DELETED_AT_ZERO,
+                )
+                .order_by(Contract.created_at.desc())
+                .limit(40)
+            ).all()
+        )
+        order_ids = [int(od.id) for od in orders]
+        order_no_map = {int(od.id): od.order_no for od in orders}
+
+        actor_emp_ids = {
+            int(eid)
+            for eid in (
+                *[sm.employee_id for sm in samples],
+                *[od.employee_id for od in orders],
+                *[ct.employee_id for ct in contracts],
             )
-            .order_by(SampleOrder.created_at.desc())
-            .limit(30)
-        ).all()
+            if eid is not None
+        }
+        actor_emp_map: dict[int, str] = {}
+        if actor_emp_ids:
+            actor_emp_map = {
+                int(e.id): e.name
+                for e in db.session.scalars(
+                    select(Employee).where(Employee.id.in_(actor_emp_ids))
+                ).all()
+            }
+
         for sm in samples:
             events.append(
                 {
                     "event_type": "SAMPLE",
                     "id": f"smp-{sm.id}",
+                    "sample_id": int(sm.id),
+                    "ref_no": sm.sample_no,
                     "timestamp": sm.created_at.isoformat() if sm.created_at else "",
-                    "operator_name": "",
+                    "operator_name": actor_emp_map.get(int(sm.employee_id), "")
+                    if sm.employee_id is not None
+                    else "",
                     "title": f"客户打样 {sm.sample_no}",
                     "status": sm.status,
                     "content": f"打样单 {sm.sample_no}（状态：{sm.status}，样品费 ¥{sm.sample_fee or '0.00'}）",
                 }
             )
 
-        # 3. Sales orders
-        orders = db.session.scalars(
-            select(OrderInfo)
-            .where(
-                OrderInfo.customer_id == customer.id,
-                OrderInfo.deleted_at == DELETED_AT_ZERO,
-                OrderInfo.is_exclude_stat == 0,
-            )
-            .order_by(OrderInfo.created_at.desc())
-            .limit(30)
-        ).all()
         for od in orders:
             events.append(
                 {
                     "event_type": "ORDER",
                     "id": f"ord-{od.id}",
+                    "order_id": int(od.id),
+                    "ref_no": od.order_no,
                     "timestamp": od.created_at.isoformat() if od.created_at else "",
-                    "operator_name": "",
+                    "operator_name": actor_emp_map.get(int(od.employee_id), "")
+                    if od.employee_id is not None
+                    else "",
                     "title": f"成交订单 {od.order_no}",
                     "status": od.order_status,
                     "content": f"订单 {od.order_no}（状态：{od.order_status}，实付 ¥{od.pay_amount or '0.00'}）",
                 }
             )
 
-        # 4. Public pool release/claim audit events
+        for ct in contracts:
+            ct_ts = ct.signed_at or ct.created_at
+            events.append(
+                {
+                    "event_type": "CONTRACT",
+                    "id": f"ct-{ct.id}",
+                    "contract_id": int(ct.id),
+                    "contract_no": ct.contract_no,
+                    "ref_no": ct.contract_no,
+                    "timestamp": ct_ts.isoformat() if ct_ts else "",
+                    "operator_name": actor_emp_map.get(int(ct.employee_id), "")
+                    if ct.employee_id is not None
+                    else "",
+                    "title": f"销售合同 {ct.contract_no}",
+                    "status": ct.status,
+                    "total_amount": str(ct.total_amount or Decimal("0.00")),
+                    "content": f"合同 {ct.contract_no}「{ct.title}」（状态：{ct.status}，金额 ¥{ct.total_amount or '0.00'}）",
+                }
+            )
+
+        if order_ids:
+            deliveries = list(
+                db.session.scalars(
+                    select(DeliveryNote)
+                    .where(
+                        DeliveryNote.order_id.in_(order_ids),
+                        DeliveryNote.deleted_at == DELETED_AT_ZERO,
+                    )
+                    .order_by(DeliveryNote.created_at.desc())
+                    .limit(40)
+                ).all()
+            )
+            for dn in deliveries:
+                ord_no = order_no_map.get(int(dn.order_id), f"#{dn.order_id}")
+                mode_label = "代发" if dn.delivery_type == "DROP_SHIP" else "自仓"
+                tracking_part = (
+                    f"，{dn.logistics_company} {dn.tracking_no}"
+                    if dn.tracking_no
+                    else ""
+                )
+                extra_sup = (
+                    f"，供应商ID#{dn.supplier_id}"
+                    if (can_view_supplier and dn.delivery_type == "DROP_SHIP" and dn.supplier_id)
+                    else ""
+                )
+                events.append(
+                    {
+                        "event_type": "DELIVERY",
+                        "id": f"dn-{dn.id}",
+                        "delivery_id": int(dn.id),
+                        "order_id": int(dn.order_id),
+                        "ref_no": dn.delivery_no,
+                        "timestamp": (dn.ship_time or dn.created_at).isoformat()
+                        if (dn.ship_time or dn.created_at)
+                        else "",
+                        "operator_name": "",
+                        "title": f"{mode_label}发货 {dn.delivery_no}",
+                        "status": dn.status,
+                        "content": f"订单 {ord_no} {mode_label}发货（状态：{dn.status}{tracking_part}{extra_sup}）",
+                    }
+                )
+
+            returns = list(
+                db.session.scalars(
+                    select(SalesReturnNote)
+                    .where(
+                        SalesReturnNote.customer_id == customer.id,
+                        SalesReturnNote.deleted_at == DELETED_AT_ZERO,
+                    )
+                    .order_by(SalesReturnNote.created_at.desc())
+                    .limit(30)
+                ).all()
+            )
+            for rn in returns:
+                ord_no = order_no_map.get(int(rn.order_id), f"#{rn.order_id}")
+                reason_part = f"，原因：{rn.return_reason}" if rn.return_reason else ""
+                events.append(
+                    {
+                        "event_type": "RETURN",
+                        "id": f"rn-{rn.id}",
+                        "return_id": int(rn.id),
+                        "order_id": int(rn.order_id),
+                        "ref_no": rn.return_no,
+                        "timestamp": rn.created_at.isoformat() if rn.created_at else "",
+                        "operator_name": "",
+                        "title": f"销售退货 {rn.return_no}",
+                        "status": rn.status,
+                        "content": f"订单 {ord_no} 退货单 {rn.return_no}（状态：{rn.status}{reason_part}）",
+                    }
+                )
+
+            payments = list(
+                db.session.scalars(
+                    select(OrderPayment)
+                    .where(
+                        OrderPayment.order_id.in_(order_ids),
+                        OrderPayment.status == PaymentRecordStatus.SUCCESS.value,
+                    )
+                    .order_by(OrderPayment.pay_time.desc(), OrderPayment.id.desc())
+                    .limit(40)
+                ).all()
+            )
+            for pm in payments:
+                ord_no = order_no_map.get(int(pm.order_id), f"#{pm.order_id}")
+                events.append(
+                    {
+                        "event_type": "PAYMENT",
+                        "id": f"pay-{pm.id}",
+                        "order_id": int(pm.order_id),
+                        "ref_no": pm.pay_no,
+                        "timestamp": (pm.pay_time or pm.created_at).isoformat()
+                        if (pm.pay_time or pm.created_at)
+                        else "",
+                        "operator_name": "",
+                        "title": f"回款登记 {pm.pay_no}",
+                        "status": "SUCCESS",
+                        "content": f"订单 {ord_no} 收款 ¥{pm.pay_amount or '0.00'}（{pm.pay_method}）",
+                    }
+                )
+
+            refunds = list(
+                db.session.scalars(
+                    select(Refund)
+                    .where(Refund.order_id.in_(order_ids))
+                    .order_by(Refund.created_at.desc(), Refund.id.desc())
+                    .limit(40)
+                ).all()
+            )
+            for rf in refunds:
+                ord_no = order_no_map.get(int(rf.order_id), f"#{rf.order_id}")
+                is_cm = (rf.refund_method or "").strip().lower() == CREDIT_MEMO_METHOD
+                kind_label = "应收冲减" if is_cm else "现金退款"
+                events.append(
+                    {
+                        "event_type": "REFUND",
+                        "id": f"ref-{rf.id}",
+                        "order_id": int(rf.order_id),
+                        "ref_no": rf.refund_no,
+                        "timestamp": (rf.refund_time or rf.created_at).isoformat()
+                        if (rf.refund_time or rf.created_at)
+                        else "",
+                        "operator_name": "",
+                        "title": f"{kind_label} {rf.refund_no}",
+                        "status": rf.status,
+                        "content": f"订单 {ord_no} {kind_label} ¥{rf.refund_amount or '0.00'}（状态：{rf.status}）",
+                    }
+                )
+
         pool_logs = db.session.scalars(
             select(AuditLog)
             .where(
@@ -1187,6 +1669,14 @@ class CustomerService:
         for lg in pool_logs:
             op_name = op_map.get(int(lg.operator_id), "") if lg.operator_id else ""
             label = "释放至公海客户池" if lg.action == "release_customer_to_pool" else "从公海池认领客户"
+            reason_suffix = ""
+            if lg.detail_json:
+                try:
+                    parsed = json.loads(lg.detail_json)
+                    if isinstance(parsed, dict) and parsed.get("reason"):
+                        reason_suffix = f"（原因：{parsed['reason']}）"
+                except Exception:
+                    pass
             events.append(
                 {
                     "event_type": "POOL",
@@ -1194,14 +1684,581 @@ class CustomerService:
                     "timestamp": lg.created_at.isoformat() if lg.created_at else "",
                     "operator_name": op_name,
                     "title": label,
-                    "content": f"{op_name or '系统'} {label}",
+                    "content": f"{op_name or '系统'} {label}{reason_suffix}",
                 }
             )
 
         events.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
+        filter_key = (event_type or "").strip().upper()
+        if filter_key and filter_key != "ALL":
+            group_map = {
+                "FOLLOW_UP": {"FOLLOW_UP"},
+                "TRADE": {"ORDER", "SAMPLE", "CONTRACT"},
+                "FULFILLMENT": {"DELIVERY", "RETURN"},
+                "FINANCE": {"PAYMENT", "REFUND"},
+                "POOL": {"POOL"},
+            }
+            allowed_types = group_map.get(filter_key, {filter_key})
+            events = [ev for ev in events if ev.get("event_type") in allowed_types]
+
+        cust_dict = self._enrich_customer_dicts(customers=[customer])[0]
+        cust_dict["contacts"] = self.list_contacts(
+            rel_type=ContactRelType.CUSTOMER, rel_id=customer.id
+        )
+        cs = self.compute_credit_summaries(customers=[customer]).get(customer.id)
+        if cs:
+            cust_dict["unpaid_amount"] = str(cs["unpaid_amount"])
+            cust_dict["available_credit"] = (
+                str(cs["available_credit"]) if cs["available_credit"] is not None else None
+            )
+            cust_dict["overdue_amount"] = str(cs["overdue_amount"])
+            cust_dict["overdue_count"] = cs["overdue_count"]
+            cust_dict["has_overdue"] = cs["has_overdue"]
+            cust_dict["is_over_limit"] = cs["is_over_limit"]
+
         return {
-            "customer": self._enrich_customer_dicts(customers=[customer])[0],
+            "customer": cust_dict,
             "events": events,
+        }
+
+    def list_follow_up_tasks(
+        self,
+        *,
+        query: FollowUpTaskQuerySchema,
+        ctx: RequestContext | None = None,
+    ) -> dict[str, Any]:
+        resolved_ctx = self._resolve_ctx(ctx)
+        stale_warn_days, pool_risk_days = self._follow_stale_thresholds()
+        now_naive = business_now().replace(tzinfo=None)
+        today_start = datetime.combine(now_naive.date(), time.min)
+        today_end = datetime.combine(now_naive.date(), time.max)
+        closed_stages = {CustomerFollowStage.WON.value, CustomerFollowStage.LOST.value}
+
+        stmt = self.customer_repo.base_query()
+        stmt = self._apply_customer_visibility(stmt, ctx=resolved_ctx)
+        stmt = stmt.where(
+            or_(Customer.is_public_pool == 0, Customer.is_public_pool.is_(None)),
+            Customer.customer_type != int(CustomerType.PUBLIC_POOL),
+            or_(Customer.follow_stage.is_(None), Customer.follow_stage.notin_(list(closed_stages))),
+            Customer.status == 1,
+        )
+        if query.shop_id is not None:
+            stmt = stmt.where(Customer.owner_shop_id == query.shop_id)
+        if query.employee_id is not None:
+            stmt = stmt.where(Customer.owner_employee_id == query.employee_id)
+        if query.stage:
+            stmt = stmt.where(Customer.follow_stage == query.stage)
+        if query.keyword:
+            like = escape_like(query.keyword)
+            stmt = stmt.where(
+                Customer.customer_name.ilike(like, escape="\\")
+                | Customer.contact_person.ilike(like, escape="\\")
+                | Customer.phone.ilike(like, escape="\\")
+                | Customer.interested_products.ilike(like, escape="\\")
+            )
+
+        candidates = list(db.session.scalars(stmt).all())
+        counts = {
+            "all": 0,
+            "overdue": 0,
+            "due_today": 0,
+            "stale": 0,
+            "pool_risk": 0,
+            "no_follow": 0,
+        }
+        scored: list[tuple[tuple[int, datetime, int], Customer, str, int]] = []
+        bucket_u = (query.bucket or "ALL").strip().upper()
+
+        for c in candidates:
+            next_at = self._strip_tz(c.next_follow_at)
+            last_at = self._strip_tz(c.last_follow_at)
+            ref_at = last_at or self._strip_tz(c.created_at) or now_naive
+            stale_days = max((now_naive.date() - ref_at.date()).days, 0)
+
+            is_overdue = next_at is not None and next_at < now_naive
+            is_due_today = (
+                not is_overdue
+                and next_at is not None
+                and today_start <= next_at <= today_end
+            )
+            is_pool_risk = stale_days >= pool_risk_days
+            is_stale = last_at is None or stale_days >= stale_warn_days
+            is_no_follow = last_at is None
+
+            if is_overdue:
+                counts["overdue"] += 1
+            if is_due_today:
+                counts["due_today"] += 1
+            if is_stale:
+                counts["stale"] += 1
+            if is_pool_risk:
+                counts["pool_risk"] += 1
+            if is_no_follow:
+                counts["no_follow"] += 1
+
+            needs_attention = is_overdue or is_due_today or is_stale or is_no_follow
+            if needs_attention:
+                counts["all"] += 1
+
+            matched = False
+            if bucket_u == "ALL":
+                matched = needs_attention
+            elif bucket_u == "OVERDUE":
+                matched = is_overdue
+            elif bucket_u == "DUE_TODAY":
+                matched = is_due_today
+            elif bucket_u == "STALE":
+                matched = is_stale
+            elif bucket_u == "POOL_RISK":
+                matched = is_pool_risk
+            elif bucket_u == "NO_FOLLOW":
+                matched = is_no_follow
+            else:
+                matched = needs_attention
+
+            if not matched:
+                continue
+
+            if is_overdue:
+                urgency_code = "OVERDUE"
+                sort_key = (0, next_at or ref_at, int(c.id))
+            elif is_due_today:
+                urgency_code = "DUE_TODAY"
+                sort_key = (1, next_at or ref_at, int(c.id))
+            elif is_pool_risk:
+                urgency_code = "POOL_RISK"
+                sort_key = (2, ref_at, int(c.id))
+            elif is_stale:
+                urgency_code = "STALE"
+                sort_key = (3, ref_at, int(c.id))
+            else:
+                urgency_code = "NO_FOLLOW"
+                sort_key = (4, ref_at, int(c.id))
+            scored.append((sort_key, c, urgency_code, stale_days))
+
+        scored.sort(key=lambda item: item[0])
+        total = len(scored)
+        offset = (query.page - 1) * query.page_size
+        page_slice = scored[offset : offset + query.page_size]
+        page_customers = [item[1] for item in page_slice]
+
+        enriched = self._enrich_customer_dicts(customers=page_customers)
+        credit_map = self.compute_credit_summaries(customers=page_customers)
+
+        latest_fu_by_cust: dict[int, CustomerFollowUp] = {}
+        if page_customers:
+            cids = [int(c.id) for c in page_customers]
+            max_ids = [
+                int(mid)
+                for mid in db.session.scalars(
+                    select(func.max(CustomerFollowUp.id))
+                    .where(
+                        CustomerFollowUp.customer_id.in_(cids),
+                        CustomerFollowUp.deleted_at == DELETED_AT_ZERO,
+                    )
+                    .group_by(CustomerFollowUp.customer_id)
+                ).all()
+                if mid is not None
+            ]
+            if max_ids:
+                for fu in db.session.scalars(
+                    select(CustomerFollowUp).where(CustomerFollowUp.id.in_(max_ids))
+                ).all():
+                    latest_fu_by_cust[int(fu.customer_id)] = fu
+
+        items: list[dict[str, Any]] = []
+        for idx, cust_dict in enumerate(enriched):
+            cid = int(cust_dict["id"])
+            _, _, urgency_code, stale_days = page_slice[idx]
+            cust_dict["urgency"] = urgency_code
+            cust_dict["stale_days"] = stale_days
+            fu = latest_fu_by_cust.get(cid)
+            cust_dict["latest_next_plan"] = (fu.next_plan or "") if fu else ""
+            cust_dict["latest_follow_content"] = (fu.content or "") if fu else ""
+            cs = credit_map.get(cid)
+            if cs:
+                cust_dict["unpaid_amount"] = str(cs["unpaid_amount"])
+                cust_dict["overdue_amount"] = str(cs["overdue_amount"])
+                cust_dict["has_overdue"] = cs["has_overdue"]
+            items.append(cust_dict)
+
+        return {
+            "items": items,
+            "pagination": {
+                "page": query.page,
+                "page_size": query.page_size,
+                "total": total,
+            },
+            "counts": counts,
+            "thresholds": {
+                "stale_warning_days": stale_warn_days,
+                "pool_risk_days": pool_risk_days,
+            },
+        }
+
+    def get_follow_up_funnel(
+        self,
+        *,
+        shop_id: int | None = None,
+        employee_id: int | None = None,
+        ctx: RequestContext | None = None,
+    ) -> dict[str, Any]:
+        resolved_ctx = self._resolve_ctx(ctx)
+        stmt = self.customer_repo.base_query()
+        stmt = self._apply_customer_visibility(stmt, ctx=resolved_ctx)
+        stmt = stmt.where(
+            or_(Customer.is_public_pool == 0, Customer.is_public_pool.is_(None)),
+            Customer.customer_type != int(CustomerType.PUBLIC_POOL),
+            Customer.status == 1,
+        )
+        if shop_id is not None:
+            stmt = stmt.where(Customer.owner_shop_id == shop_id)
+        if employee_id is not None:
+            stmt = stmt.where(Customer.owner_employee_id == employee_id)
+
+        customers = list(db.session.scalars(stmt).all())
+        stage_order = [
+            CustomerFollowStage.LEAD.value,
+            CustomerFollowStage.CONTACTING.value,
+            CustomerFollowStage.QUOTED.value,
+            CustomerFollowStage.SAMPLING.value,
+            CustomerFollowStage.NEGOTIATING.value,
+            CustomerFollowStage.WON.value,
+            CustomerFollowStage.LOST.value,
+        ]
+        stage_counts: dict[str, int] = {s: 0 for s in stage_order}
+        stage_amounts: dict[str, Decimal] = {s: Decimal("0.00") for s in stage_order}
+        lost_counts: dict[str, int] = {}
+        lost_amounts: dict[str, Decimal] = {}
+
+        for c in customers:
+            st = str(c.follow_stage or CustomerFollowStage.LEAD.value)
+            if st not in stage_counts:
+                st = CustomerFollowStage.LEAD.value
+            amt = Decimal(c.expected_amount or Decimal("0.00"))
+            stage_counts[st] += 1
+            stage_amounts[st] += amt
+            if st == CustomerFollowStage.LOST.value:
+                reason = str(c.lost_reason or "").strip() or FollowUpLostReason.OTHER.value
+                lost_counts[reason] = lost_counts.get(reason, 0) + 1
+                lost_amounts[reason] = lost_amounts.get(reason, Decimal("0.00")) + amt
+
+        total_private = len(customers)
+        funnel_stages = stage_order[:-1]  # LEAD .. WON
+        reached_map: dict[str, int] = {}
+        running_reached = 0
+        for st in reversed(funnel_stages):
+            running_reached += stage_counts[st]
+            reached_map[st] = running_reached
+
+        stages_out: list[dict[str, Any]] = []
+        for st in stage_order:
+            cnt = stage_counts[st]
+            share_pct = round((cnt / total_private) * 100, 1) if total_private > 0 else 0.0
+            reached = reached_map.get(st, cnt)
+            conv_pct = (
+                round((reached / total_private) * 100, 1)
+                if (total_private > 0 and st != CustomerFollowStage.LOST.value)
+                else 0.0
+            )
+            stages_out.append(
+                {
+                    "stage": st,
+                    "customer_count": cnt,
+                    "reached_count": reached,
+                    "expected_amount_total": str(
+                        stage_amounts[st].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    ),
+                    "share_pct": share_pct,
+                    "conversion_rate_pct": conv_pct,
+                }
+            )
+
+        won_count = stage_counts[CustomerFollowStage.WON.value]
+        lost_count = stage_counts[CustomerFollowStage.LOST.value]
+        active_pipeline_count = total_private - won_count - lost_count
+        active_pipeline_amount = sum(
+            (
+                stage_amounts[s]
+                for s in funnel_stages
+                if s != CustomerFollowStage.WON.value
+            ),
+            Decimal("0.00"),
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        sampling_reached = reached_map.get(CustomerFollowStage.SAMPLING.value, 0)
+        win_rate_pct = (
+            round((won_count / (won_count + lost_count)) * 100, 1)
+            if (won_count + lost_count) > 0
+            else (100.0 if won_count > 0 else 0.0)
+        )
+        sampling_to_won_pct = (
+            round((won_count / sampling_reached) * 100, 1)
+            if sampling_reached > 0
+            else 0.0
+        )
+
+        lost_reasons_out = sorted(
+            [
+                {
+                    "reason": r,
+                    "count": cnt,
+                    "expected_amount_total": str(
+                        lost_amounts.get(r, Decimal("0.00")).quantize(
+                            Decimal("0.01"), rounding=ROUND_HALF_UP
+                        )
+                    ),
+                }
+                for r, cnt in lost_counts.items()
+            ],
+            key=lambda x: (-int(x["count"]), str(x["reason"])),
+        )
+
+        return {
+            "summary": {
+                "total_private_customers": total_private,
+                "active_pipeline_count": active_pipeline_count,
+                "active_pipeline_amount": str(active_pipeline_amount),
+                "won_count": won_count,
+                "lost_count": lost_count,
+                "win_rate_pct": win_rate_pct,
+                "sampling_to_won_rate_pct": sampling_to_won_pct,
+            },
+            "stages": stages_out,
+            "lost_reasons": lost_reasons_out,
+        }
+
+    def export_follow_ups_excel(
+        self,
+        *,
+        query: FollowUpQuerySchema,
+        ctx: RequestContext | None = None,
+    ) -> bytes:
+        export_query = query.model_copy(update={"page": 1, "page_size": 5000})
+        items, _ = self.list_follow_ups(query=export_query, ctx=ctx)
+        follow_type_labels = {
+            "PHONE": "电话沟通",
+            "WECHAT": "微信沟通",
+            "QUOTE": "报价跟进",
+            "SAMPLE": "寄样/打样",
+            "VISIT": "上门拜访",
+            "PAYMENT": "催款/对账",
+            "OTHER": "其他",
+        }
+        stage_labels = {
+            "LEAD": "新线索",
+            "CONTACTING": "需求沟通",
+            "QUOTED": "已报价",
+            "SAMPLING": "打样跟进",
+            "NEGOTIATING": "商务洽谈",
+            "WON": "已成交",
+            "LOST": "暂缓/流失",
+        }
+        lost_labels = {
+            "PRICE": "价格偏高",
+            "SPEC_MISMATCH": "规格不匹配",
+            "SAMPLE_FAIL": "试样未通过",
+            "COMPETITOR": "选用竞品",
+            "BUDGET_DELAY": "项目暂缓",
+            "NO_RESPONSE": "长期失联",
+            "OTHER": "其他原因",
+        }
+        headers = [
+            "跟进时间",
+            "跟进员工",
+            "客户名称",
+            "对接联系人",
+            "所属店铺",
+            "跟进方式",
+            "当前阶段",
+            "意向金额(元)",
+            "沟通纪要",
+            "下次跟进时间",
+            "下一步计划",
+            "流失原因",
+            "主管点评",
+        ]
+        def _fmt_dt(val: Any) -> str:
+            if val is None or val == "":
+                return ""
+            if isinstance(val, datetime):
+                return val.strftime("%Y-%m-%d %H:%M:%S")
+            return str(val).replace("T", " ")[:19]
+
+        rows: list[list[Any]] = []
+        for it in items:
+            rows.append(
+                [
+                    _fmt_dt(it.get("created_at")),
+                    it.get("employee_name") or "",
+                    it.get("customer_name") or "",
+                    it.get("contact_name") or "",
+                    it.get("shop_name") or ("公海池" if it.get("customer_is_public_pool") else ""),
+                    follow_type_labels.get(str(it.get("follow_type") or ""), str(it.get("follow_type") or "")),
+                    stage_labels.get(str(it.get("stage") or ""), str(it.get("stage") or "")),
+                    Decimal(it["expected_amount"]) if it.get("expected_amount") is not None else "",
+                    it.get("content") or "",
+                    _fmt_dt(it.get("next_follow_at")),
+                    it.get("next_plan") or "",
+                    lost_labels.get(str(it.get("lost_reason") or ""), str(it.get("lost_reason") or "")),
+                    it.get("manager_comment") or "",
+                ]
+            )
+        return export_rows_to_excel_bytes(
+            headers,
+            rows,
+            sheet_title="客户跟进督导记录",
+            money_cols=(8,),
+        )
+
+    @transactional
+    def batch_release_customers_to_pool(
+        self,
+        *,
+        payload: CustomerBatchReleaseSchema,
+        ctx: RequestContext | None = None,
+    ) -> dict[str, Any]:
+        resolved_ctx = self._resolve_ctx(ctx)
+        if not self._can_view_all_customers(resolved_ctx):
+            raise PermissionDeniedError("仅管理员或主管经理可批量释放沉睡客户至公海")
+
+        unique_ids = list(dict.fromkeys(int(cid) for cid in payload.customer_ids if int(cid) > 0))
+        if not unique_ids:
+            raise BusinessError("请选择至少一位客户")
+
+        customers = list(
+            db.session.scalars(
+                select(Customer)
+                .where(
+                    Customer.id.in_(unique_ids),
+                    Customer.deleted_at == DELETED_AT_ZERO,
+                )
+                .order_by(Customer.id.asc())
+            ).all()
+        )
+        cust_by_id = {int(c.id): c for c in customers}
+        released_ids: list[int] = []
+        skipped_ids: list[int] = []
+        reason_clean = (payload.reason or "").strip()
+
+        for cid in unique_ids:
+            c = cust_by_id.get(cid)
+            if c is None or self._is_public_customer(c):
+                skipped_ids.append(cid)
+                continue
+            prev_shop_id = c.owner_shop_id
+            prev_emp_id = c.owner_employee_id
+            c.is_public_pool = 1
+            c.owner_shop_id = None
+            c.owner_employee_id = None
+            released_ids.append(cid)
+            AuthService.record_audit(
+                operator_id=resolved_ctx.employee_id if resolved_ctx else None,
+                module="partner",
+                action="release_customer_to_pool",
+                biz_id=c.id,
+                detail={
+                    "customer_name": c.customer_name,
+                    "prev_owner_shop_id": prev_shop_id,
+                    "prev_owner_employee_id": prev_emp_id,
+                    "reason": reason_clean or "管理员批量释放沉睡客户",
+                    "batch_release": True,
+                },
+            )
+
+        if released_ids:
+            AuthService.record_audit(
+                operator_id=resolved_ctx.employee_id if resolved_ctx else None,
+                module="partner",
+                action="batch_release_customers_to_pool",
+                biz_id=released_ids[0],
+                detail={
+                    "released_count": len(released_ids),
+                    "released_ids": released_ids,
+                    "reason": reason_clean,
+                },
+            )
+        db.session.commit()
+        return {
+            "released_count": len(released_ids),
+            "released_ids": released_ids,
+            "skipped_ids": skipped_ids,
+        }
+
+    @transactional
+    def recycle_stale_private_customers(
+        self,
+        *,
+        stale_days: int | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        days = (
+            int(stale_days)
+            if stale_days is not None
+            else (
+                int(current_app.config.get("CUSTOMER_AUTO_RECYCLE_DAYS", 0) or 0)
+                if has_app_context()
+                else 0
+            )
+        )
+        if days <= 0:
+            return {
+                "enabled": False,
+                "stale_days": 0,
+                "recycled_count": 0,
+                "customer_ids": [],
+            }
+
+        now_naive = business_now().replace(tzinfo=None)
+        cutoff = now_naive - timedelta(days=days)
+        closed_stages = [CustomerFollowStage.WON.value, CustomerFollowStage.LOST.value]
+        candidates = list(
+            db.session.scalars(
+                select(Customer)
+                .where(
+                    Customer.deleted_at == DELETED_AT_ZERO,
+                    Customer.status == 1,
+                    or_(Customer.is_public_pool == 0, Customer.is_public_pool.is_(None)),
+                    Customer.customer_type != int(CustomerType.PUBLIC_POOL),
+                    or_(Customer.order_count == 0, Customer.order_count.is_(None)),
+                    or_(Customer.follow_stage.is_(None), Customer.follow_stage.notin_(closed_stages)),
+                    func.coalesce(Customer.last_follow_at, Customer.created_at) < cutoff,
+                )
+                .order_by(Customer.id.asc())
+            ).all()
+        )
+        recycled_ids: list[int] = []
+        for c in candidates:
+            if self._customer_has_open_business(customer_id=c.id):
+                continue
+            recycled_ids.append(int(c.id))
+            if dry_run:
+                continue
+            prev_shop_id = c.owner_shop_id
+            prev_emp_id = c.owner_employee_id
+            c.is_public_pool = 1
+            c.owner_shop_id = None
+            c.owner_employee_id = None
+            AuthService.record_audit(
+                operator_id=None,
+                module="partner",
+                action="release_customer_to_pool",
+                biz_id=c.id,
+                detail={
+                    "customer_name": c.customer_name,
+                    "prev_owner_shop_id": prev_shop_id,
+                    "prev_owner_employee_id": prev_emp_id,
+                    "reason": f"超过 {days} 天未跟进自动回收公海",
+                    "auto_recycle": True,
+                },
+            )
+        if not dry_run and recycled_ids:
+            db.session.commit()
+        return {
+            "enabled": True,
+            "stale_days": days,
+            "dry_run": dry_run,
+            "recycled_count": len(recycled_ids),
+            "customer_ids": recycled_ids,
         }
 
     def list_follow_ups(

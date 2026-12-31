@@ -45,21 +45,53 @@ class InventoryRepository(BaseRepository[InventoryBatch]):
         for_update: bool = True,
         today: date | None = None,
     ) -> list[InventoryBatch]:
-        """Fetch non-expired batches with available_qty > 0 ordered by earliest expire_date."""
+        """Fetch non-expired, non-quarantine batches with available_qty > 0 ordered by earliest expire_date."""
         ref_date = today or today_business()
+        upper_batch_no = func.upper(func.trim(func.coalesce(InventoryBatch.batch_no, "")))
+        base_filters = (
+            InventoryBatch.deleted_at == DELETED_AT_ZERO,
+            InventoryBatch.warehouse_id == warehouse_id,
+            InventoryBatch.sku_id == sku_id,
+            InventoryBatch.available_qty > 0,
+            (InventoryBatch.expire_date.is_(None)) | (InventoryBatch.expire_date >= ref_date),
+            upper_batch_no.not_like("%-DEFECT"),
+            upper_batch_no.not_like("%-EXPIRED"),
+        )
+        if for_update:
+            candidate_ids = sorted(
+                int(bid)
+                for bid in db.session.scalars(
+                    select(InventoryBatch.id).where(*base_filters)
+                ).all()
+            )
+            if not candidate_ids:
+                return []
+            locked_stmt = (
+                select(InventoryBatch)
+                .where(InventoryBatch.id.in_(candidate_ids))
+                .order_by(asc(InventoryBatch.id))
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            rows = [
+                b
+                for b in db.session.scalars(locked_stmt).all()
+                if b.deleted_at == DELETED_AT_ZERO
+                and b.available_qty > 0
+                and (b.expire_date is None or b.expire_date >= ref_date)
+                and not str(b.batch_no or "").strip().upper().endswith(("-DEFECT", "-EXPIRED"))
+            ]
+            rows.sort(
+                key=lambda b: (b.expire_date is None, b.expire_date or date.max, b.id)
+            )
+            return rows
+
         null_last = case((InventoryBatch.expire_date.is_(None), 1), else_=0)
         stmt = (
             self.base_query()
-            .where(
-                InventoryBatch.warehouse_id == warehouse_id,
-                InventoryBatch.sku_id == sku_id,
-                InventoryBatch.available_qty > 0,
-                (InventoryBatch.expire_date.is_(None)) | (InventoryBatch.expire_date >= ref_date),
-            )
+            .where(*base_filters[1:])
             .order_by(asc(null_last), asc(InventoryBatch.expire_date), asc(InventoryBatch.id))
         )
-        if for_update:
-            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return list(db.session.scalars(stmt).all())
 
     def list_near_expiry_batches(

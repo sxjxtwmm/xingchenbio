@@ -21,20 +21,23 @@ Security & business-invariant boundaries:
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 import math
 from typing import Any
 
 from flask import current_app
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import func, select
 
 from app.api.v1.inventory import _enrich_batch_flags, _mask_supplier_source
 from app.core.constants import (
     DELETED_AT_ZERO,
+    CustomerFollowStage,
     DataScope,
     DeliveryType,
+    FollowUpLostReason,
+    FollowUpType,
     OrderChannel,
     OrderItemType,
     OrderStatus,
@@ -57,7 +60,11 @@ from app.models.inventory import InventoryBatch
 from app.models.org import Shop, Warehouse
 from app.repositories.inventory_repo import InventoryRepository
 from app.schemas.base import AppSchema
-from app.schemas.customer import CustomerQuerySchema
+from app.schemas.customer import (
+    CustomerFollowUpCreateSchema,
+    CustomerQuerySchema,
+    FollowUpTaskQuerySchema,
+)
 from app.schemas.inventory import ExpiryAlertQuerySchema
 from app.schemas.order import (
     MonthlyStatementQuerySchema,
@@ -68,6 +75,7 @@ from app.schemas.order import (
     SalesReturnCreateSchema,
     SalesReturnItemInput,
     SalesReturnQuerySchema,
+    SampleItemInput,
     SampleOrderCreateSchema,
     SampleQuerySchema,
 )
@@ -118,11 +126,29 @@ BLOCKED_HIGH_RISK_OPERATIONS: tuple[str, ...] = (
 )
 
 
+_ORDER_VIEW_PERMS: frozenset[str] = frozenset({
+    "order:write",
+    "order:assign",
+    "fulfillment:ship",
+    "fulfillment:return",
+    "fulfillment:sample",
+    "finance:read",
+    "finance:write",
+    "finance:approve",
+    "report:read",
+})
+
+
 def _can_view_supplier_source(ctx: RequestContext) -> bool:
     return bool(
         ctx.is_super_admin
         or any(ctx.has_permission(p) for p in SUPPLIER_SOURCE_VIEW_PERMS)
     )
+
+
+def _assert_order_view_perm(ctx: RequestContext) -> None:
+    if not ctx.is_super_admin and not any(ctx.has_permission(p) for p in _ORDER_VIEW_PERMS):
+        raise PermissionDeniedError("当前角色无权查看销售订单")
 
 
 def _page_envelope(items: list[Any], *, total: int, page: int, page_size: int) -> dict[str, Any]:
@@ -263,6 +289,87 @@ class McpReturnApplicationInput(AppSchema):
     items: list[SalesReturnItemInput] = Field(..., min_length=1)
 
 
+class McpSampleItemInput(AppSchema):
+    """MCP 受控寄样明细入参：禁止指定 batch_id，实际出库批次由仓管在 ERP 执行。"""
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        str_strip_whitespace=True,
+        extra="forbid",
+    )
+
+    sku_id: int = Field(..., ge=1, description="商品SKU ID")
+    quantity: Decimal = Field(..., gt=0, max_digits=14, decimal_places=4, description="样品数量")
+    unit: str = Field(default="", max_length=20, description="样品单位，如 g / ml / kg / L")
+    sample_fee: Decimal = Field(default=Decimal("0.00"), ge=0, description="单行样品费（>= 0）")
+
+    @field_validator("sample_fee")
+    @classmethod
+    def _validate_item_sample_fee(cls, value: Decimal) -> Decimal:
+        if value < Decimal("0"):
+            raise ValueError("每个 SKU 样品费最小只能为 0 元，不能为负数")
+        return value.quantize(Decimal("0.01"))
+
+
+class McpSampleApplicationInput(AppSchema):
+    """MCP 受控寄样申请入参：禁止 tracking_no/logistics_company/batch_id，强制仅创建 INIT 申请单，绝不扣减库存。"""
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        str_strip_whitespace=True,
+        extra="forbid",
+    )
+
+    shop_id: int = Field(..., ge=1, description="申请店铺ID")
+    customer_id: int = Field(..., ge=1, description="客户ID")
+    warehouse_id: int = Field(
+        default=0,
+        ge=0,
+        description="意向出库仓库ID（可选，仅作申请参考；MCP 始终仅创建 INIT 申请单，不扣减库存）",
+    )
+    employee_id: int | None = Field(default=None, ge=1, description="跟进销售员工ID（可选）")
+    consignee: str = Field(default="", max_length=50)
+    consignee_phone: str = Field(default="", max_length=32)
+    consignee_address: str = Field(default="", max_length=255)
+    sample_fee: Decimal | None = Field(default=None, ge=0, description="整单样品费（可选，>= 0）")
+    shipping_fee: Decimal = Field(default=Decimal("0.00"), ge=0, description="预估运费（>= 0）")
+    remark: str = Field(default="", max_length=500)
+    items: list[McpSampleItemInput] = Field(..., min_length=1)
+
+    @field_validator("sample_fee")
+    @classmethod
+    def _validate_order_sample_fee(cls, value: Decimal | None) -> Decimal | None:
+        if value is not None and value < Decimal("0"):
+            raise ValueError("样品费最小只能为 0 元，不能为负数")
+        return value.quantize(Decimal("0.01")) if value is not None else None
+
+
+class _CustomerTimelineInput(AppSchema):
+    customer_id: int = Field(..., ge=1, description="客户ID")
+    event_type: str = Field(
+        default="ALL",
+        max_length=20,
+        description="事件过滤：ALL / FOLLOW_UP / TRADE / FULFILLMENT / FINANCE / POOL",
+    )
+
+
+class McpCustomerFollowUpCreateInput(AppSchema):
+    """MCP 客户跟进记录提交参数。"""
+
+    model_config = ConfigDict(extra="forbid", from_attributes=True, str_strip_whitespace=True)
+
+    customer_id: int = Field(..., ge=1, description="客户ID")
+    follow_type: FollowUpType = Field(default=FollowUpType.WECHAT, description="跟进方式")
+    stage: CustomerFollowStage = Field(default=CustomerFollowStage.CONTACTING, description="当前跟进阶段")
+    contact_id: int | None = Field(default=None, ge=1, description="关联联系人ID（可选）")
+    expected_amount: Decimal | None = Field(default=None, ge=0, description="预计/报价意向金额（可选）")
+    lost_reason: FollowUpLostReason | None = Field(default=None, description="流失原因（仅 stage=LOST 有效）")
+    content: str = Field(..., min_length=1, max_length=2000, description="本次沟通纪要")
+    next_follow_at: datetime | None = Field(default=None, description="下次计划跟进时间（ISO8601，可选）")
+    next_plan: str = Field(default="", max_length=500, description="下一步行动计划（可选）")
+    interested_products: list[str] | None = Field(default=None, description="顺带补充的关注商品（可选）")
+
+
 # ---------------------------------------------------------------------------
 # Tool Handlers
 # ---------------------------------------------------------------------------
@@ -279,7 +386,7 @@ def _handle_org_list_shops_and_warehouses(_args: _EmptyInput, ctx: RequestContex
     shops = db.session.scalars(shop_stmt.order_by(Shop.id.asc())).all()
     warehouses = db.session.scalars(
         select(Warehouse)
-        .where(Warehouse.deleted_at == DELETED_AT_ZERO, Warehouse.status == 1)
+        .where(Warehouse.deleted_at == DELETED_AT_ZERO, Warehouse.is_enable == 1)
         .order_by(Warehouse.id.asc())
     ).all()
     return {
@@ -306,6 +413,43 @@ def _handle_org_list_shops_and_warehouses(_args: _EmptyInput, ctx: RequestContex
 def _handle_partner_search_customers(args: CustomerQuerySchema, ctx: RequestContext) -> dict[str, Any]:
     items, total = _customer_service.list_customers(query=args, ctx=ctx)
     return _page_envelope(items, total=total, page=args.page, page_size=args.page_size)
+
+
+def _handle_partner_list_follow_up_tasks(
+    args: FollowUpTaskQuerySchema, ctx: RequestContext
+) -> dict[str, Any]:
+    return _customer_service.list_follow_up_tasks(query=args, ctx=ctx)
+
+
+def _handle_partner_get_customer_timeline(
+    args: _CustomerTimelineInput, ctx: RequestContext
+) -> dict[str, Any]:
+    return _customer_service.get_customer_timeline(
+        customer_id=args.customer_id,
+        event_type=args.event_type,
+        ctx=ctx,
+    )
+
+
+def _handle_partner_create_follow_up(
+    args: McpCustomerFollowUpCreateInput, ctx: RequestContext
+) -> dict[str, Any]:
+    payload = CustomerFollowUpCreateSchema(
+        follow_type=args.follow_type,
+        stage=args.stage,
+        contact_id=args.contact_id,
+        expected_amount=args.expected_amount,
+        lost_reason=args.lost_reason,
+        content=args.content,
+        next_follow_at=args.next_follow_at,
+        next_plan=args.next_plan,
+        interested_products=args.interested_products,
+    )
+    return _customer_service.create_follow_up(
+        customer_id=args.customer_id,
+        payload=payload,
+        ctx=ctx,
+    )
 
 
 def _handle_product_search_skus(args: _SkuSearchInput, _ctx: RequestContext) -> dict[str, Any]:
@@ -435,11 +579,13 @@ def _handle_inventory_preview_fefo(args: _FefoPreviewInput, _ctx: RequestContext
 
 
 def _handle_order_list(args: OrderQuerySchema, ctx: RequestContext) -> dict[str, Any]:
+    _assert_order_view_perm(ctx)
     items, total = _order_service.list_orders(query=args, ctx=ctx)
     return _page_envelope(items, total=total, page=args.page, page_size=args.page_size)
 
 
 def _handle_order_get_detail(args: _OrderIdInput, ctx: RequestContext) -> dict[str, Any]:
+    _assert_order_view_perm(ctx)
     return _order_service.get_order_detail(order_id=args.order_id, ctx=ctx)
 
 
@@ -565,13 +711,37 @@ def _handle_create_return_application(
 
 
 def _handle_create_sample_application(
-    args: SampleOrderCreateSchema, ctx: RequestContext
+    args: McpSampleApplicationInput, ctx: RequestContext
 ) -> dict[str, Any]:
-    # 始终创建 INIT 寄样申请，不扣减库存；实际寄出出库由仓管在 ERP 执行。
+    payload = SampleOrderCreateSchema(
+        shop_id=args.shop_id,
+        customer_id=args.customer_id,
+        warehouse_id=args.warehouse_id,
+        employee_id=args.employee_id,
+        consignee=args.consignee,
+        consignee_phone=args.consignee_phone,
+        consignee_address=args.consignee_address,
+        sample_fee=args.sample_fee,
+        shipping_fee=args.shipping_fee,
+        logistics_company="",
+        tracking_no="",
+        remark=args.remark,
+        items=[
+            SampleItemInput(
+                sku_id=item.sku_id,
+                quantity=item.quantity,
+                unit=item.unit,
+                sample_fee=item.sample_fee,
+                batch_id=None,
+            )
+            for item in args.items
+        ],
+    )
     return _order_service.create_sample_order(
-        payload=args,
+        payload=payload,
         operator_employee_id=ctx.employee_id,
         ctx=ctx,
+        allow_auto_ship=False,
     )
 
 
@@ -688,6 +858,20 @@ def build_erp_mcp_server() -> McpServer:
             description="按关键词/店铺/结算方式/公海范围检索客户列表（严格遵守当前账号数据范围）。",
             input_schema=CustomerQuerySchema,
             handler=_handle_partner_search_customers,
+        ),
+        ToolDef(
+            name="partner_list_follow_up_tasks",
+            title="List Customer Follow-Up Tasks",
+            description="查询待办跟进客户队列（按已逾期/今日待跟进/超7天沉睡/掉保预警排序）及各分桶计数。",
+            input_schema=FollowUpTaskQuerySchema,
+            handler=_handle_partner_list_follow_up_tasks,
+        ),
+        ToolDef(
+            name="partner_get_customer_timeline",
+            title="Get Customer 360 Timeline",
+            description="查询客户 360 度全景时间轴（跟进记录、打样、订单、发货、退货、收款、退款与公海流转）及联系人/授信概况。",
+            input_schema=_CustomerTimelineInput,
+            handler=_handle_partner_get_customer_timeline,
         ),
         ToolDef(
             name="product_search_skus",
@@ -841,12 +1025,26 @@ def build_erp_mcp_server() -> McpServer:
             name="fulfillment_create_sample_application",
             title="Submit Customer Sample Request",
             description=(
-                "提交客户寄样/打样申请（需 fulfillment:sample 权限）。仅创建 INIT 申请单，不扣减库存；"
-                "实际寄出出库由仓管在 ERP 中执行。"
+                "提交客户寄样/打样申请（需 fulfillment:sample 权限）。强制仅创建 INIT 申请单，"
+                "禁止传入物流单号或指定出库批次，绝不扣减库存；实际寄出出库由仓管在 ERP 中执行。"
             ),
-            input_schema=SampleOrderCreateSchema,
+            input_schema=McpSampleApplicationInput,
             handler=_handle_create_sample_application,
             required_perms=("fulfillment:sample",),
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+        ),
+        ToolDef(
+            name="partner_create_follow_up",
+            title="Record Customer Follow-Up",
+            description=(
+                "为可见客户新增一条跟进记录（需 customer:write 权限），可记录联系人、阶段、意向金额、"
+                "沟通纪要、下次提醒时间与流失原因，同步更新客户阶段与关注商品。"
+            ),
+            input_schema=McpCustomerFollowUpCreateInput,
+            handler=_handle_partner_create_follow_up,
+            required_perms=("customer:write",),
             read_only=False,
             destructive=False,
             idempotent=False,

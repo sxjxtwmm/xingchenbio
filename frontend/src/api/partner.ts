@@ -7,7 +7,10 @@ import type {
   CustomerFollowStage,
   CustomerFollowUp,
   CustomerTimelineResponse,
+  FollowUpFunnelResponse,
+  FollowUpLostReason,
   FollowUpSummaryResponse,
+  FollowUpTaskListResponse,
   FollowUpType,
   PaginatedData,
   Supplier,
@@ -49,10 +52,39 @@ export interface CustomerWritePayload {
 export interface FollowUpCreatePayload {
   follow_type: FollowUpType;
   stage: CustomerFollowStage;
+  contact_id?: number | null;
+  expected_amount?: string | number | null;
+  lost_reason?: FollowUpLostReason | null;
   content: string;
   next_follow_at?: string | null;
   next_plan?: string;
   interested_products?: string[];
+}
+
+export interface FollowUpUpdatePayload {
+  follow_type?: FollowUpType;
+  stage?: CustomerFollowStage;
+  contact_id?: number | null;
+  expected_amount?: string | number | null;
+  lost_reason?: FollowUpLostReason | null;
+  content?: string;
+  next_follow_at?: string | null;
+  next_plan?: string;
+}
+
+export interface FollowUpTaskQuery {
+  bucket?: "ALL" | "OVERDUE" | "DUE_TODAY" | "STALE" | "POOL_RISK" | "NO_FOLLOW";
+  shop_id?: number;
+  employee_id?: number;
+  stage?: string;
+  keyword?: string;
+  page?: number;
+  page_size?: number;
+}
+
+export interface FollowUpFunnelQuery {
+  shop_id?: number;
+  employee_id?: number;
 }
 
 export interface FollowUpListQuery {
@@ -151,15 +183,33 @@ export const partnerApi = {
   updateCustomer: (id: number, data: CustomerWritePayload) =>
     http.put<Customer>(`/partners/customers/${id}`, data),
   releaseCustomer: (id: number) => http.post<Customer>(`/partners/customers/${id}/release`, {}),
+  batchReleaseCustomers: (data: { customer_ids: number[]; reason?: string }) =>
+    http.post<{ released_count: number; released_ids: number[]; skipped_ids: number[] }>(
+      "/partners/customers/batch-release",
+      data,
+    ),
   claimCustomer: (id: number, data?: { shop_id?: number; customer_type?: number }) =>
     http.post<Customer>(`/partners/customers/${id}/claim`, data || {}),
   deleteCustomer: (id: number) => http.delete(`/partners/customers/${id}`),
   createFollowUp: (customerId: number, data: FollowUpCreatePayload) =>
     http.post<CustomerFollowUp>(`/partners/customers/${customerId}/follow-ups`, data),
-  getCustomerTimeline: (customerId: number, config?: HttpRequestConfig) =>
-    http.get<CustomerTimelineResponse>(`/partners/customers/${customerId}/timeline`, undefined, config),
+  updateFollowUp: (followUpId: number, data: FollowUpUpdatePayload) =>
+    http.put<CustomerFollowUp>(`/partners/follow-ups/${followUpId}`, data),
+  commentFollowUp: (followUpId: number, comment: string) =>
+    http.post<CustomerFollowUp>(`/partners/follow-ups/${followUpId}/comment`, { comment }),
+  getCustomerTimeline: (
+    customerId: number,
+    params?: { event_type?: string },
+    config?: HttpRequestConfig,
+  ) => http.get<CustomerTimelineResponse>(`/partners/customers/${customerId}/timeline`, params, config),
   listFollowUps: (params?: FollowUpListQuery, config?: HttpRequestConfig) =>
     http.get<PaginatedData<CustomerFollowUp>>("/partners/follow-ups", params, config),
+  listFollowUpTasks: (params?: FollowUpTaskQuery, config?: HttpRequestConfig) =>
+    http.get<FollowUpTaskListResponse>("/partners/follow-ups/tasks", params, config),
+  getFollowUpFunnel: (params?: FollowUpFunnelQuery, config?: HttpRequestConfig) =>
+    http.get<FollowUpFunnelResponse>("/partners/follow-ups/funnel", params, config),
+  exportFollowUps: (params?: FollowUpListQuery) =>
+    http.download("/partners/follow-ups/export", "customer_follow_ups.xlsx", params),
   getFollowUpSummary: (params?: FollowUpSummaryQuery, config?: HttpRequestConfig) =>
     http.get<FollowUpSummaryResponse>("/partners/follow-ups/summary", params, config),
   deleteFollowUp: (followUpId: number) => http.delete(`/partners/follow-ups/${followUpId}`),

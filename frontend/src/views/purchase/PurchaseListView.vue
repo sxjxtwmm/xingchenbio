@@ -280,7 +280,12 @@
         </template>
       </el-dialog>
 
-      <PurchaseOrderCreateDialog v-model="createDialog" @success="loadList" />
+      <PurchaseOrderCreateDialog
+        v-model="createDialog"
+        :initial-contract-id="prefillContractId"
+        @update:model-value="onCreateDialogToggle"
+        @success="loadList"
+      />
       <PurchaseReceiveDialog
         v-model="receiveDialog"
         :purchase-id="receivePoId"
@@ -295,8 +300,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
-import { useRouter } from "vue-router";
+import { computed, onMounted, reactive, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { purchaseApi } from "@/api/purchase";
 import ConfigurableTable from "@/components/ConfigurableTable.vue";
@@ -318,6 +323,7 @@ import PurchaseReceiveDialog from "./PurchaseReceiveDialog.vue";
 import PurchaseReturnDrawer from "./PurchaseReturnDrawer.vue";
 import SupplierClaimDrawer from "./SupplierClaimDrawer.vue";
 
+const route = useRoute();
 const router = useRouter();
 const appStore = useAppStore();
 const authStore = useAuthStore();
@@ -348,6 +354,7 @@ const summary = reactive<PurchaseSummary>({
 });
 
 const createDialog = ref(false);
+const prefillContractId = ref<number | null>(null);
 const receiveDialog = ref(false);
 const receivePoId = ref<number | null>(null);
 const receiveMode = ref<"partial" | "all">("partial");
@@ -525,8 +532,37 @@ function handleRowCommand(cmd: string, row: PurchaseOrder) {
   else if (cmd === "delete") deletePo(row);
 }
 
+function onCreateDialogToggle(val: boolean) {
+  createDialog.value = val;
+  if (!val) prefillContractId.value = null;
+}
+
+function handleRouteQuery() {
+  const action = typeof route.query.action === "string" ? route.query.action : "";
+  const rawContractId =
+    typeof route.query.contract_id === "string" ? Number(route.query.contract_id) : NaN;
+  const rawPurchaseId =
+    typeof route.query.purchase_id === "string" ? Number(route.query.purchase_id) : NaN;
+
+  if (action === "create" && authStore.hasPerm("purchase:write")) {
+    prefillContractId.value =
+      Number.isFinite(rawContractId) && rawContractId > 0 ? rawContractId : null;
+    createDialog.value = true;
+    router.replace({ path: route.path });
+  } else if (Number.isFinite(rawPurchaseId) && rawPurchaseId > 0 && canViewPurchases.value) {
+    openDetail(rawPurchaseId);
+    router.replace({ path: route.path });
+  }
+}
+
+watch(
+  () => [route.query.action, route.query.contract_id, route.query.purchase_id],
+  () => handleRouteQuery(),
+);
+
 onMounted(() => {
   if (canViewPurchases.value) loadList();
+  handleRouteQuery();
 });
 </script>
 

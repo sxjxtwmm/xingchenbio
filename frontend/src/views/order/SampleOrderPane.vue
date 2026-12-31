@@ -421,9 +421,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage, type FormInstance, type FormRules } from "element-plus";
 import { fulfillmentApi } from "@/api/fulfillment";
+import { partnerApi } from "@/api/partner";
 import { productApi } from "@/api/product";
 import AddressInput from "@/components/AddressInput.vue";
 import ConfigurableTable from "@/components/ConfigurableTable.vue";
@@ -457,6 +459,8 @@ interface SampleItemDraft {
   sample_fee: number;
 }
 
+const route = useRoute();
+const router = useRouter();
 const appStore = useAppStore();
 const authStore = useAuthStore();
 const listLoader = useLatestAsync();
@@ -627,14 +631,14 @@ function onSampleSkuPickerConfirm(picked: SkuCostItem[]) {
   }
 }
 
-async function openSampleDialog() {
+async function openSampleDialog(initialCustomerId?: number | null) {
   try {
     skuCatalog.value = await productApi.listSkuCostCatalog({ limit: 500 });
   } catch {
     skuCatalog.value = appStore.skus;
   }
   sampleForm.shop_id = appStore.writableShops[0]?.id;
-  sampleForm.customer_id = undefined;
+  sampleForm.customer_id = initialCustomerId || undefined;
   sampleForm.warehouse_id = appStore.activeWarehouses[0]?.id;
   sampleForm.consignee = "";
   sampleForm.consignee_phone = "";
@@ -647,6 +651,18 @@ async function openSampleDialog() {
   lastAutoConsignee.value = "";
   lastAutoPhone.value = "";
   sampleDialog.value = true;
+
+  if (initialCustomerId) {
+    try {
+      const cust = await partnerApi.getCustomer(initialCustomerId, { silent: true });
+      if (cust.owner_shop_id && appStore.writableShops.some((s) => s.id === cust.owner_shop_id)) {
+        sampleForm.shop_id = cust.owner_shop_id;
+      }
+      onSampleCustomerChange(cust);
+    } catch {
+      // Fall back to manual selection
+    }
+  }
 }
 
 async function openSampleDetail(id: number) {
@@ -836,7 +852,29 @@ async function setSampleStatus(id: number, status: SampleOrder["status"]) {
   }
 }
 
-onMounted(loadSamples);
+function handleSampleRouteQuery() {
+  const action = typeof route.query.action === "string" ? route.query.action : "";
+  const rawCustomerId = typeof route.query.customer_id === "string" ? Number(route.query.customer_id) : NaN;
+  const rawSampleId = typeof route.query.sample_id === "string" ? Number(route.query.sample_id) : NaN;
+
+  if (action === "create" && authStore.hasPerm("fulfillment:sample")) {
+    openSampleDialog(Number.isFinite(rawCustomerId) && rawCustomerId > 0 ? rawCustomerId : null);
+    router.replace({ path: route.path });
+  } else if (Number.isFinite(rawSampleId) && rawSampleId > 0) {
+    openSampleDetail(rawSampleId);
+    router.replace({ path: route.path });
+  }
+}
+
+watch(
+  () => [route.query.action, route.query.customer_id, route.query.sample_id],
+  () => handleSampleRouteQuery(),
+);
+
+onMounted(() => {
+  loadSamples();
+  handleSampleRouteQuery();
+});
 </script>
 
 <style scoped>

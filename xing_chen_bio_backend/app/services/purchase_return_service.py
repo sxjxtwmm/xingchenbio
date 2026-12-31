@@ -315,6 +315,26 @@ class PurchaseReturnService:
             raise
         return self.get_return(return_id=order.id)
 
+    def _assert_no_active_claims(self, *, return_id: int, action_label: str) -> None:
+        active_claims = list(
+            db.session.scalars(
+                select(SupplierClaim.claim_no)
+                .where(
+                    SupplierClaim.purchase_return_id == return_id,
+                    SupplierClaim.deleted_at == DELETED_AT_ZERO,
+                    SupplierClaim.status != SupplierClaimStatus.CANCELLED.value,
+                )
+                .order_by(SupplierClaim.id.asc())
+            ).all()
+        )
+        if active_claims:
+            joined = "、".join(str(no) for no in active_claims[:3])
+            suffix = f" 等 {len(active_claims)} 笔" if len(active_claims) > 3 else ""
+            raise BusinessError(
+                f"该退货单已关联有效索赔单（{joined}{suffix}），"
+                f"请先作废未核销索赔单后再{action_label}"
+            )
+
     def _transition(
         self,
         *,
@@ -333,6 +353,9 @@ class PurchaseReturnService:
                 f"当前状态「{order.status}」不允许该操作，"
                 f"仅 {','.join(s.value for s in expected)} 可流转到 {target.value}"
             )
+        if target in (PurchaseReturnStatus.REJECTED, PurchaseReturnStatus.CANCELLED):
+            action_label = "驳回" if target == PurchaseReturnStatus.REJECTED else "取消"
+            self._assert_no_active_claims(return_id=order.id, action_label=action_label)
         order.status = target.value
         if record_audit:
             AuthService.record_audit(
@@ -685,14 +708,10 @@ class PurchaseReturnService:
     ) -> None:
         return_po_id: int | None = None
         if return_id is not None:
-            ret = db.session.scalars(
-                select(PurchaseReturnOrder).where(
-                    PurchaseReturnOrder.id == return_id,
-                    PurchaseReturnOrder.deleted_at == DELETED_AT_ZERO,
-                )
-            ).first()
-            if ret is None:
-                raise NotFoundError(f"关联退货单 #{return_id} 不存在")
+            try:
+                ret = self._get_return_locked(return_id=return_id)
+            except NotFoundError as exc:
+                raise NotFoundError(f"关联退货单 #{return_id} 不存在") from exc
             if int(ret.supplier_id) != int(supplier_id):
                 raise BusinessError("退货单供应商与索赔供应商不一致")
             if ret.status in (

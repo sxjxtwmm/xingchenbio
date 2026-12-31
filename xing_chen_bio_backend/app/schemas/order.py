@@ -113,6 +113,9 @@ class OrderCreateSchema(AppSchema):
     source_return_id: int | None = Field(
         default=None, description="售后补发单关联的销售退货单ID"
     )
+    contract_id: int | None = Field(
+        default=None, ge=1, description="关联销售合同ID（可选，关联后自动推进合同至执行中）"
+    )
     items: list[OrderItemInput] = Field(..., min_length=1, max_length=500, description="订单明细，单次最多 500 行")
 
 
@@ -247,6 +250,19 @@ class DeliveryQuerySchema(PaginationQuery):
     status: str | None = None
 
 
+class DeliveryTrackingUpdateSchema(AppSchema):
+    logistics_company: LogisticsCompany = Field(..., description="物流公司（必填）")
+    tracking_no: str = Field(..., min_length=1, max_length=64, description="物流单号（必填）")
+
+    @field_validator("tracking_no")
+    @classmethod
+    def _strip_tracking_no(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise ValueError("物流单号不能为空")
+        return cleaned
+
+
 # --- Sales Return ---
 
 
@@ -282,6 +298,11 @@ class SalesReturnCreateSchema(AppSchema):
     auto_store: bool = Field(
         default=False,
         description="是否直接质检入库（默认 False，严格走 申请 APPLY -> 签收 RECEIVED -> 质检入库 STORED 流程）",
+    )
+    idempotency_key: str = Field(
+        default="",
+        max_length=64,
+        description="可选幂等键，防止超时重试重复创建退货单或重复回库",
     )
     items: list[SalesReturnItemInput] = Field(..., min_length=1)
 
@@ -351,6 +372,11 @@ class SampleOrderCreateSchema(AppSchema):
     logistics_company: str = Field(default="", max_length=50)
     tracking_no: str = Field(default="", max_length=64)
     remark: str = Field(default="", max_length=500)
+    idempotency_key: str = Field(
+        default="",
+        max_length=64,
+        description="可选幂等键，防止超时重试重复创建打样单或重复扣减库存",
+    )
     items: list[SampleItemInput] = Field(..., min_length=1)
 
     @field_validator("sample_fee")

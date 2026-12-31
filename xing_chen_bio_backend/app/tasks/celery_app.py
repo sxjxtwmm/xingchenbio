@@ -33,6 +33,8 @@ def make_celery() -> Celery:
             "app.tasks.expiry_alert",
             "app.tasks.order_sync",
             "app.tasks.export_task",
+            "app.tasks.customer_recycle",
+            "app.tasks.logistics_sync",
         ],
     )
     celery_app.conf.update(
@@ -50,6 +52,15 @@ def make_celery() -> Celery:
             "periodic-platform-order-sync": {
                 "task": "app.tasks.order_sync.sync_all_store_orders",
                 "schedule": crontab(minute="*/15"),
+            },
+            "daily-stale-customer-recycle": {
+                "task": "app.tasks.customer_recycle.recycle_stale_private_customers",
+                "schedule": crontab(hour=2, minute=30),
+            },
+            "periodic-logistics-trace-sync": {
+                "task": "app.tasks.logistics_sync.sync_active_logistics_traces",
+                "schedule": crontab(minute="*/30"),
+                "kwargs": {"limit": 100},
             },
         },
     )

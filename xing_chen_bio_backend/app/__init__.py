@@ -164,8 +164,31 @@ def create_local_app() -> Flask:
                 migrated_sku = True
             if migrated_sku:
                 db.session.commit()
+            # Idempotent local SQLite column migration for `order_info.contract_id` & `purchase_order.contract_id`
+            migrated_ct = False
+            for tbl_name, idx_name in (
+                ("order_info", "idx_order_contract"),
+                ("purchase_order", "idx_po_contract"),
+            ):
+                tbl_cols = {
+                    row[1]
+                    for row in db.session.execute(text(f"PRAGMA table_info({tbl_name})")).all()
+                }
+                if tbl_cols and "contract_id" not in tbl_cols:
+                    db.session.execute(
+                        text(f"ALTER TABLE {tbl_name} ADD COLUMN contract_id INTEGER")
+                    )
+                    db.session.execute(
+                        text(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {tbl_name} (contract_id)")
+                    )
+                    migrated_ct = True
+            if migrated_ct:
+                db.session.commit()
         seed_global_dicts()
         AuthService.ensure_builtin_permissions()
+        from app.services.contract_service import ContractService
+
+        ContractService.ensure_builtin_templates()
     return app
 
 
@@ -207,8 +230,10 @@ def _register_jwt_handlers() -> None:
 
 
 def _register_cli(app: Flask) -> None:
+    from scripts.create_account import register_create_account_cli
     from scripts.init_dicts import register_init_dicts_cli
     from scripts.sync_customer_order_cnt import register_sync_customer_cli
 
+    register_create_account_cli(app)
     register_init_dicts_cli(app)
     register_sync_customer_cli(app)

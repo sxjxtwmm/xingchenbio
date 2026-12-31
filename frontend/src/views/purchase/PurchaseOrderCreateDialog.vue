@@ -7,6 +7,23 @@
     @open="onOpen"
     @closed="onClosed"
   >
+    <el-alert
+      v-if="linkedContract"
+      type="info"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 12px"
+    >
+      <template #title>
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
+          <span>
+            关联采购合同：<strong class="mono">{{ linkedContract.contract_no }}</strong>（{{ linkedContract.title }} · 总额 {{ formatMoney(linkedContract.total_amount) }}）
+          </span>
+          <el-button link type="info" size="small" @click="linkedContract = null">解除关联</el-button>
+        </div>
+      </template>
+    </el-alert>
+
     <el-form ref="formRef" :model="poForm" :rules="rules" label-width="95px">
       <el-row :gutter="12">
         <el-col :span="12">
@@ -188,6 +205,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from "vue";
 import { ElMessage, type FormInstance, type FormRules } from "element-plus";
+import { contractApi } from "@/api/contract";
 import { partnerApi } from "@/api/partner";
 import { productApi } from "@/api/product";
 import { purchaseApi, type PurchaseCreateItemPayload } from "@/api/purchase";
@@ -195,7 +213,7 @@ import SkuPickerDialog from "@/components/SkuPickerDialog.vue";
 import { useLatestAsync } from "@/composables/useLatestAsync";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
-import type { SkuCostItem, SupplierQuote } from "@/types/api";
+import type { ContractDetail, SkuCostItem, SupplierQuote } from "@/types/api";
 import { formatMoney } from "@/utils/format";
 import { getCompatibleUnits, isSameUnit, normalizeUnitLabel, trySkuUnitConvert } from "@/utils/unit";
 
@@ -209,7 +227,10 @@ interface PoLineDraft {
   price_overridden: boolean;
 }
 
-defineProps<{ modelValue: boolean }>();
+const props = defineProps<{
+  modelValue: boolean;
+  initialContractId?: number | null;
+}>();
 const emit = defineEmits<{
   (e: "update:modelValue", value: boolean): void;
   (e: "success"): void;
@@ -224,6 +245,7 @@ const creatingPo = ref(false);
 const skuCatalog = ref<SkuCostItem[]>([]);
 const extraSkuMap = ref<Map<number, SkuCostItem>>(new Map());
 const supplierQuotes = ref<SupplierQuote[]>([]);
+const linkedContract = ref<ContractDetail | null>(null);
 
 const skuPickerOpen = ref(false);
 const skuPickerMode = ref<"single" | "multiple">("single");
@@ -448,6 +470,7 @@ function onPoSkuPicked(picked: SkuCostItem[]) {
 }
 
 async function onOpen() {
+  linkedContract.value = null;
   try {
     skuCatalog.value = await productApi.listSkuCostCatalog({ limit: 500 });
   } catch {
@@ -458,6 +481,40 @@ async function onOpen() {
   poForm.expect_arrive_date = undefined;
   poForm.shipping_fee = 0;
   poForm.remark = "";
+
+  if (props.initialContractId) {
+    try {
+      const ct = await contractApi.get(props.initialContractId, { silent: true });
+      if (ct.direction === "PURCHASE") {
+        linkedContract.value = ct;
+        if (ct.supplier_id) {
+          poForm.supplier_id = ct.supplier_id;
+        }
+        if (ct.delivery_days && ct.delivery_days > 0) {
+          const dt = new Date();
+          dt.setDate(dt.getDate() + ct.delivery_days);
+          poForm.expect_arrive_date = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+        }
+        poForm.remark = ct.remark || `关联采购合同 ${ct.contract_no}`;
+        await loadSupplierActiveQuotes(poForm.supplier_id);
+        const lines: PoLineDraft[] = [];
+        for (const item of ct.items || []) {
+          if (!item.sku_id) continue;
+          const line = makePoLine(item.sku_id);
+          line.quantity = Number(item.quantity || 1);
+          line.unit = normalizeUnitLabel(item.unit) || line.unit;
+          line.total_price = Number(item.line_amount || 0);
+          line.price_overridden = true;
+          lines.push(line);
+        }
+        poForm.items = lines.length ? lines : [makePoLine(skuCatalog.value[0]?.sku_id)];
+        return;
+      }
+    } catch {
+      linkedContract.value = null;
+    }
+  }
+
   await loadSupplierActiveQuotes(poForm.supplier_id);
   const firstLine = makePoLine(skuCatalog.value[0]?.sku_id);
   applyQuoteToPoLine(firstLine, false);
@@ -506,6 +563,7 @@ async function submitCreate() {
     await purchaseApi.create({
       supplier_id: poForm.supplier_id,
       warehouse_id: poForm.warehouse_id,
+      contract_id: linkedContract.value?.id ?? undefined,
       expect_arrive_date: poForm.expect_arrive_date || undefined,
       shipping_fee: poForm.shipping_fee || 0,
       remark: poForm.remark.trim(),

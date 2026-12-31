@@ -476,7 +476,7 @@ def run_inventory_verification() -> SuiteReport:
                 actions.append(
                     ActionSpec(
                         label="锁定批次(LOT-B1, 1kg)",
-                        execute=lambda s: (_sync_clock_from_db(), svc.lock_batch(batch_id=b1_id, qty=Decimal("1"), operator_id=ctx.employee_id, commit=True))[1],
+                        execute=lambda s: (_sync_clock_from_db(), svc.lock_batch(batch_id=b1_id, qty=Decimal("1"), operator_id=ctx.employee_id, commit=True, idempotency_key=f"fv-lock-{s}"))[1],
                     )
                 )
             if Decimal(b1.locked_qty) >= Decimal("1"):
@@ -495,7 +495,7 @@ def run_inventory_verification() -> SuiteReport:
                 actions.append(
                     ActionSpec(
                         label="解锁批次(LOT-B1, 1kg)",
-                        execute=lambda s: (_sync_clock_from_db(), svc.unlock_batch(batch_id=b1_id, qty=Decimal("1"), operator_id=ctx.employee_id, commit=True))[1],
+                        execute=lambda s: (_sync_clock_from_db(), svc.unlock_batch(batch_id=b1_id, qty=Decimal("1"), operator_id=ctx.employee_id, commit=True, idempotency_key=f"fv-unlock-{s}"))[1],
                         check_post_exec=_check_unlock_b1,
                     )
                 )
@@ -505,7 +505,7 @@ def run_inventory_verification() -> SuiteReport:
                 actions.append(
                     ActionSpec(
                         label="报废出库(LOT-B1, 优先锁定量, 1kg)",
-                        execute=lambda s: (_sync_clock_from_db(), svc.scrap_batch(batch_id=b1_id, qty=Decimal("1"), from_locked=True, operator_id=ctx.employee_id, commit=True))[1],
+                        execute=lambda s: (_sync_clock_from_db(), svc.scrap_batch(batch_id=b1_id, qty=Decimal("1"), from_locked=True, operator_id=ctx.employee_id, commit=True, idempotency_key=f"fv-scrap-{s}"))[1],
                     )
                 )
                 actions.append(
@@ -566,7 +566,7 @@ def run_inventory_verification() -> SuiteReport:
                     actions.append(
                         ActionSpec(
                             label=f"尝试解锁隔离批次({qno})",
-                            execute=lambda s, bid=qid: (_sync_clock_from_db(), svc.unlock_batch(batch_id=bid, qty=Decimal("1"), operator_id=ctx.employee_id, commit=True))[1],
+                            execute=lambda s, bid=qid: (_sync_clock_from_db(), svc.unlock_batch(batch_id=bid, qty=Decimal("1"), operator_id=ctx.employee_id, commit=True, idempotency_key=f"fv-qunlock-{s}"))[1],
                             check_post_exec=lambda res, ok_flag, exc, name=qno: (
                                 [
                                     (

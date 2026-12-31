@@ -16,12 +16,21 @@ import time
 from formal_verification.engine import SuiteReport
 from formal_verification.verify_batch_allocation import run_batch_allocation_verification
 from formal_verification.verify_inventory import run_inventory_verification
+from formal_verification.verify_purchase_return_claim import run_purchase_return_claim_verification
 from formal_verification.verify_refund_state import run_refund_state_verification
+
+DEFAULT_SUITES = (
+    "inventory",
+    "batch_allocation",
+    "refund_state",
+    "purchase_return_claim",
+)
 
 SUITES = {
     "inventory": run_inventory_verification,
     "batch_allocation": run_batch_allocation_verification,
     "refund_state": run_refund_state_verification,
+    "purchase_return_claim": run_purchase_return_claim_verification,
 }
 
 
@@ -37,7 +46,13 @@ def main(argv: list[str] | None = None) -> int:
         "--suite",
         action="append",
         choices=list(SUITES.keys()),
-        help="Run only specified suite(s); default runs all three.",
+        help="Run only specified suite(s); default runs all four suites.",
+    )
+    parser.add_argument(
+        "--all",
+        dest="run_all_suites",
+        action="store_true",
+        help="Run all registered suites (same as default).",
     )
     parser.add_argument(
         "--emit-mermaid",
@@ -46,7 +61,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional directory to write explored Mermaid stateDiagram-v2 (.mmd) charts.",
     )
     args = parser.parse_args(argv)
-    selected = args.suite or list(SUITES.keys())
+    if args.suite:
+        selected = args.suite
+    elif args.run_all_suites:
+        selected = list(SUITES.keys())
+    else:
+        selected = list(DEFAULT_SUITES)
 
     t0 = time.monotonic()
     reports = run_selected_suites(selected)

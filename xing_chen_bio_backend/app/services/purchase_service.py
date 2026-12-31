@@ -18,6 +18,7 @@ from app.core.constants import (
 )
 from app.core.exceptions import BusinessError, ConflictError, NotFoundError
 from app.extensions import db
+from app.models.contract import Contract
 from app.models.inventory import InventoryBatch
 from app.models.org import Employee, Warehouse
 from app.models.partner import Supplier, SupplierQuote
@@ -106,6 +107,16 @@ class PurchaseService:
             ).all()
             warehouse_map = {int(wid): str(name) for wid, name in wh_rows if name}
 
+        contract_ids = {r.contract_id for r in rows if r.contract_id is not None}
+        contract_map: dict[int, str] = {}
+        if contract_ids:
+            ct_rows = db.session.execute(
+                select(Contract.id, Contract.contract_no).where(
+                    Contract.id.in_(contract_ids),
+                )
+            ).all()
+            contract_map = {int(cid): str(cno) for cid, cno in ct_rows if cno}
+
         po_ids = [r.id for r in rows]
         item_progress: dict[int, tuple[int, int]] = {}
         if po_ids:
@@ -133,6 +144,7 @@ class PurchaseService:
                 d["purchaser_name"] = emp_map[r.employee_id]
             d["supplier_name"] = supplier_map.get(r.supplier_id, "") if r.supplier_id else ""
             d["warehouse_name"] = warehouse_map.get(r.warehouse_id, "") if r.warehouse_id else ""
+            d["contract_no"] = contract_map.get(r.contract_id, "") if r.contract_id else ""
             tot_cnt, rec_cnt = item_progress.get(int(r.id), (0, 0))
             d["item_count"] = tot_cnt
             d["received_item_count"] = rec_cnt
@@ -252,6 +264,15 @@ class PurchaseService:
         )
         sku_map, quote_map = self._assert_purchase_targets(payload=payload)
         try:
+            bound_contract = None
+            if payload.contract_id is not None:
+                from app.services.contract_service import ContractService
+
+                bound_contract = ContractService.bind_purchase_order_contract(
+                    contract_id=payload.contract_id,
+                    supplier_id=payload.supplier_id,
+                )
+
             po = PurchaseOrder(
                 purchase_no=next_doc_no(prefix=DocPrefix.PURCHASE.value),
                 supplier_id=payload.supplier_id,
@@ -264,6 +285,7 @@ class PurchaseService:
                 status=PurchaseStatus.PENDING_INBOUND.value,
                 expect_arrive_date=payload.expect_arrive_date,
                 remark=payload.remark,
+                contract_id=bound_contract.id if bound_contract is not None else None,
             )
             db.session.add(po)
             db.session.flush()
@@ -367,6 +389,21 @@ class PurchaseService:
             }
             if unit_conversions_log:
                 audit_detail["unit_conversions"] = unit_conversions_log
+            if bound_contract is not None:
+                audit_detail["contract_id"] = bound_contract.id
+                audit_detail["contract_no"] = bound_contract.contract_no
+                AuthService.record_audit(
+                    operator_id=employee_id,
+                    module="contract",
+                    action="link_purchase",
+                    biz_id=bound_contract.id,
+                    detail={
+                        "contract_no": bound_contract.contract_no,
+                        "purchase_order_id": po.id,
+                        "purchase_no": po.purchase_no,
+                        "status": bound_contract.status,
+                    },
+                )
             AuthService.record_audit(
                 operator_id=employee_id,
                 module="purchase",
@@ -724,9 +761,13 @@ class PurchaseService:
                 return cached
             raise ConflictError(f"采购入库幂等键「{idem_key}」已处理，已拦截防重复入库")
 
-        item_stmt = select(PurchaseOrderItem).where(
-            PurchaseOrderItem.purchase_id == po.id,
-            PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
+        item_stmt = (
+            select(PurchaseOrderItem)
+            .where(
+                PurchaseOrderItem.purchase_id == po.id,
+                PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
+            )
+            .order_by(PurchaseOrderItem.id.asc())
         )
         if db.engine.dialect.name != "sqlite":
             item_stmt = item_stmt.with_for_update()
@@ -746,6 +787,19 @@ class PurchaseService:
         freight_total = Decimal(po.shipping_fee or Decimal("0.00"))
         freight_allocated = Decimal("0.0000")
         try:
+            receive_entries: list[tuple[int, Any, Decimal, PurchaseOrderItem]] = []
+            for orig_idx, (rec, weight_kg) in enumerate(zip(payload.items, normalized_weights)):
+                po_item = po_items.get(rec.purchase_item_id)
+                if po_item is None:
+                    raise NotFoundError(f"采购明细 {rec.purchase_item_id} 不存在")
+                receive_entries.append((orig_idx, rec, weight_kg, po_item))
+
+            receive_entries.sort(
+                key=lambda entry: self.inventory_service.batch_lock_sort_key(
+                    po.warehouse_id, entry[3].sku_id, entry[1].batch_no, entry[0]
+                )
+            )
+
             IdempotencyService.record_key(
                 biz_type=idem_biz_type,
                 effective_key=idem_key,
@@ -760,10 +814,8 @@ class PurchaseService:
                 biz_date=payload.biz_date,
                 commit=False,
             )
-            for rec, weight_kg in zip(payload.items, normalized_weights):
-                po_item = po_items.get(rec.purchase_item_id)
-                if po_item is None:
-                    raise NotFoundError(f"采购明细 {rec.purchase_item_id} 不存在")
+            ordered_batches: list[dict[str, Any] | None] = [None] * len(receive_entries)
+            for orig_idx, rec, weight_kg, po_item in receive_entries:
                 new_inbound = Decimal(po_item.inbound_qty or Decimal("0")) + rec.inbound_qty
                 if new_inbound > Decimal(po_item.quantity):
                     raise BusinessError(f"SKU({po_item.sku_id}) 入库数量超出采购数量")
@@ -813,12 +865,13 @@ class PurchaseService:
                         biz_date=payload.biz_date,
                         ref_type=InventoryRefType.PURCHASE.value,
                         ref_id=po.id,
-                        remark=payload.remark,
+                        remark=(payload.remark or "")[:255],
                     ),
                     operator_id=operator_id,
                     commit=False,
                 )
-                created_batches.append(batch_dict)
+                ordered_batches[orig_idx] = batch_dict
+            created_batches = [b for b in ordered_batches if b is not None]
 
             all_received = all(
                 Decimal(i.inbound_qty or Decimal("0")) >= Decimal(i.quantity)

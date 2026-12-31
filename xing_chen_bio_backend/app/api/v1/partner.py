@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from flask import Blueprint, g, request
+from io import BytesIO
+
+from flask import Blueprint, g, request, send_file
 
 from app.core.constants import ContactRelType
 from app.core.context import get_context
@@ -19,14 +21,18 @@ from app.utils.date_util import parse_iso_date, validate_date_range
 from app.schemas.customer import (
     CompanyContactInput,
     CompanyContactUpdateSchema,
+    CustomerBatchReleaseSchema,
     CustomerClaimSchema,
     CustomerCreateSchema,
+    CustomerFollowUpCommentSchema,
     CustomerFollowUpCreateSchema,
+    CustomerFollowUpUpdateSchema,
     CustomerMergeSchema,
     CustomerQuerySchema,
     CustomerShopBindSchema,
     CustomerUpdateSchema,
     FollowUpQuerySchema,
+    FollowUpTaskQuerySchema,
     SupplierCreateSchema,
     SupplierQuerySchema,
     SupplierQuoteBatchCreateSchema,
@@ -108,6 +114,16 @@ def claim_customer_from_pool(customer_id: int):
     return ok(data, message="已认领公海客户")
 
 
+@bp.post("/customers/batch-release")
+@require_perm("customer:write")
+@validate_body(CustomerBatchReleaseSchema)
+def batch_release_customers():
+    data = _service.batch_release_customers_to_pool(
+        payload=g.body, ctx=get_context()
+    )
+    return ok(data, message=f"已释放 {data['released_count']} 位客户至公海")
+
+
 @bp.delete("/customers/<int:customer_id>")
 @require_perm("customer:write")
 def delete_customer(customer_id: int):
@@ -135,8 +151,10 @@ def create_customer_follow_up(customer_id: int):
 @bp.get("/customers/<int:customer_id>/timeline")
 @require_auth
 def get_customer_timeline(customer_id: int):
+    event_type = request.args.get("event_type", type=str)
     data = _service.get_customer_timeline(
         customer_id=customer_id,
+        event_type=event_type,
         ctx=get_context(),
     )
     return ok(data)
@@ -154,6 +172,48 @@ def list_follow_ups():
     return paginate(items, total=total, page=query.page, page_size=query.page_size)
 
 
+@bp.get("/follow-ups/tasks")
+@require_auth
+@validate_query(FollowUpTaskQuerySchema)
+def list_follow_up_tasks():
+    query: FollowUpTaskQuerySchema = g.query
+    data = _service.list_follow_up_tasks(
+        query=query,
+        ctx=get_context(),
+    )
+    return ok(data)
+
+
+@bp.get("/follow-ups/funnel")
+@require_auth
+def get_follow_up_funnel():
+    shop_id = request.args.get("shop_id", type=int)
+    employee_id = request.args.get("employee_id", type=int)
+    data = _service.get_follow_up_funnel(
+        shop_id=shop_id,
+        employee_id=employee_id,
+        ctx=get_context(),
+    )
+    return ok(data)
+
+
+@bp.get("/follow-ups/export")
+@require_auth
+@validate_query(FollowUpQuerySchema)
+def export_follow_ups():
+    query: FollowUpQuerySchema = g.query
+    content = _service.export_follow_ups_excel(
+        query=query,
+        ctx=get_context(),
+    )
+    return send_file(
+        BytesIO(content),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name="customer_follow_ups.xlsx",
+    )
+
+
 @bp.get("/follow-ups/summary")
 @require_auth
 def get_follow_up_summary():
@@ -168,6 +228,30 @@ def get_follow_up_summary():
         ctx=get_context(),
     )
     return ok(data)
+
+
+@bp.put("/follow-ups/<int:follow_up_id>")
+@require_perm("customer:write")
+@validate_body(CustomerFollowUpUpdateSchema)
+def update_follow_up(follow_up_id: int):
+    data = _service.update_follow_up(
+        follow_up_id=follow_up_id,
+        payload=g.body,
+        ctx=get_context(),
+    )
+    return ok(data, message="跟进记录已更新")
+
+
+@bp.post("/follow-ups/<int:follow_up_id>/comment")
+@require_perm("customer:write")
+@validate_body(CustomerFollowUpCommentSchema)
+def comment_follow_up(follow_up_id: int):
+    data = _service.comment_follow_up(
+        follow_up_id=follow_up_id,
+        payload=g.body,
+        ctx=get_context(),
+    )
+    return ok(data, message="主管点评已保存")
 
 
 @bp.delete("/follow-ups/<int:follow_up_id>")

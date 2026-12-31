@@ -38,6 +38,7 @@
           v-loading="deliveryLoading"
           stripe
           size="small"
+          :action-default-width="215"
           empty-text="暂无发货单"
         >
           <el-table-column prop="delivery_no" label="发货单号" min-width="150" class-name="mono" />
@@ -73,6 +74,47 @@
           </el-table-column>
           <el-table-column prop="logistics_company" label="物流公司" width="100" />
           <el-table-column prop="tracking_no" label="快递单号" min-width="130" class-name="mono" />
+          <el-table-column column-key="latest_route" label="最新路由" min-width="240">
+            <template #default="{ row }">
+              <template v-if="!row.tracking_no">
+                <button
+                  v-if="canEditTracking(row)"
+                  type="button"
+                  class="route-upload-hint"
+                  @click="openTrackingDialog(row)"
+                >
+                  待上传单号
+                </button>
+                <span v-else class="route-empty-text">未上传单号</span>
+              </template>
+              <button
+                v-else
+                type="button"
+                class="delivery-route-cell"
+                :title="row.latest_route_context || '点击查询最新路由'"
+                @click="openTraceDrawer(row.id)"
+              >
+                <div class="delivery-route-head">
+                  <el-tag
+                    :type="getLogisticsTransitStateMeta(row.transit_state).type"
+                    size="small"
+                  >
+                    {{ getLogisticsTransitStateMeta(row.transit_state).label }}
+                  </el-tag>
+                  <span v-if="row.needs_sign_confirm" class="delivery-sign-pill">
+                    <el-icon><Check /></el-icon>
+                    <span>待确认签收</span>
+                  </span>
+                </div>
+                <div
+                  class="delivery-route-context"
+                  :class="{ 'is-empty': !row.latest_route_context }"
+                >
+                  {{ row.latest_route_context || "点击查询最新路由" }}
+                </div>
+              </button>
+            </template>
+          </el-table-column>
           <el-table-column label="物流成本" width="95" align="right">
             <template #default="{ row }">{{ formatMoney(row.shipping_cost) }}</template>
           </el-table-column>
@@ -83,8 +125,31 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="145" fixed="right" align="center">
+          <el-table-column
+            label="操作"
+            width="215"
+            :fixed="isCompactViewport ? false : 'right'"
+            align="center"
+          >
             <template #default="{ row }">
+              <el-button
+                v-if="canEditTracking(row)"
+                link
+                type="primary"
+                size="small"
+                @click="openTrackingDialog(row)"
+              >
+                {{ row.tracking_no ? "改单号" : "上传单号" }}
+              </el-button>
+              <el-button
+                v-if="row.tracking_no"
+                link
+                type="primary"
+                size="small"
+                @click="openTraceDrawer(row.id)"
+              >
+                查路由
+              </el-button>
               <el-button
                 v-if="row.status === 'SHIPPED' && authStore.hasPerm('fulfillment:ship')"
                 link
@@ -177,7 +242,12 @@
           <el-table-column label="申请时间" width="160">
             <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="230" fixed="right" align="center">
+          <el-table-column
+            label="操作"
+            width="230"
+            :fixed="isCompactViewport ? false : 'right'"
+            align="center"
+          >
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="openReturnDetail(row.id)">详情</el-button>
               <el-button
@@ -351,7 +421,11 @@
     </el-dialog>
 
     <!-- Delivery Detail Drawer -->
-    <el-drawer v-model="deliveryDetailDrawer" :title="`发货单详情 - ${activeDelivery?.delivery_no || ''}`" size="760px">
+    <el-drawer
+      v-model="deliveryDetailDrawer"
+      :title="`发货单详情 - ${activeDelivery?.delivery_no || ''}`"
+      size="min(760px, 100vw)"
+    >
       <div v-loading="deliveryDetailLoading">
         <template v-if="activeDelivery">
           <el-descriptions :column="2" border size="small" style="margin-bottom: 16px">
@@ -376,14 +450,86 @@
               }}
             </el-descriptions-item>
             <el-descriptions-item label="物流公司">{{ activeDelivery.logistics_company || "-" }}</el-descriptions-item>
-            <el-descriptions-item label="快递单号">{{ activeDelivery.tracking_no || "-" }}</el-descriptions-item>
+            <el-descriptions-item label="快递单号">
+              <span class="mono tabular">{{ activeDelivery.tracking_no || "-" }}</span>
+            </el-descriptions-item>
             <el-descriptions-item label="物流成本">{{ formatMoney(activeDelivery.shipping_cost) }}</el-descriptions-item>
             <el-descriptions-item label="发货时间">{{ formatDateTime(activeDelivery.ship_time) }}</el-descriptions-item>
             <el-descriptions-item label="状态">
-              {{ DELIVERY_STATUS_MAP[activeDelivery.status]?.label || activeDelivery.status }}
+              <el-tag :type="DELIVERY_STATUS_MAP[activeDelivery.status]?.type || 'info'" size="small">
+                {{ DELIVERY_STATUS_MAP[activeDelivery.status]?.label || activeDelivery.status }}
+              </el-tag>
             </el-descriptions-item>
             <el-descriptions-item label="备注">{{ activeDelivery.remark || "-" }}</el-descriptions-item>
           </el-descriptions>
+
+          <section class="drawer-route-panel">
+            <div class="drawer-route-head">
+              <div class="drawer-route-status">
+                <span class="drawer-route-title">最新物流路由</span>
+                <el-tag
+                  v-if="activeDelivery.tracking_no"
+                  :type="getLogisticsTransitStateMeta(activeDelivery.transit_state).type"
+                  size="small"
+                >
+                  {{ getLogisticsTransitStateMeta(activeDelivery.transit_state).label }}
+                </el-tag>
+                <span v-if="activeDelivery.needs_sign_confirm" class="delivery-sign-pill">
+                  <el-icon><Check /></el-icon>
+                  <span>物流已签收，待确认</span>
+                </span>
+              </div>
+              <div class="drawer-route-actions">
+                <el-button
+                  v-if="activeDelivery.tracking_no"
+                  type="primary"
+                  plain
+                  size="small"
+                  @click="openTraceDrawer(activeDelivery.id)"
+                >
+                  查看完整轨迹
+                </el-button>
+                <el-button
+                  v-if="canEditTracking(activeDelivery)"
+                  size="small"
+                  @click="openTrackingDialog(activeDelivery)"
+                >
+                  {{ activeDelivery.tracking_no ? "修改单号" : "上传单号" }}
+                </el-button>
+                <el-button
+                  v-if="activeDelivery.status === 'SHIPPED' && authStore.hasPerm('fulfillment:ship')"
+                  type="success"
+                  size="small"
+                  :loading="actionLock.isBusy(`sign-${activeDelivery.id}`)"
+                  @click="signDelivery(activeDelivery)"
+                >
+                  确认签收
+                </el-button>
+              </div>
+            </div>
+            <div v-if="activeDelivery.tracking_no" class="drawer-route-body">
+              <div
+                class="drawer-route-context"
+                :class="{ 'is-empty': !activeDelivery.latest_route_context }"
+              >
+                {{ activeDelivery.latest_route_context || "暂无最新路由记录，可点击「查看完整轨迹」刷新" }}
+              </div>
+              <div class="drawer-route-meta">
+                <span v-if="activeDelivery.latest_route_time" class="tabular">
+                  节点时间：{{ formatDateTime(activeDelivery.latest_route_time) }}
+                </span>
+                <span v-if="activeDelivery.last_queried_at" class="tabular">
+                  上次查询：{{ formatDateTime(activeDelivery.last_queried_at) }}
+                </span>
+              </div>
+              <div v-if="activeDelivery.trace_error" class="drawer-route-error">
+                查询提示：{{ activeDelivery.trace_error }}
+              </div>
+            </div>
+            <div v-else class="drawer-route-empty">
+              该发货单暂未上传快递单号，上传单号后可实时跟踪物流路由。
+            </div>
+          </section>
 
           <h4>本批发货商品明细（共 {{ activeDelivery.items?.length || 0 }} 行）</h4>
           <DeliveryItemsTable :items="activeDelivery.items || []" show-remark />
@@ -560,26 +706,45 @@
     </el-drawer>
 
     <ReturnInspectDialog v-model="inspectVisible" :return-id="inspectReturnId" @success="onInspected" />
+
+    <LogisticsTraceDrawer
+      v-model="traceDrawerVisible"
+      :delivery-id="activeTraceDeliveryId"
+      @refreshed="onTraceMutated"
+      @signed="onTraceMutated"
+    />
+
+    <DeliveryTrackingDialog
+      v-model="trackingDialogVisible"
+      :delivery="trackingDialogTarget"
+      @success="onTrackingUpdated"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { ElMessage, type FormInstance, type FormRules } from "element-plus";
 import { fulfillmentApi } from "@/api/fulfillment";
 import { orderApi } from "@/api/order";
 import ConfigurableTable from "@/components/ConfigurableTable.vue";
 import DeliveryItemsTable from "@/components/DeliveryItemsTable.vue";
+import DeliveryTrackingDialog, {
+  type DeliveryTrackingTarget,
+} from "@/components/DeliveryTrackingDialog.vue";
+import LogisticsTraceDrawer from "@/components/LogisticsTraceDrawer.vue";
 import { useActionLock } from "@/composables/useActionLock";
 import { useDebouncedFn, useLatestAsync } from "@/composables/useLatestAsync";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
 import type { DeliveryNote, OrderInfo, SalesReturnNote } from "@/types/api";
 import { confirmAction } from "@/utils/confirm";
+import { rethrowUnexpectedError } from "@/utils/contract";
 import {
   DELIVERY_STATUS_MAP,
   formatDateTime,
   formatMoney,
+  getLogisticsTransitStateMeta,
   LOGISTICS_COMPANY_OPTIONS,
   QUALITY_STATUS_MAP,
   RETURN_STATUS_MAP,
@@ -611,12 +776,54 @@ const actionLock = useActionLock();
 
 const activeTab = ref<"deliveries" | "returns">("deliveries");
 const loadedTabs = reactive({ deliveries: false, returns: false });
+const isCompactViewport = ref(typeof window !== "undefined" ? window.innerWidth <= 900 : false);
 
 const canInspectReturn = computed(
   () =>
     authStore.hasPerm("fulfillment:return") &&
     authStore.hasAnyPerm(["fulfillment:ship", "inventory:write"]),
 );
+
+const canEditTracking = (row: DeliveryNote) =>
+  authStore.hasPerm("fulfillment:ship") && row.order_status !== "CANCELLED";
+
+const traceDrawerVisible = ref(false);
+const activeTraceDeliveryId = ref<number | null>(null);
+const trackingDialogVisible = ref(false);
+const trackingDialogTarget = ref<DeliveryTrackingTarget | null>(null);
+
+function openTraceDrawer(deliveryId: number) {
+  activeTraceDeliveryId.value = deliveryId;
+  traceDrawerVisible.value = true;
+}
+
+function openTrackingDialog(row: DeliveryNote) {
+  trackingDialogTarget.value = {
+    id: row.id,
+    delivery_no: row.delivery_no,
+    logistics_company: row.logistics_company,
+    tracking_no: row.tracking_no,
+  };
+  trackingDialogVisible.value = true;
+}
+
+async function onTrackingUpdated(updated: DeliveryNote) {
+  await loadDeliveries();
+  if (deliveryDetailDrawer.value && activeDelivery.value?.id === updated.id) {
+    await openDeliveryDetail(updated.id);
+  }
+}
+
+async function onTraceMutated() {
+  await loadDeliveries();
+  if (
+    deliveryDetailDrawer.value &&
+    activeDelivery.value &&
+    activeDelivery.value.id === activeTraceDeliveryId.value
+  ) {
+    await openDeliveryDetail(activeDelivery.value.id);
+  }
+}
 
 const deliveryLoading = ref(false);
 const deliveryKeyword = ref("");
@@ -887,8 +1094,11 @@ async function signDelivery(row: DeliveryNote) {
       await fulfillmentApi.signDelivery(row.id);
       ElMessage.success("发货单已签收");
       await loadDeliveries();
-    } catch {
-      // Handled by interceptor
+      if (deliveryDetailDrawer.value && activeDelivery.value?.id === row.id) {
+        await openDeliveryDetail(row.id);
+      }
+    } catch (err) {
+      rethrowUnexpectedError(err);
     }
   });
 }
@@ -971,5 +1181,168 @@ async function transitionReturn(id: number, targetStatus: string, confirmText: s
   });
 }
 
-onMounted(loadDeliveries);
+function syncCompactViewport() {
+  isCompactViewport.value = typeof window !== "undefined" ? window.innerWidth <= 900 : false;
+}
+
+onMounted(() => {
+  window.addEventListener("resize", syncCompactViewport);
+  loadDeliveries();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("resize", syncCompactViewport);
+});
 </script>
+
+<style scoped>
+.route-empty-text {
+  color: var(--xc-text-muted);
+  font-size: 12px;
+}
+
+.route-upload-hint {
+  padding: 2px 6px;
+  border: 1px dashed var(--xc-border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--xc-text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.route-upload-hint:hover {
+  border-color: var(--xc-primary);
+  color: var(--xc-primary);
+}
+
+.delivery-route-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.delivery-route-cell:hover {
+  background: var(--xc-surface-muted);
+  border-color: var(--xc-border);
+}
+
+.delivery-route-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.delivery-sign-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--xc-positive) 45%, transparent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--xc-positive) 14%, transparent);
+  color: var(--xc-positive);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.delivery-route-context {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--xc-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.delivery-route-context.is-empty {
+  color: var(--xc-text-muted);
+}
+
+.drawer-route-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  border: 1px solid var(--xc-border);
+  border-radius: 8px;
+  background: var(--xc-surface-muted);
+}
+
+.drawer-route-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.drawer-route-status {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.drawer-route-title {
+  color: var(--xc-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.drawer-route-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.drawer-route-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.drawer-route-context {
+  color: var(--xc-text);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.drawer-route-context.is-empty {
+  color: var(--xc-text-muted);
+}
+
+.drawer-route-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  color: var(--xc-text-muted);
+  font-size: 12px;
+}
+
+.drawer-route-error {
+  color: var(--xc-warning);
+  font-size: 12px;
+}
+
+.drawer-route-empty {
+  color: var(--xc-text-muted);
+  font-size: 12.5px;
+}
+</style>

@@ -1,0 +1,60 @@
+
+> xing-chen-bio-frontend@0.1.0 dev
+> vite --host 0.0.0.0
+
+
+  VITE v5.4.21  ready in 386 ms
+
+  ➜  Local:   http://localhost:5173/
+  ➜  Network: http://192.168.1.45:5173/
+  ➜  Network: http://192.168.139.3:5173/
+  ➜  Network: http://100.126.198.98:5173/
+  ➜  Network: http://198.18.0.1:5173/
+10:21:39 AM [vite] hmr update /src/views/order/OrderEditAssignDialogs.vue, /src/views/order/OrderDetailDrawer.vue, /src/views/order/ReissueDialog.vue, /src/views/finance/RefundApprovalActions.vue, /src/views/purchase/PurchaseDetailDrawer.vue
+10:21:43 AM [vite] hmr update /src/views/product/ProductListView.vue
+10:21:48 AM [vite] hmr update /src/views/product/ProductListView.vue
+10:21:52 AM [vite] hmr update /src/views/product/ProductListView.vue
+10:21:56 AM [vite] hmr update /src/views/product/ProductListView.vue
+10:22:00 AM [vite] hmr update /src/views/product/ProductListView.vue
+10:22:05 AM [vite] hmr update /src/views/product/ProductListView.vue
+10:22:25 AM [vite] hmr update /src/views/product/ProductListView.vue
+10:22:29 AM [vite] hmr update /src/views/product/ProductListView.vue
+10:22:32 AM [vite] hmr update /src/views/product/ProductListView.vue
+10:22:34 AM [vite] hmr update /src/views/product/ProductListView.vue
+10:22:41 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:10:58 AM [vite] hmr update /src/components/ConfigurableTable.vue
+11:11:02 AM [vite] hmr update /src/components/ConfigurableTable.vue
+11:11:11 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:11:22 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:12:04 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:12:09 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:12:13 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:12:19 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:12:30 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:12:35 AM [vite] hmr update /src/views/product/ProductListView.vue?vue&type=style&index=0&scoped=1f5a8301&lang.css
+11:12:46 AM [vite] hmr update /src/components/ConfigurableTable.vue
+11:12:51 AM [vite] hmr update /src/components/ConfigurableTable.vue
+11:12:53 AM [vite] hmr update /src/components/ConfigurableTable.vue
+11:12:57 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:13:05 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:13:07 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:13:08 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:13:08 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:13:09 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:14:13 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:14:27 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:14:31 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:14:35 AM [vite] hmr update /src/views/product/ProductListView.vue?vue&type=style&index=0&scoped=1f5a8301&lang.css
+11:14:39 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:15:28 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:15:29 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:15:29 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:15:37 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:15:37 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:15:55 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:16:40 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:16:47 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:16:53 AM [vite] hmr update /src/views/product/ProductListView.vue?vue&type=style&index=0&scoped=1f5a8301&lang.css
+11:16:56 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:17:58 AM [vite] hmr update /src/views/product/ProductListView.vue
+11:18:04 AM [vite] hmr update /src/views/product/ProductListView.vue

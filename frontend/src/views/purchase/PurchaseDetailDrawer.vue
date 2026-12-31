@@ -18,6 +18,26 @@
           </el-descriptions-item>
           <el-descriptions-item label="供应商">{{ appStore.supplierName(po.supplier_id, po.supplier_name) }}</el-descriptions-item>
           <el-descriptions-item label="目标仓库">{{ appStore.warehouseName(po.warehouse_id, po.warehouse_name) }}</el-descriptions-item>
+          <el-descriptions-item label="关联采购合同" :span="2">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
+              <template v-if="po.contract_id">
+                <el-button link type="primary" size="small" class="mono" @click="goLinkedContract(po.contract_id)">
+                  {{ po.contract_no || `合同 #${po.contract_id}` }}
+                </el-button>
+              </template>
+              <span v-else style="color: var(--xc-text-muted)">暂未关联采购合同</span>
+              <el-button
+                v-if="authStore.canWritePurchaseContracts && !po.contract_id && po.status !== 4"
+                type="primary"
+                plain
+                size="small"
+                icon="Document"
+                @click="goCreateContractFromPurchase(po)"
+              >
+                生成采购合同
+              </el-button>
+            </div>
+          </el-descriptions-item>
           <el-descriptions-item label="采购备注" :span="2">{{ po.remark || "-" }}</el-descriptions-item>
         </el-descriptions>
 
@@ -82,7 +102,9 @@
 </template>
 
 <script setup lang="ts">
+import { useRouter } from "vue-router";
 import { useAppStore } from "@/stores/app";
+import { useAuthStore } from "@/stores/auth";
 import type { PurchaseOrder } from "@/types/api";
 import { formatDateTime, formatMoney } from "@/utils/format";
 
@@ -93,7 +115,22 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{ (e: "update:modelValue", value: boolean): void }>();
+const router = useRouter();
 const appStore = useAppStore();
+const authStore = useAuthStore();
+
+function goLinkedContract(contractId: number) {
+  emit("update:modelValue", false);
+  router.push({ path: "/contracts", query: { contract_id: String(contractId), direction: "PURCHASE" } });
+}
+
+function goCreateContractFromPurchase(po: PurchaseOrder) {
+  emit("update:modelValue", false);
+  router.push({
+    path: "/contracts/editor",
+    query: { direction: "PURCHASE", source_purchase_id: String(po.id) },
+  });
+}
 
 function formatWeight(weight: string | number | null | undefined): string {
   if (weight === null || weight === undefined || weight === "") return "-";

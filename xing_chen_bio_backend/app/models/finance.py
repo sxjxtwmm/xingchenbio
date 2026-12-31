@@ -91,6 +91,8 @@ class Refund(BaseModel, TimestampMixin):
     third_party_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
     # 大额退款审核（P2-5 / #31-B）：PENDING -> SUCCESS/REJECTED 的复核留痕
+    created_by: Mapped[int | None] = mapped_column(UBigInt, nullable=True, default=None)
+    created_user_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True, default=None)
     reviewed_by: Mapped[int | None] = mapped_column(UBigInt, nullable=True, default=None)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     review_remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")

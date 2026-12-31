@@ -58,6 +58,30 @@ class LogisticsCompany(StrEnum):
     ZTO_FREIGHT = "中通快运"
 
 
+class LogisticsTransitState(StrEnum):
+    UNKNOWN = "UNKNOWN"  # 待获取路由
+    PENDING_PICKUP = "PENDING_PICKUP"  # 已揽收
+    IN_TRANSIT = "IN_TRANSIT"  # 运输中
+    OUT_FOR_DELIVERY = "OUT_FOR_DELIVERY"  # 派送中
+    SIGNED = "SIGNED"  # 已签收
+    EXCEPTION = "EXCEPTION"  # 物流异常
+    RETURNED = "RETURNED"  # 已退回
+
+
+LOGISTICS_TERMINAL_STATES: frozenset[str] = frozenset(
+    {
+        LogisticsTransitState.SIGNED.value,
+        LogisticsTransitState.RETURNED.value,
+    }
+)
+
+
+class LogisticsSubscribeStatus(StrEnum):
+    NONE = "NONE"
+    SUBSCRIBED = "SUBSCRIBED"
+    FAILED = "FAILED"
+
+
 class InventoryLogType(StrEnum):
     IN = "IN"  # 入库
     OUT = "OUT"  # 出库
@@ -244,6 +268,27 @@ class CustomerFollowStage(StrEnum):
     LOST = "LOST"  # 暂缓/流失
 
 
+class FollowUpLostReason(StrEnum):
+    PRICE = "PRICE"  # 价格偏高/无价格优势
+    SPEC_MISMATCH = "SPEC_MISMATCH"  # 规格/指标不匹配
+    SAMPLE_FAIL = "SAMPLE_FAIL"  # 试样未通过
+    COMPETITOR = "COMPETITOR"  # 选用竞品供应商
+    BUDGET_DELAY = "BUDGET_DELAY"  # 项目暂缓/无预算
+    NO_RESPONSE = "NO_RESPONSE"  # 长期失联/无回复
+    OTHER = "OTHER"  # 其他原因
+
+
+FOLLOW_STAGE_RANK: dict[str, int] = {
+    CustomerFollowStage.LOST.value: 0,
+    CustomerFollowStage.LEAD.value: 1,
+    CustomerFollowStage.CONTACTING.value: 2,
+    CustomerFollowStage.QUOTED.value: 3,
+    CustomerFollowStage.SAMPLING.value: 4,
+    CustomerFollowStage.NEGOTIATING.value: 5,
+    CustomerFollowStage.WON.value: 6,
+}
+
+
 class TaxpayerType(StrEnum):
     GENERAL = "GENERAL"  # 一般纳税人
     SMALL_SCALE = "SMALL_SCALE"  # 小规模纳税人
@@ -286,3 +331,98 @@ class DocPrefix(StrEnum):
     BATCH = "BAT"
     PURCHASE_RETURN = "PR"
     SUPPLIER_CLAIM = "CLM"
+    SALES_CONTRACT = "SC"
+    PURCHASE_CONTRACT = "PC"
+
+
+class ContractDirection(StrEnum):
+    SALES = "SALES"  # 销售合同
+    PURCHASE = "PURCHASE"  # 采购合同
+
+
+class ContractType(StrEnum):
+    SPOT = "SPOT"  # 现货单次合同
+    MONTHLY = "MONTHLY"  # 月结合同
+    FRAMEWORK = "FRAMEWORK"  # 年度框架协议
+
+
+class ContractStatus(StrEnum):
+    DRAFT = "DRAFT"  # 草稿
+    PENDING_REVIEW = "PENDING_REVIEW"  # 待审核
+    APPROVED = "APPROVED"  # 已定稿
+    SENT = "SENT"  # 已发对方
+    SIGNED = "SIGNED"  # 已双签
+    EXECUTING = "EXECUTING"  # 执行中
+    COMPLETED = "COMPLETED"  # 已履约完成
+    VOIDED = "VOIDED"  # 已作废
+    EXPIRED = "EXPIRED"  # 已过期
+
+
+class ContractTaxMode(StrEnum):
+    TAX_INCLUDED_13 = "TAX_INCLUDED_13"  # 含税 13% 专票
+    TAX_INCLUDED_3 = "TAX_INCLUDED_3"  # 含税 3% 普票/专票
+    TAX_INCLUDED_1 = "TAX_INCLUDED_1"  # 含税 1% 小规模
+    TAX_EXCLUDED = "TAX_EXCLUDED"  # 未税
+
+
+class ContractFreightPayer(StrEnum):
+    SELLER = "SELLER"  # 卖方承担（包邮）
+    BUYER = "BUYER"  # 买方承担
+    COLLECT = "COLLECT"  # 物流到付
+
+
+class ContractSettlementType(StrEnum):
+    PREPAID = "PREPAID"  # 款到发货 / 现结
+    MONTHLY = "MONTHLY"  # 月结
+    DEPOSIT_BALANCE = "DEPOSIT_BALANCE"  # 定金 + 尾款
+
+
+CONTRACT_TRANSITIONS: dict[str, frozenset[str]] = {
+    ContractStatus.DRAFT.value: frozenset(
+        {
+            ContractStatus.PENDING_REVIEW.value,
+            ContractStatus.APPROVED.value,
+            ContractStatus.VOIDED.value,
+        }
+    ),
+    ContractStatus.PENDING_REVIEW.value: frozenset(
+        {
+            ContractStatus.APPROVED.value,
+            ContractStatus.DRAFT.value,
+            ContractStatus.VOIDED.value,
+        }
+    ),
+    ContractStatus.APPROVED.value: frozenset(
+        {
+            ContractStatus.SENT.value,
+            ContractStatus.SIGNED.value,
+            ContractStatus.EXECUTING.value,
+            ContractStatus.VOIDED.value,
+            ContractStatus.EXPIRED.value,
+        }
+    ),
+    ContractStatus.SENT.value: frozenset(
+        {
+            ContractStatus.SIGNED.value,
+            ContractStatus.EXECUTING.value,
+            ContractStatus.VOIDED.value,
+            ContractStatus.EXPIRED.value,
+        }
+    ),
+    ContractStatus.SIGNED.value: frozenset(
+        {
+            ContractStatus.EXECUTING.value,
+            ContractStatus.COMPLETED.value,
+            ContractStatus.VOIDED.value,
+            ContractStatus.EXPIRED.value,
+        }
+    ),
+    ContractStatus.EXECUTING.value: frozenset(
+        {
+            ContractStatus.COMPLETED.value,
+        }
+    ),
+    ContractStatus.COMPLETED.value: frozenset(),
+    ContractStatus.VOIDED.value: frozenset(),
+    ContractStatus.EXPIRED.value: frozenset(),
+}

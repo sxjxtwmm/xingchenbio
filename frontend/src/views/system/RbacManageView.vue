@@ -258,19 +258,39 @@
       v-model="userDialog"
       :title="editingUserId ? '编辑登录账号 / 重置密码' : '新建登录账号'"
       width="480px"
-      @closed="userFormRef?.clearValidate()"
+      @closed="handleUserDialogClosed"
     >
       <el-form ref="userFormRef" :model="userForm" :rules="userRules" label-width="95px">
         <el-form-item label="用户名" prop="username">
           <el-input v-model="userForm.username" :disabled="Boolean(editingUserId)" placeholder="请输入登录用户名" />
         </el-form-item>
         <el-form-item :label="editingUserId ? '重置密码' : '初始密码'" prop="password">
-          <el-input
-            v-model="userForm.password"
-            type="password"
-            show-password
-            :placeholder="editingUserId ? '留空表示不修改密码' : '至少8位，须包含字母和数字'"
-          />
+          <div class="password-field">
+            <el-input
+              v-model="userForm.password"
+              :type="passwordVisible ? 'text' : 'password'"
+              :class="{ 'password-input--plain': passwordVisible && Boolean(userForm.password) }"
+              autocomplete="new-password"
+              :placeholder="editingUserId ? '留空表示不修改密码' : '至少8位，须包含字母和数字'"
+            >
+              <template #suffix>
+                <button
+                  type="button"
+                  class="password-toggle-btn"
+                  :aria-label="passwordVisible ? '隐藏密码' : '显示密码'"
+                  @click="passwordVisible = !passwordVisible"
+                >
+                  <el-icon><Hide v-if="passwordVisible" /><View v-else /></el-icon>
+                </button>
+              </template>
+            </el-input>
+            <div class="password-actions">
+              <el-button size="small" :icon="Refresh" @click="handleGeneratePassword">随机生成</el-button>
+              <el-button size="small" :icon="CopyDocument" :disabled="!userForm.password" @click="copyPassword">
+                复制
+              </el-button>
+            </div>
+          </div>
         </el-form-item>
         <el-form-item label="绑定员工">
           <el-select v-model="userForm.employee_id" clearable filterable placeholder="选填，关联在职员工" style="width: 100%">
@@ -416,6 +436,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, type FormInstance, type FormRules } from "element-plus";
+import { CopyDocument, Hide, Refresh, View } from "@element-plus/icons-vue";
 import ConfigurableTable from "@/components/ConfigurableTable.vue";
 import { authApi } from "@/api/auth";
 import { useAppStore } from "@/stores/app";
@@ -427,6 +448,7 @@ import {
   DATA_SCOPE_MAP,
   formatDateTime,
 } from "@/utils/format";
+import { generateRandomPassword, isStrongPassword } from "@/utils/password";
 import { confirmAction } from "@/utils/confirm";
 import { isAbortError, useLatestAsync } from "@/composables/useLatestAsync";
 import { useActionLock } from "@/composables/useActionLock";
@@ -515,6 +537,7 @@ function prettyAuditJson(raw: string | null): string {
 
 const userDialog = ref(false);
 const savingUser = ref(false);
+const passwordVisible = ref(false);
 const userFormRef = ref<FormInstance>();
 const editingUserId = ref<number | null>(null);
 const editingSelf = computed(
@@ -527,8 +550,6 @@ const userForm = reactive({
   data_scope: "SELF",
   status: 1,
 });
-
-const isStrongPwd = (p: string) => p.length >= 8 && /[A-Za-z]/.test(p) && /\d/.test(p);
 
 const userRules = computed<FormRules>(() => ({
   username: [
@@ -543,7 +564,7 @@ const userRules = computed<FormRules>(() => ({
           cb(new Error("请输入初始密码"));
           return;
         }
-        if (val && !isStrongPwd(val)) {
+        if (val && !isStrongPassword(val)) {
           cb(new Error("密码至少 8 位，且必须同时包含字母和数字"));
           return;
         }
@@ -714,6 +735,7 @@ watch([activeTab, canManage, canAudit], () => {
 
 function openCreateUser() {
   editingUserId.value = null;
+  passwordVisible.value = false;
   Object.assign(userForm, {
     username: "",
     password: "",
@@ -726,6 +748,7 @@ function openCreateUser() {
 
 function openEditUser(row: UserAccount) {
   editingUserId.value = row.id;
+  passwordVisible.value = false;
   Object.assign(userForm, {
     username: row.username,
     password: "",
@@ -734,6 +757,66 @@ function openEditUser(row: UserAccount) {
     status: row.status ?? 1,
   });
   userDialog.value = true;
+}
+
+function handleUserDialogClosed() {
+  userForm.password = "";
+  passwordVisible.value = false;
+  userFormRef.value?.clearValidate();
+}
+
+function handleGeneratePassword() {
+  userForm.password = generateRandomPassword();
+  passwordVisible.value = true;
+  void userFormRef.value?.validateField("password").catch(() => undefined);
+}
+
+function copyTextViaTextarea(text: string): boolean {
+  const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const container = activeEl?.closest(".el-dialog") ?? document.body;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "-9999px";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  container.appendChild(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+    activeEl?.focus({ preventScroll: true });
+  }
+}
+
+async function copyPassword() {
+  if (!userForm.password) {
+    ElMessage.warning("请先输入或生成密码");
+    return;
+  }
+  let copied = false;
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(userForm.password);
+      copied = true;
+    } catch {
+      copied = copyTextViaTextarea(userForm.password);
+    }
+  } else {
+    copied = copyTextViaTextarea(userForm.password);
+  }
+  if (copied) {
+    ElMessage.success("密码已复制到剪贴板");
+  } else {
+    ElMessage.warning("复制失败，请手动选中密码复制");
+  }
 }
 
 async function submitUser() {
@@ -926,6 +1009,45 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.password-field {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.password-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.password-actions > .el-button + .el-button {
+  margin-left: 0;
+}
+
+.password-input--plain :deep(.el-input__inner) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.password-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--xc-text-muted);
+  cursor: pointer;
+  transition: color 140ms var(--xc-ease);
+}
+
+.password-toggle-btn:hover {
+  color: var(--xc-text);
+}
+
 .perm-toolbar {
   display: flex;
   align-items: center;

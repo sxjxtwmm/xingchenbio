@@ -1,10 +1,10 @@
 -- =============================================================================
 -- 星尘生物（XingChen Bio）完整数据库建表脚本（MySQL 8.0 / 8.4 / 9.x）
--- 单租户结构（无 company_id 层），共 44 张表。
+-- 单租户结构（无 company_id 层），共 48 张表。
 --
 -- 本文件由 scripts/dump_mysql_schema.py 依据 app/models 当前 ORM 自动生成，
 -- 请勿手工修改；表/字段含义以模型定义与 docstring 为准。
--- 生成时间：2026-12-24 19:36:45
+-- 生成时间：2026-12-31 18:55:37
 --
 -- 软删除约定：deleted_at NOT NULL DEFAULT '1970-01-01 00:00:00'
 -- （deleted_at = 哨兵时间表示未删除）。
@@ -140,6 +140,128 @@ CREATE TABLE company_contact (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE INDEX idx_cc_company_rel ON company_contact (rel_type, rel_id);
 
+DROP TABLE IF EXISTS `contract`;
+CREATE TABLE contract (
+	contract_no VARCHAR(64) NOT NULL, 
+	direction VARCHAR(20) NOT NULL, 
+	contract_type VARCHAR(20) NOT NULL, 
+	title VARCHAR(255) NOT NULL, 
+	template_id BIGINT UNSIGNED, 
+	status VARCHAR(24) NOT NULL, 
+	customer_id BIGINT UNSIGNED, 
+	supplier_id BIGINT UNSIGNED, 
+	contact_id BIGINT UNSIGNED, 
+	shop_id BIGINT UNSIGNED, 
+	entity_id BIGINT UNSIGNED, 
+	employee_id BIGINT UNSIGNED, 
+	source_order_id BIGINT UNSIGNED, 
+	source_purchase_id BIGINT UNSIGNED, 
+	sign_date DATE, 
+	valid_until DATE, 
+	sign_place VARCHAR(128), 
+	tax_mode VARCHAR(32) NOT NULL, 
+	tax_rate NUMERIC(5, 2) NOT NULL, 
+	settlement_type VARCHAR(24) NOT NULL, 
+	deposit_ratio NUMERIC(5, 2), 
+	monthly_due_day TINYINT UNSIGNED, 
+	freight_payer VARCHAR(20) NOT NULL, 
+	delivery_days INTEGER, 
+	delivery_address VARCHAR(255), 
+	delivery_contact VARCHAR(50), 
+	delivery_phone VARCHAR(32), 
+	total_qty NUMERIC(14, 4) NOT NULL, 
+	total_amount NUMERIC(14, 2) NOT NULL, 
+	total_amount_cn VARCHAR(255), 
+	party_a_snapshot_json TEXT, 
+	party_b_snapshot_json TEXT, 
+	clauses_json TEXT, 
+	clauses_modified TINYINT UNSIGNED NOT NULL, 
+	approval_required_reasons VARCHAR(500), 
+	submitted_by BIGINT UNSIGNED, 
+	submitted_user_id BIGINT UNSIGNED, 
+	submitted_at DATETIME, 
+	reviewed_by BIGINT UNSIGNED, 
+	reviewed_at DATETIME, 
+	review_remark VARCHAR(500), 
+	sent_at DATETIME, 
+	signed_at DATETIME, 
+	signed_file_name VARCHAR(255), 
+	signed_file_path VARCHAR(255), 
+	signed_file_mime VARCHAR(64), 
+	signed_file_size INTEGER, 
+	void_reason VARCHAR(500), 
+	voided_at DATETIME, 
+	completed_at DATETIME, 
+	remark VARCHAR(500), 
+	created_by BIGINT UNSIGNED, 
+	created_user_id BIGINT UNSIGNED, 
+	id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	deleted_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00', 
+	PRIMARY KEY (id), 
+	CONSTRAINT uk_ct_contract_no UNIQUE (contract_no, deleted_at), 
+	CONSTRAINT chk_ct_direction CHECK (direction IN ('SALES', 'PURCHASE')), 
+	CONSTRAINT chk_ct_type CHECK (contract_type IN ('SPOT', 'MONTHLY', 'FRAMEWORK')), 
+	CONSTRAINT chk_ct_party_dir CHECK ((direction = 'SALES' AND customer_id IS NOT NULL AND supplier_id IS NULL) OR (direction = 'PURCHASE' AND supplier_id IS NOT NULL AND customer_id IS NULL)), 
+	CONSTRAINT chk_ct_amounts_nonneg CHECK (total_qty >= 0 AND total_amount >= 0 AND tax_rate >= 0 AND tax_rate <= 100)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE INDEX idx_ct_customer ON contract (customer_id);
+CREATE INDEX idx_ct_dir_status_ctime ON contract (direction, status, created_at);
+CREATE INDEX idx_ct_employee ON contract (employee_id);
+CREATE INDEX idx_ct_shop ON contract (shop_id);
+CREATE INDEX idx_ct_source_order ON contract (source_order_id);
+CREATE INDEX idx_ct_source_purchase ON contract (source_purchase_id);
+CREATE INDEX idx_ct_supplier ON contract (supplier_id);
+
+DROP TABLE IF EXISTS `contract_item`;
+CREATE TABLE contract_item (
+	contract_id BIGINT UNSIGNED NOT NULL, 
+	sort_order INTEGER NOT NULL, 
+	sku_id BIGINT UNSIGNED, 
+	product_name VARCHAR(255) NOT NULL, 
+	spec_text VARCHAR(255), 
+	package_size VARCHAR(100), 
+	unit VARCHAR(20) NOT NULL, 
+	quantity NUMERIC(14, 4) NOT NULL, 
+	unit_price NUMERIC(14, 4) NOT NULL, 
+	line_amount NUMERIC(14, 2) NOT NULL, 
+	quality_standard VARCHAR(255), 
+	item_remark VARCHAR(255), 
+	id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	deleted_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00', 
+	PRIMARY KEY (id), 
+	CONSTRAINT chk_cti_qty_pos CHECK (quantity > 0), 
+	CONSTRAINT chk_cti_price_nonneg CHECK (unit_price >= 0 AND line_amount >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE INDEX idx_cti_contract ON contract_item (contract_id);
+CREATE INDEX idx_cti_sku ON contract_item (sku_id);
+
+DROP TABLE IF EXISTS `contract_template`;
+CREATE TABLE contract_template (
+	template_code VARCHAR(64) NOT NULL, 
+	template_name VARCHAR(128) NOT NULL, 
+	direction VARCHAR(20) NOT NULL, 
+	contract_type VARCHAR(20) NOT NULL, 
+	title_text VARCHAR(255) NOT NULL, 
+	default_tax_mode VARCHAR(32) NOT NULL, 
+	clauses_json TEXT NOT NULL, 
+	is_default TINYINT UNSIGNED NOT NULL, 
+	status TINYINT UNSIGNED NOT NULL, 
+	created_by BIGINT UNSIGNED, 
+	id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	deleted_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00', 
+	PRIMARY KEY (id), 
+	CONSTRAINT uk_ct_tpl_code UNIQUE (template_code, deleted_at), 
+	CONSTRAINT chk_ct_tpl_direction CHECK (direction IN ('SALES', 'PURCHASE')), 
+	CONSTRAINT chk_ct_tpl_type CHECK (contract_type IN ('SPOT', 'MONTHLY', 'FRAMEWORK'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE INDEX idx_ct_tpl_dir_type ON contract_template (direction, contract_type, status);
+
 DROP TABLE IF EXISTS `customer`;
 CREATE TABLE customer (
 	customer_type TINYINT UNSIGNED, 
@@ -154,6 +276,8 @@ CREATE TABLE customer (
 	is_public_pool TINYINT UNSIGNED NOT NULL, 
 	interested_products VARCHAR(1000), 
 	follow_stage VARCHAR(20), 
+	expected_amount NUMERIC(14, 2), 
+	lost_reason VARCHAR(50), 
 	last_follow_at DATETIME, 
 	next_follow_at DATETIME, 
 	order_count INTEGER, 
@@ -176,11 +300,17 @@ CREATE TABLE customer_follow_up (
 	customer_id BIGINT UNSIGNED NOT NULL, 
 	shop_id BIGINT UNSIGNED, 
 	employee_id BIGINT UNSIGNED, 
+	contact_id BIGINT UNSIGNED, 
 	follow_type VARCHAR(20) NOT NULL, 
 	stage VARCHAR(20) NOT NULL, 
+	expected_amount NUMERIC(14, 2), 
+	lost_reason VARCHAR(50), 
 	content VARCHAR(2000) NOT NULL, 
 	next_follow_at DATETIME, 
 	next_plan VARCHAR(500), 
+	manager_comment VARCHAR(500), 
+	commented_by BIGINT UNSIGNED, 
+	commented_at DATETIME, 
 	id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
@@ -394,6 +524,36 @@ CREATE INDEX idx_entity_company_status ON legal_entity (status);
 CREATE INDEX idx_entity_company_taxno ON legal_entity (tax_no);
 CREATE INDEX idx_entity_company_taxpayer ON legal_entity (taxpayer_type);
 
+DROP TABLE IF EXISTS `logistics_trace`;
+CREATE TABLE logistics_trace (
+	carrier_code VARCHAR(32) NOT NULL, 
+	carrier_name VARCHAR(50) NOT NULL, 
+	tracking_no VARCHAR(64) NOT NULL, 
+	phone_tail VARCHAR(16), 
+	provider VARCHAR(32) NOT NULL, 
+	transit_state VARCHAR(24) NOT NULL, 
+	latest_context VARCHAR(500), 
+	latest_location VARCHAR(100), 
+	latest_node_time DATETIME, 
+	signed_at DATETIME, 
+	traces_json TEXT, 
+	is_terminal TINYINT UNSIGNED NOT NULL, 
+	subscribe_status VARCHAR(20) NOT NULL, 
+	last_queried_at DATETIME, 
+	next_poll_at DATETIME, 
+	poll_fail_count INTEGER NOT NULL, 
+	last_error VARCHAR(255), 
+	id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	PRIMARY KEY (id), 
+	CONSTRAINT uk_lt_carrier_tracking UNIQUE (carrier_code, tracking_no), 
+	CONSTRAINT chk_lt_state CHECK (transit_state IN ('UNKNOWN', 'PENDING_PICKUP', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'SIGNED', 'EXCEPTION', 'RETURNED')), 
+	CONSTRAINT chk_lt_terminal CHECK (is_terminal IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE INDEX idx_lt_poll_queue ON logistics_trace (is_terminal, next_poll_at);
+CREATE INDEX idx_lt_tracking_no ON logistics_trace (tracking_no);
+
 DROP TABLE IF EXISTS `monthly_statement`;
 CREATE TABLE monthly_statement (
 	statement_no VARCHAR(32) NOT NULL, 
@@ -449,6 +609,7 @@ CREATE TABLE order_info (
 	shipping_cost NUMERIC(14, 2) NOT NULL, 
 	source_order_id BIGINT UNSIGNED, 
 	source_return_id BIGINT UNSIGNED, 
+	contract_id BIGINT UNSIGNED, 
 	id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
@@ -461,6 +622,7 @@ CREATE INDEX idx_order_company_customer ON order_info (customer_id);
 CREATE INDEX idx_order_company_employee ON order_info (employee_id);
 CREATE INDEX idx_order_company_platformno ON order_info (platform_order_no);
 CREATE INDEX idx_order_company_shop_status ON order_info (shop_id, order_status);
+CREATE INDEX idx_order_contract ON order_info (contract_id);
 CREATE INDEX idx_order_settle_stmt_created ON order_info (settlement_type, statement_id, created_at);
 CREATE INDEX idx_order_source_order ON order_info (source_order_id);
 CREATE INDEX idx_order_source_return ON order_info (source_return_id);
@@ -594,6 +756,7 @@ CREATE TABLE purchase_order (
 	status TINYINT UNSIGNED, 
 	expect_arrive_date DATE, 
 	remark VARCHAR(500), 
+	contract_id BIGINT UNSIGNED, 
 	id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
@@ -604,6 +767,7 @@ CREATE TABLE purchase_order (
 CREATE INDEX idx_po_company_employee ON purchase_order (employee_id);
 CREATE INDEX idx_po_company_status_ctime ON purchase_order (status, created_at);
 CREATE INDEX idx_po_company_supplier ON purchase_order (supplier_id);
+CREATE INDEX idx_po_contract ON purchase_order (contract_id);
 
 DROP TABLE IF EXISTS `purchase_order_item`;
 CREATE TABLE purchase_order_item (
@@ -692,6 +856,8 @@ CREATE TABLE refund (
 	refund_kind VARCHAR(32) NOT NULL COMMENT '退款性质：RETURN_GOODS/REFUND_ONLY_QTY/PRICE_DIFF/COMPENSATION/OTHER' DEFAULT 'OTHER', 
 	third_party_no VARCHAR(64), 
 	remark VARCHAR(255), 
+	created_by BIGINT UNSIGNED, 
+	created_user_id BIGINT UNSIGNED, 
 	reviewed_by BIGINT UNSIGNED, 
 	reviewed_at DATETIME, 
 	review_remark VARCHAR(255), 

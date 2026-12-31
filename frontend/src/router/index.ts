@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from "vue-router";
 import { ElMessage } from "element-plus";
 import {
+  CONTRACT_MODULE_PERMS,
   FINANCE_VIEW_PERMS,
   ORG_VIEW_PERMS,
   PURCHASE_MODULE_PERMS,
@@ -36,6 +37,29 @@ const routes: RouteRecordRaw[] = [
         name: "Orders",
         component: () => import("@/views/order/OrderListView.vue"),
         meta: { title: "销售订单", icon: "Tickets", navGroup: "交易与履约" },
+      },
+      {
+        path: "contracts",
+        name: "Contracts",
+        component: () => import("@/views/contract/ContractListView.vue"),
+        meta: {
+          title: "合同管理",
+          icon: "Document",
+          navGroup: "交易与履约",
+          perms: CONTRACT_MODULE_PERMS,
+        },
+      },
+      {
+        path: "contracts/editor/:id?",
+        name: "ContractEditor",
+        component: () => import("@/views/contract/ContractEditorView.vue"),
+        meta: {
+          title: "合同在线制作",
+          navGroup: "交易与履约",
+          hideInMenu: true,
+          hidePageHeading: true,
+          perms: ["contract:write", "contract:purchase_write"],
+        },
       },
       {
         path: "samples",
@@ -162,6 +186,16 @@ const routes: RouteRecordRaw[] = [
         },
       },
     ],
+  },
+  {
+    path: "/contracts/:id/print",
+    name: "ContractPrint",
+    component: () => import("@/views/contract/ContractPrintView.vue"),
+    meta: {
+      title: "合同打印预览",
+      hideWatermark: true,
+      perms: CONTRACT_MODULE_PERMS,
+    },
   },
   {
     path: "/:pathMatch(.*)*",

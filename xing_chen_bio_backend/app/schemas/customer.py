@@ -12,6 +12,7 @@ from app.core.constants import (
     CustomerFollowStage,
     CustomerLevel,
     CustomerType,
+    FollowUpLostReason,
     FollowUpType,
     SettlementType,
     TaxpayerType,
@@ -175,10 +176,34 @@ class CustomerQuerySchema(PaginationQuery):
 class CustomerFollowUpCreateSchema(AppSchema):
     follow_type: FollowUpType = FollowUpType.WECHAT
     stage: CustomerFollowStage = CustomerFollowStage.CONTACTING
+    contact_id: int | None = Field(default=None, ge=1, description="本次沟通客户联系人ID（可选）")
+    expected_amount: Decimal | None = Field(default=None, ge=0, description="预计/报价意向金额（元，可选）")
+    lost_reason: FollowUpLostReason | None = Field(default=None, description="暂缓/流失原因（仅 stage=LOST 时有效）")
     content: str = Field(..., min_length=1, max_length=2000, description="本次沟通纪要")
     next_follow_at: datetime | None = Field(default=None, description="下次计划跟进时间")
     next_plan: str = Field(default="", max_length=500, description="下一步行动计划")
     interested_products: list[str] | None = Field(default=None, description="顺带更新客户关注商品（可选）")
+
+    @field_validator("contact_id", mode="before")
+    @classmethod
+    def _normalize_contact_id(cls, value):
+        if value in ("", None, 0, "0"):
+            return None
+        return value
+
+    @field_validator("expected_amount", mode="before")
+    @classmethod
+    def _normalize_expected_amount(cls, value):
+        if value in ("", None):
+            return None
+        return value
+
+    @field_validator("lost_reason", mode="before")
+    @classmethod
+    def _normalize_lost_reason(cls, value):
+        if value in ("", None):
+            return None
+        return value
 
     @field_validator("content")
     @classmethod
@@ -201,6 +226,79 @@ class CustomerFollowUpCreateSchema(AppSchema):
         if value is None:
             return None
         return _normalize_interested_products(value)
+
+
+class CustomerFollowUpUpdateSchema(AppSchema):
+    follow_type: FollowUpType | None = None
+    stage: CustomerFollowStage | None = None
+    contact_id: int | None = Field(default=None, ge=0)
+    expected_amount: Decimal | None = Field(default=None, ge=0)
+    lost_reason: FollowUpLostReason | None = None
+    content: str | None = Field(default=None, min_length=1, max_length=2000)
+    next_follow_at: datetime | None = None
+    next_plan: str | None = Field(default=None, max_length=500)
+
+    @field_validator("contact_id", mode="before")
+    @classmethod
+    def _normalize_upd_contact_id(cls, value):
+        if value == "":
+            return 0
+        return value
+
+    @field_validator("expected_amount", mode="before")
+    @classmethod
+    def _normalize_upd_expected_amount(cls, value):
+        if value == "":
+            return None
+        return value
+
+    @field_validator("lost_reason", mode="before")
+    @classmethod
+    def _normalize_upd_lost_reason(cls, value):
+        if value in ("", None):
+            return None
+        return value
+
+    @field_validator("content")
+    @classmethod
+    def _validate_upd_content(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("跟进沟通内容不能为空")
+        return cleaned
+
+    @field_validator("next_follow_at", mode="before")
+    @classmethod
+    def _normalize_upd_next_follow_at(cls, value):
+        if value in ("", None):
+            return None
+        return value
+
+
+class CustomerFollowUpCommentSchema(AppSchema):
+    comment: str = Field(..., min_length=1, max_length=500, description="主管点评内容")
+
+    @field_validator("comment")
+    @classmethod
+    def _validate_comment(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("请输入主管点评内容")
+        return cleaned
+
+
+class CustomerBatchReleaseSchema(AppSchema):
+    customer_ids: list[int] = Field(..., min_length=1, max_length=200, description="要释放至公海的客户ID列表")
+    reason: str = Field(default="", max_length=200, description="释放原因（可选）")
+
+
+class FollowUpTaskQuerySchema(PaginationQuery):
+    bucket: str = Field(default="ALL", description="ALL / OVERDUE / DUE_TODAY / STALE / POOL_RISK / NO_FOLLOW")
+    shop_id: int | None = None
+    employee_id: int | None = None
+    stage: str | None = None
 
 
 class FollowUpQuerySchema(PaginationQuery):

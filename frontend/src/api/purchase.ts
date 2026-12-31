@@ -34,6 +34,7 @@ export interface PurchaseCreateItemPayload {
 export interface PurchaseCreatePayload {
   supplier_id: number;
   warehouse_id: number;
+  contract_id?: number | null;
   shipping_fee?: string | number;
   expect_arrive_date?: string | null;
   remark?: string;

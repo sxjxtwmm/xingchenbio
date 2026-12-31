@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from flask import Blueprint, g
+from flask import Blueprint, current_app, g, jsonify, request
 
 from app.core.context import get_context, get_employee_id
 from app.core.decorators import require_auth, require_perm, validate_body, validate_query
 from app.core.response import ok, paginate
+from app.models.base import _now_naive
 from app.schemas.order import (
     DeliveryBatchCreateSchema,
     DeliveryCreateSchema,
     DeliveryQuerySchema,
+    DeliveryTrackingUpdateSchema,
     SalesReturnCreateSchema,
     SalesReturnQuerySchema,
     SalesReturnStatusUpdateSchema,
@@ -18,10 +20,12 @@ from app.schemas.order import (
     SampleQuerySchema,
     SampleStatusUpdateSchema,
 )
+from app.services.logistics_service import LogisticsService
 from app.services.order_service import OrderService
 
 bp = Blueprint("fulfillment", __name__, url_prefix="/fulfillment")
 _service = OrderService()
+_logistics_service = LogisticsService()
 
 
 # --- Deliveries ---
@@ -81,6 +85,87 @@ def sign_delivery(delivery_id: int):
         ctx=get_context(),
     )
     return ok(data, message="发货单已签收")
+
+
+@bp.patch("/deliveries/<int:delivery_id>/tracking")
+@require_perm("fulfillment:ship")
+@validate_body(DeliveryTrackingUpdateSchema)
+def update_delivery_tracking(delivery_id: int):
+    data = _service.update_delivery_tracking(
+        delivery_id=delivery_id,
+        payload=g.body,
+        ctx=get_context(),
+    )
+    return ok(data, message="物流单号已更新")
+
+
+# --- Logistics Routing & Webhooks ---
+
+
+@bp.get("/logistics/deliveries/<int:delivery_id>/trace")
+@require_auth
+def get_delivery_logistics_trace(delivery_id: int):
+    data = _logistics_service.get_trace_for_delivery(
+        delivery_id=delivery_id,
+        ctx=get_context(),
+    )
+    return ok(data)
+
+
+@bp.post("/logistics/deliveries/<int:delivery_id>/refresh")
+@require_auth
+def refresh_delivery_logistics_trace(delivery_id: int):
+    data = _logistics_service.refresh_trace_for_delivery(
+        delivery_id=delivery_id,
+        force=False,
+        ctx=get_context(),
+    )
+    msg = (
+        f"刚查询过物流路由，请 {data['cooldown_remaining_seconds']} 秒后再刷新"
+        if data.get("cooldown_active")
+        else "物流路由已更新"
+    )
+    return ok(data, message=msg)
+
+
+@bp.post("/logistics/webhook/<provider>")
+def logistics_webhook(provider: str):
+    if request.form:
+        payload = request.form.to_dict(flat=True)
+    else:
+        raw_json = request.get_json(silent=True)
+        payload = raw_json if isinstance(raw_json, dict) else {}
+
+    summary = _logistics_service.handle_webhook(provider=provider, payload_data=payload)
+    normalized = (provider or "").strip().lower()
+    if normalized == "kuaidi100":
+        return (
+            jsonify(
+                {
+                    "result": True,
+                    "returnCode": "200",
+                    "message": "接收成功",
+                    "data": summary,
+                }
+            ),
+            200,
+        )
+    if normalized == "kuaidiniao":
+        return (
+            jsonify(
+                {
+                    "EBusinessID": str(
+                        current_app.config.get("LOGISTICS_CUSTOMER_CODE", "") or ""
+                    ),
+                    "UpdateTime": _now_naive().strftime("%Y-%m-%d %H:%M:%S"),
+                    "Success": True,
+                    "Reason": "",
+                    "data": summary,
+                }
+            ),
+            200,
+        )
+    return ok(summary, message="接收成功")
 
 
 # --- Sales Returns ---

@@ -272,6 +272,13 @@ def check_rbac_templates_and_config(errors: list[str]) -> None:
         errors.append(
             f"Permission breach: preset `sales` role overlaps SUPPLIER_SOURCE_VIEW_PERMS: {sales_supplier_overlap}."
         )
+    purchase_contract_perms = {"contract:purchase_write", "contract:purchase_approve"}
+    for sales_role in ("sales", "shop_manager", "sales_manager"):
+        leaked = perms_by_role.get(sales_role, set()) & purchase_contract_perms
+        if leaked:
+            errors.append(
+                f"Permission breach: preset `{sales_role}` role must NOT hold purchase contract perms: {sorted(leaked)}."
+            )
 
     # Batch lock default must not be ORDER
     if BatchLockSchema.model_fields["ref_type"].default == InventoryRefType.ORDER.value:
@@ -305,11 +312,20 @@ def check_orm_check_constraints(errors: list[str]) -> None:
             "chk_oi_free_line_zero_price",
         },
         "delivery_note": {"chk_dn_type_wh"},
+        "logistics_trace": {"chk_lt_state", "chk_lt_terminal"},
         "sales_return_item": {"chk_sri_invariants"},
         "sales_return_disposition": {"chk_srd_invariants"},
         "order_payment": {"chk_pay_amount_pos"},
         "refund": {"chk_refund_amount_pos"},
         "monthly_statement": {"chk_ms_amounts_nonneg"},
+        "contract_template": {"chk_ct_tpl_direction", "chk_ct_tpl_type"},
+        "contract": {
+            "chk_ct_direction",
+            "chk_ct_type",
+            "chk_ct_party_dir",
+            "chk_ct_amounts_nonneg",
+        },
+        "contract_item": {"chk_cti_qty_pos", "chk_cti_price_nonneg"},
     }
     for table_name, required_names in expected.items():
         table = db.metadata.tables.get(table_name)
@@ -356,12 +372,61 @@ def check_frontend_contracts(errors: list[str]) -> None:
             )
 
 
+def check_alembic_revisions(errors: list[str]) -> None:
+    versions_dir = BACKEND_ROOT / "migrations/versions"
+    if not versions_dir.is_dir():
+        return
+    rev_re = re.compile(r"""^revision\s*(?::[^=]+)?=\s*["']([^"']+)["']""", re.MULTILINE)
+    for py_file in sorted(versions_dir.glob("*.py")):
+        if py_file.name.startswith("__"):
+            continue
+        txt = py_file.read_text(encoding="utf-8")
+        m = rev_re.search(txt)
+        if not m:
+            errors.append(f"Alembic migration missing revision id: {py_file.name}")
+            continue
+        rev = m.group(1)
+        if len(rev) > 32:
+            errors.append(
+                f"Alembic revision id exceeds VARCHAR(32) limit ({len(rev)} chars): {py_file.name} -> {rev}"
+            )
+
+
+def check_contract_service_boundaries(errors: list[str]) -> None:
+    path = BACKEND_ROOT / "app/services/contract_service.py"
+    if not path.is_file():
+        errors.append("ContractService file missing: app/services/contract_service.py")
+        return
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    cls = next(
+        (n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ContractService"),
+        None,
+    )
+    if cls is None:
+        errors.append("ContractService class not found in app/services/contract_service.py")
+        return
+    calls = _calls_in_ast(cls)
+    for forbidden in (
+        "deduct_fefo",
+        "deduct_specific_batch",
+        "lock_batch",
+        "unlock_batch",
+        "inbound_batch",
+    ):
+        if forbidden in calls:
+            errors.append(
+                f"Invariant breach: ContractService calls {forbidden}() — contracts must never deduct, lock, or inbound inventory."
+            )
+
+
 def main() -> int:
     errors: list[str] = []
     check_order_service_stock_boundaries(errors)
+    check_contract_service_boundaries(errors)
     check_fulfillment_route_permissions(errors)
     check_rbac_templates_and_config(errors)
     check_orm_check_constraints(errors)
+    check_alembic_revisions(errors)
     check_frontend_contracts(errors)
     check_mcp_security_boundaries(errors)
     check_ci_and_formal_verifier(errors)

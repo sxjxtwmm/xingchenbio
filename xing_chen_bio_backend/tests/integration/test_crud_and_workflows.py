@@ -4208,12 +4208,24 @@ def test_warehouse_flexible_sku_and_many_to_one_delivery(client, auth_headers):
     sku_500g = client.post(
         "/api/v1/products/skus",
         headers=auth_headers,
-        json={"product_id": spu["id"], "package_size": "500g/袋", "sku_code": "AST-500G"},
+        json={
+            "product_id": spu["id"],
+            "package_size": "500g/袋",
+            "sku_code": "AST-500G",
+            "aux_unit": "袋",
+            "unit_conversion": "0.5000",
+        },
     ).get_json()["data"]
     sku_250g = client.post(
         "/api/v1/products/skus",
         headers=auth_headers,
-        json={"product_id": spu["id"], "package_size": "250g/罐", "sku_code": "AST-250G"},
+        json={
+            "product_id": spu["id"],
+            "package_size": "250g/罐",
+            "sku_code": "AST-250G",
+            "aux_unit": "罐",
+            "unit_conversion": "0.2500",
+        },
     ).get_json()["data"]
 
     sup = client.post(
@@ -4297,13 +4309,12 @@ def test_warehouse_flexible_sku_and_many_to_one_delivery(client, auth_headers):
         (sku_250g["id"], 2.0, "罐"),
     }
 
-    # Stock deducted from sku_500g (9 left) and sku_250g (8 left)
     batches = client.get(
         f"/api/v1/inventory/batches?warehouse_id={wh['id']}", headers=auth_headers
     ).get_json()["data"]
     avail_by_sku = {b["sku_id"]: float(b["available_qty"]) for b in batches}
-    assert avail_by_sku[sku_500g["id"]] == 9.0
-    assert avail_by_sku[sku_250g["id"]] == 8.0
+    assert avail_by_sku[sku_500g["id"]] == 9.5
+    assert avail_by_sku[sku_250g["id"]] == 9.5
 
     # Order status transitioned to DELIVERED
     final_order = client.get(f"/api/v1/orders/{order['id']}", headers=auth_headers).get_json()["data"]
@@ -4342,6 +4353,5 @@ def test_warehouse_flexible_sku_and_many_to_one_delivery(client, auth_headers):
         f"/api/v1/inventory/batches?warehouse_id={wh['id']}", headers=auth_headers
     ).get_json()["data"]
     avail2 = {b["sku_id"]: float(b["available_qty"]) for b in batches2}
-    # sku_500g: 9.0 - 0.5 = 8.5 kg; sku_250g: 8.0 - 0.5 = 7.5 kg
-    assert avail2[sku_500g["id"]] == 8.5
-    assert avail2[sku_250g["id"]] == 7.5
+    assert avail2[sku_500g["id"]] == 9.0
+    assert avail2[sku_250g["id"]] == 9.0

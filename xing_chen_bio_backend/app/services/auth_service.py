@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Any
 
-from flask import current_app, has_request_context
+from flask import current_app, g, has_app_context, has_request_context
 from flask_jwt_extended import create_access_token, create_refresh_token
 from sqlalchemy import Select, delete, false, func, select
 
@@ -49,17 +49,37 @@ class AuthService:
         detail: dict[str, Any] | None = None,
         commit: bool = False,
     ) -> AuditLog:
+        in_app_ctx = has_app_context()
+        ctx: RequestContext | None = (
+            getattr(g, "request_context", None) if in_app_ctx else None
+        )
         resolved_op = operator_id
-        if resolved_op is None and has_request_context():
-            resolved_op = get_employee_id()
-        trace_id = get_trace_id() if has_request_context() else ""
+        if resolved_op is None and ctx is not None:
+            resolved_op = ctx.employee_id
+        trace_id = get_trace_id() if in_app_ctx else ""
+        if not trace_id and ctx is not None:
+            trace_id = ctx.trace_id or ""
+
+        detail_payload = dict(detail) if detail is not None else None
+        if resolved_op is None and ctx is not None and ctx.username:
+            if detail_payload is None:
+                detail_payload = {}
+            if "operator_user_id" not in detail_payload:
+                detail_payload["operator_user_id"] = ctx.user_id
+            if "operator_username" not in detail_payload:
+                detail_payload["operator_username"] = ctx.username
+
         log = AuditLog(
             operator_id=resolved_op,
             module=module,
             action=action,
             biz_id=str(biz_id),
             trace_id=trace_id,
-            detail_json=json.dumps(detail, ensure_ascii=False, default=str) if detail else None,
+            detail_json=(
+                json.dumps(detail_payload, ensure_ascii=False, default=str)
+                if detail_payload
+                else None
+            ),
         )
         db.session.add(log)
         if commit:
@@ -1007,17 +1027,26 @@ class AuthService:
                 d["operator_name"] = emp_name_map.get(op_id, f"员工 #{op_id}")
                 d["operator_username"] = emp_username_map.get(op_id, "")
             else:
-                # 无 employee_id 的超管或系统任务：尝试从 detail_json 识别 username，否则显式标记为“系统/未绑定管理员”
-                detail_user = ""
+                parsed: dict[str, Any] = {}
                 if r.detail_json:
                     try:
-                        parsed = json.loads(r.detail_json)
-                        if isinstance(parsed, dict) and parsed.get("username"):
-                            detail_user = str(parsed["username"])
+                        loaded = json.loads(r.detail_json)
+                        if isinstance(loaded, dict):
+                            parsed = loaded
                     except Exception:
-                        detail_user = ""
-                d["operator_username"] = detail_user
-                d["operator_name"] = f"管理员({detail_user})" if detail_user else "系统 / 未绑定账号"
+                        parsed = {}
+                raw_op = parsed.get("operator_username")
+                op_uname = raw_op.strip() if isinstance(raw_op, str) else ""
+                if parsed.get("bootstrap") or op_uname == "bootstrap":
+                    d["operator_username"] = "bootstrap"
+                    d["operator_name"] = "系统初始化引导"
+                elif op_uname:
+                    d["operator_username"] = op_uname
+                    d["operator_name"] = f"管理员({op_uname})"
+                else:
+                    detail_user = str(parsed.get("username") or "").strip()
+                    d["operator_username"] = detail_user
+                    d["operator_name"] = f"管理员({detail_user})" if detail_user else "系统 / 未绑定账号"
             items.append(d)
         return items, total
 

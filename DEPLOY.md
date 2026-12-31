@@ -59,9 +59,22 @@ cd /你的路径/xingchenbio
 
 脚本会自动完成：构建前后端镜像 → 启动 MySQL 并自动导入 `sql/00_schema_xing_chen_bio.sql`（44 张表） → 标记 Alembic 基线版本 → 启动服务并通过健康检查。
 
-随后初始化系统全局字典（首次建库执行一次即可）：
+随后初始化系统全局字典并初始化首个超级管理员账号（首次建库执行一次即可，密码自动随机生成并仅本次展示；已有超管后 `--bootstrap` 自动失效）：
 ```bash
 docker exec -it xingchen-api flask init-dicts
+docker exec -it xingchen-api flask create-account --bootstrap --username admin --name 管理员
+```
+
+日常创建岗位账号（`sales` / `shop_manager` / `sales_manager` / `purchaser` / `warehouse` / `finance`）或重置密码，**仅超级管理员可执行**（运行时需验证超管账号与密码）：
+```bash
+# 查看所有可用角色编码（会提示输入超管密码）
+docker exec -it xingchen-api flask create-account --admin-username admin --list-roles
+
+# 创建普通岗位账号（验证超管身份后生成随机强密码）
+docker exec -it xingchen-api flask create-account --admin-username admin --username zhangsan --name 张三 --role sales
+
+# 重置已有账号密码为新的随机强密码（并吊销旧登录态）
+docker exec -it xingchen-api flask create-account --admin-username admin --username zhangsan --reset-password
 ```
 
 浏览器访问 `http://<Mac mini IP>:8080` 验证页面正常打开。
